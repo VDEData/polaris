@@ -31,15 +31,14 @@ struct AlertsView: View {
         Form {
             if store.alerts.isEmpty {
                 Section {
-                    ContentUnavailableView {
-                        Label("No lines yet", systemImage: "bell.badge")
-                    } actions: {
-                        Button("Add a line", systemImage: "plus") { editing = RouteAlert() }
-                            .buttonStyle(.borderedProminent)
-                            .disabled(!store.isConfigured)
-                    }
+                    ContentUnavailableView("No lines yet", systemImage: "bell.badge")
+                        .listRowBackground(Color.clear)
                 }
-                .listRowBackground(Color.clear)
+                Section {
+                    Button("Add a line", systemImage: "plus") { editing = RouteAlert() }
+                        .formButton()
+                        .disabled(!store.isConfigured)
+                }
             } else {
                 Section {
                     ForEach(store.alerts) { alert in

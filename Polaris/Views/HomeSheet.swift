@@ -414,8 +414,8 @@ struct NearbyRow: View {
                     .font(.subheadline.weight(.semibold))
                     .monospacedDigit()
                     .lineLimit(1)
-                    // On a narrow window the line and the times stay whole and the names give way.
-                    .fixedSize(horizontal: router.isNarrow, vertical: false)
+                    // The times stay whole and the names give way.
+                    .fixedSize(horizontal: true, vertical: false)
                 if line.departures.contains(where: \.isRealtime) { LiveDot() }
                 Image(systemName: "chevron.right")
                     .font(.caption2.weight(.semibold))

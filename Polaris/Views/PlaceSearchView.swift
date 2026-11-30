@@ -111,17 +111,17 @@ struct PlaceSearchView: View {
                             SettingsIcon(symbol: Self.symbol(venue.item.pointOfInterestCategory),
                                          color: Self.color(venue.item.pointOfInterestCategory), size: 32)
                             VStack(alignment: .leading, spacing: 3) {
-                                Text(venue.item.name ?? "Unnamed place").foregroundStyle(.primary).lineLimit(1)
+                                Text(venue.item.name ?? "Unnamed place").foregroundStyle(Color.primary).lineLimit(1)
                                 // Distance first: long addresses get cut off.
                                 let address = [venue.distance.map(LiveTrip.distanceText),
                                                venue.item.address?.shortAddress ?? venue.item.addressRepresentations?.cityWithContext].compactMap { $0 }
                                 if !address.isEmpty {
-                                    Text(address.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                    Text(address.joined(separator: " · ")).font(.caption).foregroundStyle(Color.secondary).lineLimit(1)
                                 }
                                 if let time = venue.travelTime {
                                     Text("\(Image(systemName: "tram.fill")) \(time.minutesText)")
                                         .font(.caption.weight(.medium))
-                                        .foregroundStyle(.primary)
+                                        .foregroundStyle(Color.primary)
                                         .accessibilityLabel("\(time.minutesText) by public transport")
                                 } else if list.timing {
                                     ProgressView().controlSize(.mini).accessibilityLabel("Working out how long")
@@ -226,8 +226,8 @@ struct PlaceSearchView: View {
             HStack(spacing: 12) {
                 SettingsIcon(symbol: icon, color: tint, size: 32)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(title).foregroundStyle(.primary).lineLimit(1)
-                    if let subtitle { Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+                    Text(title).foregroundStyle(Color.primary).lineLimit(1)
+                    if let subtitle { Text(subtitle).font(.caption).foregroundStyle(Color.secondary).lineLimit(1) }
                 }
             }
         }

@@ -80,7 +80,7 @@ struct RouteOptionsSheet: View {
                     }
                 }
 
-                Section("Sort by") {
+                Section {
                     Picker("Sort by", selection: $settings.sortOrder) {
                         ForEach(SortOrder.allCases) { Text($0.label).tag($0) }
                     }

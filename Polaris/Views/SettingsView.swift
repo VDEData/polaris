@@ -86,12 +86,12 @@ struct SettingsView: View {
         Button { picking = slot } label: {
             HStack {
                 Label {
-                    Text(slot.rawValue).foregroundStyle(.primary)
+                    Text(slot.rawValue).foregroundStyle(Color.primary)
                 } icon: {
                     SettingsIcon(symbol: slot == .home ? "house.fill" : "briefcase.fill", color: slot == .home ? .blue : .brown)
                 }
                 Spacer()
-                Text(place?.name ?? "Set").foregroundStyle(.secondary).lineLimit(1)
+                Text(place?.name ?? "Set").foregroundStyle(Color.secondary).lineLimit(1)
             }
         }
         .swipeActions {
