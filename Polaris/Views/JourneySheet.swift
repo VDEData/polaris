@@ -50,7 +50,6 @@ struct JourneySheet: View {
         // On the Duo's cover during Go the column beside the sheet holds nothing (Go has no bar),
         // so below the clock the sheet's content runs the whole width.
         .ignoresSafeArea(.container, edges: usesColumn ? .trailing : [])
-        .background(Theme.paper)
         .navigationTitle(query.destination.name)
         .lowRestBar {
             // Wide open, put away: Go's own top row is the bar, as the navigation bar is otherwise.
@@ -66,10 +65,17 @@ struct JourneySheet: View {
         // a navigation bar above it cost a row the 210 pt rest doesn't have.
         .toolbar(trip != nil ? .hidden : .automatic, for: .navigationBar)
         .toolbar {
-            if trip == nil, AlertStore.shared.isConfigured, hasTfLLines, !router.columnHoldsOneButton {
+            // Share and the bell as glass buttons in the bar, as Maps puts a page's share; Go has
+            // the page's one wide button to itself. Where the Duo's column holds one, Share.
+            if trip == nil {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("Alert me about these lines", systemImage: makingAlert ? "ellipsis" : "bell.badge") { makeAlert() }
-                        .disabled(makingAlert)
+                    ShareLink(item: shareText) { Label("Share", systemImage: "square.and.arrow.up") }
+                }
+                if AlertStore.shared.isConfigured, hasTfLLines, !router.columnHoldsOneButton {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Alert me about these lines", systemImage: makingAlert ? "ellipsis" : "bell.badge") { makeAlert() }
+                            .disabled(makingAlert)
+                    }
                 }
             }
         }
@@ -126,59 +132,37 @@ struct JourneySheet: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(alignment: router.foldY != nil ? .center : .firstTextBaseline, spacing: 12) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: router.foldY != nil ? .center : .firstTextBaseline, spacing: 10) {
                     Text(journey.duration.minutesText)
-                        .font(.largeTitle.weight(.semibold))
+                        .font(.largeTitle.weight(.bold))
                         .monospacedDigit()
+                    if let fare = journey.fare { FareTag(fare: fare) }
                     // Turned tall on a Duo the sheet rests at 210 pt under a tall map: the whole
                     // trip at a glance beside its time, in room the phone doesn't have, with Go
                     // still in view below.
                     if router.foldY != nil { LegStrip(legs: journey.legs) }
                     Spacer(minLength: 0)
-                    if let fare = journey.fare { Text(fare).font(.title3).foregroundStyle(.secondary) }
                 }
-                Text(summary)
-                    .font(.subheadline)
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
+                JourneyMetrics(journey: journey)
                 TimelineView(.periodic(from: .now, by: 20)) { context in
                     Label(leaveText(context.date), systemImage: "clock")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(leaveIsUrgent(context.date) ? Theme.warning : Theme.ink)
                 }
-                .padding(.top, 2)
             }
             .accessibilityElement(children: .combine)
 
-            // Side by side until the text is too big for it.
-            let actions = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))
-            actions {
-                Button(action: start) {
-                    Label("Go", systemImage: "location.north.fill")
-                        .font(.headline)
-                        .foregroundStyle(Theme.navy)
-                        .frame(maxWidth: .infinity, minHeight: 36)
-                }
-                .buttonStyle(.glassProminent)
-                .tint(Theme.gold)
-                .accessibilityHint("Follows you along the journey with live walking directions")
-
-                ShareLink(item: shareText) {
-                    Label("Share", systemImage: "square.and.arrow.up")
-                        .font(.headline)
-                        .lineLimit(1)
-                        .frame(maxWidth: typeSize.isAccessibilitySize ? .infinity : nil, minHeight: 36)
-                }
-                .buttonStyle(.bordered)
-                .tint(Theme.tint)
+            // The page's one prominent button, the full width, as Maps' place card has its own.
+            Button(action: start) {
+                Label("Go", systemImage: "location.north.fill")
+                    .font(.headline)
+                    .frame(maxWidth: .infinity, minHeight: 40)
             }
+            .buttonStyle(.glassProminent)
+            .tint(Theme.tint)
+            .accessibilityHint("Follows you along the journey with live walking directions")
         }
-    }
-
-    private var summary: String {
-        let changes = journey.changes == 0 ? "Direct" : "\(journey.changes) change\(journey.changes == 1 ? "" : "s")"
-        return "\(journey.departure.clock) – \(journey.arrival.clock) · \(changes) · \(Int((journey.walkingTime / 60).rounded())) min walk"
     }
 
     private func leaveText(_ now: Date) -> String {
@@ -200,21 +184,32 @@ struct JourneySheet: View {
         return "On my way to \(query.destination.name), \(how). Arriving about \(journey.arrival.clock)."
     }
 
+    /// Which sources found this journey: one row, opened for how each found it.
     private var foundBy: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Found by").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
-            ForEach(journey.providers, id: \.self) { provider in
-                HStack(spacing: 8) {
-                    Circle().fill(Theme.color(provider)).frame(width: 7, height: 7)
-                    Text(provider.name).font(.subheadline.weight(.medium))
-                    Text(journey.sources.filter { $0.provider == provider }.map(\.variant).joined(separator: ", "))
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+        DisclosureGroup {
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(journey.providers, id: \.self) { provider in
+                    HStack(spacing: 8) {
+                        Circle().fill(Theme.color(provider)).frame(width: 7, height: 7)
+                        Text(provider.name).font(.subheadline.weight(.medium))
+                        Text(journey.sources.filter { $0.provider == provider }.map(\.variant).joined(separator: ", "))
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.top, 6)
+        } label: {
+            HStack(spacing: 6) {
+                Text("Found by").font(.subheadline.weight(.semibold)).foregroundStyle(Theme.ink)
+                ForEach(journey.providers, id: \.self) { SourceBadge(provider: $0) }
+            }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 4)
+        .tint(.secondary)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .surface()
     }
 
     private func start() {
@@ -367,7 +362,7 @@ private struct LegRow: View {
                             Text(typeSize.isAccessibilitySize ? "\(departure.clock) \(fromName)" : fromName)
                                 .font(.subheadline.weight(.semibold))
                             if state == .current {
-                                Text("Now").font(.caption.weight(.bold)).foregroundStyle(Theme.goldInk)
+                                Text("Now").font(.caption.weight(.bold)).foregroundStyle(Theme.tint)
                             }
                         }
                         if leg.mode.isTransit { transitTitle } else { walkTitle }
@@ -404,7 +399,7 @@ private struct LegRow: View {
     private var rail: some View {
         VStack(spacing: 0) {
             Circle()
-                .fill(state == .current ? Theme.gold : Theme.surface)
+                .fill(state == .current ? Theme.tint : Theme.surface)
                 .stroke(leg.mode.isTransit ? color : Theme.ink.opacity(0.35), lineWidth: 2.5)
                 .frame(width: 13, height: 13)
             if leg.mode.isTransit {

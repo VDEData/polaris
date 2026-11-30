@@ -15,7 +15,6 @@ struct ReplanCard: View {
     var compact = false
     var onSwitch: () -> Void = {}
     var onKeep: () -> Void = {}
-    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         switch model {
@@ -40,7 +39,6 @@ struct ReplanCard: View {
                 .buttonStyle(.borderless)
                 Button(action: onSwitch) {
                     Text("Switch").font(.subheadline.weight(.semibold)).padding(.horizontal, 6).frame(minHeight: 32)
-                        .foregroundStyle(scheme == .dark ? Theme.navy : .white)
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(Theme.tint)
@@ -49,7 +47,7 @@ struct ReplanCard: View {
             .padding(.trailing, 10)
             .padding(.vertical, 6)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .surface(highlighted: true)
+            .surface(outline: Theme.tint)
         case .offer(let message, let journey):
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .center, spacing: 8) {
@@ -64,9 +62,7 @@ struct ReplanCard: View {
                     .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 10) {
                     Button(action: onSwitch) {
-                        // White on the light theme's chart blue; navy on the night theme's pale blue.
                         Text("Switch").font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity, minHeight: 32)
-                            .foregroundStyle(scheme == .dark ? Theme.navy : .white)
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(Theme.tint)
@@ -80,7 +76,7 @@ struct ReplanCard: View {
             }
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .surface(highlighted: true)
+            .surface(outline: Theme.tint)
         case .status(let message, let symbol):
             Label {
                 VStack(alignment: .leading, spacing: 2) {
@@ -88,7 +84,7 @@ struct ReplanCard: View {
                     Text(message.detail).font(.footnote).foregroundStyle(.secondary)
                 }
             } icon: {
-                Image(systemName: symbol).foregroundStyle(Theme.goldInk)
+                Image(systemName: symbol).foregroundStyle(Theme.tint)
             }
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)

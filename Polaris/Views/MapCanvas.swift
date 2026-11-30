@@ -58,14 +58,13 @@ struct MapCanvas: View {
                 JourneyLines(journey: journey, dimmed: false, walkOverride: router.trip?.walk?.path,
                              activeLeg: router.trip.map { $0.leg.id } ?? scene.focusedLeg)
                 JourneyStops(journey: journey, destination: destination)
-                // A faster way on offer, edged in gold over the current one, to see where it goes.
+                // A faster way on offer, edged in blue over the current one, to see where it goes.
                 if let offer = router.trip?.offer {
-                    JourneyLines(journey: offer.journey, dimmed: false, casing: Theme.gold)
+                    JourneyLines(journey: offer.journey, dimmed: false, casing: Theme.tint)
                 }
             }
         }
-        .mapStyle(.standard(elevation: .realistic, emphasis: .muted,
-                            pointsOfInterest: .including([.publicTransport]), showsTraffic: false))
+        .mapStyle(mapStyle)
         .mapControls { MapScaleView() }
         // Frame routes in the part of the map the sheet leaves showing: above it, or,
         // wide open on a Duo, the half beside it.
@@ -123,6 +122,17 @@ struct MapCanvas: View {
         }
     }
 
+    /// Home and a stop near you get the full-colour map with its places, as Maps opens; routes
+    /// and Go get it muted to the transport, so the lines stand out.
+    private var mapStyle: MapStyle {
+        switch scene.content {
+        case .results, .journey:
+            .standard(elevation: .realistic, emphasis: .muted, pointsOfInterest: .including([.publicTransport]), showsTraffic: false)
+        case .home, .stop:
+            .standard(elevation: .realistic, showsTraffic: false)
+        }
+    }
+
     /// The window and the part of it the sheet, pane or panel leaves for the map.
     private struct VisibleArea: Equatable {
         var window: CGSize
@@ -173,7 +183,7 @@ struct MapCanvas: View {
                         .font(.system(size: 9, weight: .bold))
                         .foregroundStyle(.white)
                         .frame(width: 18, height: 18)
-                        .background(Theme.banner.opacity(0.85), in: .circle)
+                        .background(Theme.tint, in: .circle)
                         .overlay(Circle().strokeBorder(.white, lineWidth: 1.5))
                         .padding(8)
                         .contentShape(.circle)

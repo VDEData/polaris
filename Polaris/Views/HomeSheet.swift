@@ -16,6 +16,8 @@ struct HomeSheet: View {
     @State private var tookFirstRunTurn = false
     @State private var stranded: Place?
     @State private var didDemo = false
+    /// The Home and Work circles, as Maps draws its Places: they grow with the text size.
+    @ScaledMetric(relativeTo: .body) private var shortcutSize: CGFloat = 58
 
     enum Picking: Identifiable {
         case destination, home, work
@@ -34,17 +36,15 @@ struct HomeSheet: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                // Where the system keeps its bars in a column at the side (the Duo's cover), a
-                // hidden bar leaves that column empty and the header costs a row. Settings goes
-                // in the column there, and the star beside the search field.
+                // Where to comes first, as in Maps. Where the system keeps its bars in a column at
+                // the side (the Duo's cover), Settings goes in that column and the field is alone.
                 if router.barIsBeside {
-                    HStack(spacing: 10) {
-                        FractalStar(size: 26)
-                        searchField
-                    }
-                } else {
-                    header
                     searchField
+                } else {
+                    HStack(spacing: 10) {
+                        searchField
+                        settingsButton
+                    }
                 }
                 savedPlaces
                 // What you set up and come back to (your lines' problems, recents) comes first;
@@ -55,19 +55,16 @@ struct HomeSheet: View {
                 nearby
             }
             .padding(.horizontal, 16)
-            .padding(.top, 18)
+            .padding(.top, 12)
             .padding(.bottom, 30)
         }
         .scrollIndicators(.hidden)
-        .background(Theme.paper)
-        // Put away, the bar is where to: the search field, whatever the list was scrolled to.
-        // Put away, the bar is where to: the star, the search field and Settings on one line,
-        // whatever the list was scrolled to. On the cover Settings leaves the system's column for
-        // the bar, where the column's own button sat 17 pt above the field's line; it keeps the
-        // column's place, in the card's rounded end.
+        // Put away, the bar is where to: the search field and Settings on one line, whatever the
+        // list was scrolled to. On the cover Settings leaves the system's column for the bar,
+        // where the column's own button sat 17 pt above the field's line; it keeps the column's
+        // place, in the card's rounded end.
         .lowRestBar {
             HStack(spacing: 10) {
-                FractalStar(size: 26)
                 searchField
                 settingsButton
                     .padding(.leading, router.barIsBeside ? 8 : 0)
@@ -148,15 +145,6 @@ struct HomeSheet: View {
         }
     }
 
-    private var header: some View {
-        HStack(spacing: 10) {
-            FractalStar(size: 26)
-            Text("Polaris").font(Theme.title(.title2))
-            Spacer()
-            settingsButton
-        }
-    }
-
     private var settingsButton: some View {
         Button("Settings", systemImage: "gearshape") { showSettings = true }
             .labelStyle(.iconOnly)
@@ -164,7 +152,7 @@ struct HomeSheet: View {
             .frame(width: 44, height: 44)
             .buttonStyle(.glass)
             .buttonBorderShape(.circle)
-            .tint(Theme.ink)
+            .tint(.primary)
     }
 
     /// Whether this launch shows the setup step. Debug: `-setup` always, demos never.
@@ -178,51 +166,56 @@ struct HomeSheet: View {
 
     private var searchField: some View {
         Button { picking = .destination } label: {
-            HStack(spacing: 10) {
-                Image(systemName: "magnifyingglass").fontWeight(.medium)
-                Text("Where to?")
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass").fontWeight(.semibold).foregroundStyle(.primary)
+                Text("Where to?").foregroundStyle(.secondary)
                 Spacer()
             }
             .font(.body)
-            .foregroundStyle(.secondary)
             .padding(.horizontal, 14)
-            .frame(minHeight: 50)
-            .surface()
-            .contentShape(.rect(cornerRadius: Theme.radius))
+            .frame(minHeight: 46)
+            .background(.fill.tertiary, in: .capsule)
+            .contentShape(.capsule)
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Search for where to go")
     }
 
+    /// Home and Work as round shortcuts, as Maps draws its Places: one tap plans from where you
+    /// are, or picks the place when it isn't set yet ("Add" under it, in the tint).
     private var savedPlaces: some View {
-        HStack(spacing: 10) {
-            savedTile("Home", icon: "house.fill", place: places.home, set: .home) { places.home = nil }
-            savedTile("Work", icon: "briefcase.fill", place: places.work, set: .work) { places.work = nil }
+        HStack(alignment: .top, spacing: 14) {
+            shortcut("Home", icon: "house.fill", place: places.home, set: .home) { places.home = nil }
+            shortcut("Work", icon: "briefcase.fill", place: places.work, set: .work) { places.work = nil }
         }
+        .padding(.horizontal, 4)
     }
 
-    private func savedTile(_ title: String, icon: String, place: Place?, set: Picking, clear: @escaping () -> Void) -> some View {
+    private func shortcut(_ title: String, icon: String, place: Place?, set: Picking, clear: @escaping () -> Void) -> some View {
         Button {
             if let place { go(to: place) } else { picking = set }
         } label: {
-            HStack(spacing: 10) {
+            VStack(spacing: 6) {
                 Image(systemName: icon)
-                    .font(.subheadline)
+                    .font(.system(size: shortcutSize * 0.42, weight: .semibold))
                     .foregroundStyle(Theme.tint)
-                    .frame(width: 34, height: 34)
-                    .background(Theme.tint.opacity(0.1), in: .circle)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(title).font(.subheadline.weight(.semibold))
-                    Text(place?.name ?? "Add").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    .frame(width: shortcutSize, height: shortcutSize)
+                    .background(Theme.tint.opacity(0.16), in: .circle)
+                VStack(spacing: 1) {
+                    Text(title).font(.footnote.weight(.semibold)).foregroundStyle(.primary)
+                    Text(place?.name ?? "Add")
+                        .font(.caption)
+                        .foregroundStyle(place == nil ? AnyShapeStyle(Theme.tint) : AnyShapeStyle(.secondary))
                 }
-                Spacer(minLength: 0)
+                .lineLimit(1)
             }
-            .padding(10)
-            .frame(maxWidth: .infinity)
-            .surface()
-            .contentShape(.rect(cornerRadius: Theme.radius))
+            .frame(width: shortcutSize + 26)
+            .contentShape(.rect)
         }
         .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(place.map { "\(title), \($0.name)" } ?? title)
+        .accessibilityHint(place == nil ? "Choose where \(title) is" : "Plans a route there")
         .contextMenu {
             if place != nil {
                 Button("Change \(title)", systemImage: "pencil") { picking = set }
@@ -235,9 +228,7 @@ struct HomeSheet: View {
     @ViewBuilder private var yourLines: some View {
         if !alerts.alerts.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
-                SectionHeader("Your lines") {
-                    Button("Alerts") { alerts.showAlerts = true }
-                }
+                SectionHeader("Your lines", opens: { alerts.showAlerts = true })
                 VStack(spacing: 0) {
                     ForEach(Array(alerts.alerts.enumerated()), id: \.element.id) { index, alert in
                         if index > 0 { Divider().padding(.leading, 12) }
@@ -254,7 +245,7 @@ struct HomeSheet: View {
                         .buttonStyle(.plain)
                     }
                 }
-                .surface(highlighted: alerts.alerts.contains { alerts.status[$0.id]?.issues.contains { $0.level == .closed } == true })
+                .surface(outline: alerts.alerts.contains { alerts.status[$0.id]?.issues.contains { $0.level == .closed } == true } ? Theme.warning : nil)
             }
         }
     }
@@ -262,7 +253,7 @@ struct HomeSheet: View {
     @ViewBuilder private var recents: some View {
         if !places.recents.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
-                SectionHeader("Recent")
+                SectionHeader("Recents")
                 VStack(spacing: 0) {
                     ForEach(Array(places.recents.prefix(5).enumerated()), id: \.element.id) { index, place in
                         if index > 0 { Divider().padding(.leading, 52) }
@@ -299,12 +290,12 @@ struct HomeSheet: View {
 
     private var nearby: some View {
         VStack(alignment: .leading, spacing: 8) {
-            SectionHeader("Leaving near you") {
+            SectionHeader("Leaving near you", trailing: {
                 if departures.nearby?.value != nil {
                     Button("Refresh", systemImage: "arrow.clockwise") { Task { await refreshNearby(force: true) } }
                         .labelStyle(.iconOnly)
                 }
-            }
+            })
             NearbyList(state: departures.nearby, locationOff: location.isDenied)
         }
     }
@@ -336,6 +327,7 @@ struct HomeSheet: View {
 struct NearbyList: View {
     var state: Loadable<[NearbyLine]>?
     var locationOff: Bool
+    @Environment(\.openURL) private var openURL
     /// Rows shown before "Show more"; the rest of the one request's lines are behind it.
     var collapsedCount = 3
     @State private var showAll = false
@@ -343,11 +335,16 @@ struct NearbyList: View {
     var body: some View {
         Group {
             if locationOff {
-                note("Turn on location for Polaris to see what's leaving near you.")
+                Button("Turn on location", systemImage: "location") {
+                    if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+                }
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(Theme.tint)
+                .frame(maxWidth: .infinity, minHeight: 50)
             } else {
                 switch state {
                 case .loaded(let lines) where lines.isEmpty:
-                    note("Nothing is leaving from stops within 400 m right now.")
+                    note("Nothing leaving within 400 m")
                 case .loaded(let lines):
                     TimelineView(.periodic(from: .now, by: 30)) { context in
                         let all = Array(lines.prefix(10))
@@ -374,11 +371,9 @@ struct NearbyList: View {
                 case .failed(let reason):
                     note(reason)
                 case .loading, nil:
-                    HStack(spacing: 10) {
-                        ProgressView()
-                        Text("Finding departures near you…").font(.subheadline).foregroundStyle(.secondary)
-                    }
-                    .frame(maxWidth: .infinity, minHeight: 60)
+                    ProgressView()
+                        .frame(maxWidth: .infinity, minHeight: 56)
+                        .accessibilityLabel("Finding departures near you")
                 }
             }
         }
@@ -394,7 +389,7 @@ struct NearbyList: View {
     }
 }
 
-private struct NearbyRow: View {
+struct NearbyRow: View {
     var line: NearbyLine
     var now: Date
     @Environment(Router.self) private var router
@@ -415,13 +410,13 @@ private struct NearbyRow: View {
             }
             Spacer(minLength: 8)
             HStack(alignment: .firstTextBaseline, spacing: 4) {
-                if line.departures.contains(where: \.isRealtime) { LiveDot() }
                 Text(times)
                     .font(.subheadline.weight(.semibold))
                     .monospacedDigit()
                     .lineLimit(1)
                     // On a narrow window the line and the times stay whole and the names give way.
                     .fixedSize(horizontal: router.isNarrow, vertical: false)
+                if line.departures.contains(where: \.isRealtime) { LiveDot() }
                 Image(systemName: "chevron.right")
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(.tertiary)
@@ -434,9 +429,19 @@ private struct NearbyRow: View {
         .accessibilityHint(line.mode == .bus ? "Shows where the buses are" : "Shows the next departures")
     }
 
-    /// "Now, 6, 12 min".
     private var times: String {
-        let minutes = line.departures.prefix(router.isNarrow ? 2 : .max).map { max(0, Int($0.expected.timeIntervalSince(now) / 60)) }
+        Self.timesText(line.departures.map { $0.expected.timeIntervalSince(now) }, limit: router.isNarrow ? 2 : 3)
+    }
+
+    /// "Now, 4 min", "2, 8, 15 min", as Maps lists departures: each minute once, the soonest
+    /// few, "min" once at the end.
+    static func timesText(_ secondsAway: [TimeInterval], limit: Int) -> String {
+        var minutes: [Int] = []
+        for seconds in secondsAway {
+            let minute = max(0, Int(seconds / 60))
+            if !minutes.contains(minute) { minutes.append(minute) }
+            if minutes.count == limit { break }
+        }
         guard !minutes.isEmpty else { return "" }
         let parts = minutes.map { $0 == 0 ? "Now" : "\($0)" }
         return parts.joined(separator: ", ") + (minutes.last == 0 ? "" : " min")

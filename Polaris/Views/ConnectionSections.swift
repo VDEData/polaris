@@ -15,31 +15,31 @@ enum SetupItem {
         }
     }
 
-    /// What it gives you.
-    var purpose: String {
+    /// What a person couldn't guess from the field: only where there is something.
+    var note: String? {
         switch self {
-        case .google: "Adds Google's routes and fares to every search."
-        case .tfl: "TfL answers without one; a key lifts its limit of 50 requests a minute."
-        case .alerts: "Needed for alerts on your lines: a small server of your own watches TfL while Polaris is closed and sends the notifications."
-        case .contact: "Transitous is run by volunteers and asks apps to say who to reach about their requests. Blank sends this build's contact, or Polaris's project page if it has none."
+        case .google: nil
+        case .tfl: "Optional. Lifts TfL's rate limit."
+        case .alerts: "Needed for alerts."
+        case .contact: "Transitous asks who to contact about requests."
         }
     }
 
-    /// Where to get it.
-    var source: String {
+    /// Where to get it or how to set it up; the steps themselves are on that page.
+    var link: (title: String, url: URL)? {
         switch self {
-        case .google: "From console.cloud.google.com: enable the Routes API, then create a key limited to iOS apps and the Routes API, with a daily cap."
-        case .tfl: "Free from api-portal.tfl.gov.uk."
-        case .alerts: "Run polaris-alerts on Cloudflare's free plan; the README shows how. Enter its address and APP_TOKEN."
-        case .contact: "Your email address or a web page of yours."
+        case .google: ("Get a key", URL(string: "https://console.cloud.google.com/apis/library/routes.googleapis.com")!)
+        case .tfl: ("Get a key", URL(string: "https://api-portal.tfl.gov.uk")!)
+        case .alerts: ("Server setup guide", URL(string: "https://github.com/VDEData/polaris#run-your-own-alerts-server")!)
+        case .contact: nil
         }
     }
 
-    /// What it is for, that it's optional, and where to get it, as a section footer.
+    /// The note and the link, as a section footer.
     var caption: some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(purpose)
-            Text("Optional. \(source)").foregroundStyle(.secondary)
+            if let note { Text(note) }
+            if let link { Link(link.title, destination: link.url) }
         }
     }
 }
@@ -227,8 +227,8 @@ struct AlertServerSection: View {
 
     private var summary: String {
         switch store.server {
-        case let server? where server.isBuiltIn: "Using the server built into this app. Enter another to use your own instead."
-        case let server?: "Using \(server.label). Its token and this phone's secret for it are kept in the Keychain."
+        case let server? where server.isBuiltIn: "Using the server built into this app"
+        case let server?: "Using \(server.label)"
         case nil: "Alerts are off until a server is set."
         }
     }

@@ -6,7 +6,6 @@ struct SetupView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.paneClose) private var paneClose
     @Environment(AlertStore.self) private var alerts
-    @Environment(\.colorScheme) private var scheme
     @FocusState private var editing: String?
     @State private var serverDraft = AlertServerDraft()
 
@@ -19,8 +18,7 @@ struct SetupView: View {
                             FractalStar(size: 28)
                             Text("Welcome to Polaris").font(.title2.weight(.semibold)).foregroundStyle(Theme.ink)
                         }
-                        Text("Nothing here is needed to start. Routes from TfL and Transitous, departure boards and Apple's estimates work as they are.")
-                        Text("Each item below is optional and adds something. Fill in any you have, or skip.")
+                        Text("Everything here is optional.")
                             .foregroundStyle(.secondary)
                     }
                     .font(.subheadline)
@@ -30,7 +28,7 @@ struct SetupView: View {
                 ConnectionSections(draft: serverDraft, focus: $editing)
 
                 Section {
-                    // The one primary action: filled in the chart blue, as Theme's taps are.
+                    // The one primary action, filled in the tint.
                     Button(action: start) {
                         HStack {
                             Text("Start using Polaris").fontWeight(.semibold)
@@ -41,15 +39,9 @@ struct SetupView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(Theme.tint)
-                    // Chart blue is deep by day and pale at night: white on the one, navy on the other.
-                    .foregroundStyle(scheme == .dark ? Theme.navy : .white)
                     .disabled(serverDraft.working)
                     .listRowBackground(Color.clear)
                     .listRowInsets(EdgeInsets())
-                } footer: {
-                    Text("All of this can be added or changed later in Settings.")
-                        .frame(maxWidth: .infinity)
-                        .multilineTextAlignment(.center)
                 }
             }
             .navigationTitle("Set up")

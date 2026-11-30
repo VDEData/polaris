@@ -23,7 +23,7 @@ struct LinePill: View {
             if let line { Text(Self.shortName(line)).lineLimit(1) }
         }
         .font((compact ? Font.caption : .footnote).weight(.semibold))
-        .foregroundStyle(luminance < 0.6 ? Color.white : Theme.navy)
+        .foregroundStyle(luminance < 0.6 ? Color.white : Color.black)
         .padding(.horizontal, compact ? 6 : 8)
         .frame(minHeight: compact ? 20 : 24)
         .background(color.map(Color.init) ?? .gray, in: .rect(cornerRadius: 6))
@@ -116,9 +116,21 @@ struct SourceBadge: View {
     }
 }
 
-/// A heading over a group of rows, sentence case, with room for an action.
+extension SectionHeader where Trailing == EmptyView {
+    /// A heading that opens something itself ("Your lines ›").
+    init(_ title: String, opens action: @escaping () -> Void) {
+        self.title = title
+        self.action = action
+        self.trailing = EmptyView()
+    }
+}
+
+/// A heading over a group of rows on the sheet, as Maps sets them: bold, sentence case. With an
+/// action, the heading itself opens it and carries a chevron ("Your lines ›"); room on the right
+/// for a small action of its own (refresh).
 struct SectionHeader<Trailing: View>: View {
     var title: String
+    var action: (() -> Void)?
     @ViewBuilder var trailing: Trailing
 
     init(_ title: String, @ViewBuilder trailing: () -> Trailing = { EmptyView() }) {
@@ -128,12 +140,82 @@ struct SectionHeader<Trailing: View>: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline) {
-            Text(title).font(.headline)
+            if let action {
+                Button(action: action) {
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                        Text(title)
+                        Image(systemName: "chevron.right").font(.body.weight(.bold)).foregroundStyle(.secondary)
+                    }
+                    .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(.isHeader)
+            } else {
+                Text(title).accessibilityAddTraits(.isHeader)
+            }
             Spacer(minLength: 8)
             trailing.font(.subheadline)
         }
+        .font(.title3.weight(.bold))
         .padding(.horizontal, 4)
         .padding(.top, 8)
+    }
+}
+
+/// A fare beside a journey's time, as Maps sets "£3.10": small, in a grey capsule.
+struct FareTag: View {
+    var fare: String
+
+    var body: some View {
+        Text(fare)
+            .font(.subheadline.weight(.semibold))
+            .monospacedDigit()
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .background(.fill.tertiary, in: .capsule)
+            .accessibilityLabel("Fare \(fare)")
+    }
+}
+
+/// A journey's facts in a line, each with its symbol: "11:04 → 11:36", changes, walking.
+struct JourneyMetrics: View {
+    var journey: Journey
+    var showsTimes = true
+
+    var body: some View {
+        FlowLayout(spacing: 12) {
+            if showsTimes {
+                HStack(spacing: 3) {
+                    Text(journey.departure.clock)
+                    Image(systemName: "arrow.right").imageScale(.small)
+                    Text(journey.arrival.clock)
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("\(journey.departure.clock) to \(journey.arrival.clock)")
+            }
+            metric(Self.changesText(journey.changes), symbol: "arrow.triangle.swap")
+            metric(Self.walkText(journey.walkingTime), symbol: "figure.walk")
+        }
+        .font(.subheadline)
+        .monospacedDigit()
+        .foregroundStyle(.secondary)
+    }
+
+    private func metric(_ text: String, symbol: String) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: symbol).imageScale(.small)
+            Text(text)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    static func changesText(_ changes: Int) -> String {
+        changes == 0 ? "Direct" : changes == 1 ? "1 change" : "\(changes) changes"
+    }
+
+    static func walkText(_ seconds: TimeInterval) -> String {
+        "\(Int((seconds / 60).rounded())) min walk"
     }
 }
 

@@ -219,7 +219,6 @@ struct MapHalf: View {
                     .clipShape(.rect(cornerRadius: 26))
                     .overlay(RoundedRectangle(cornerRadius: 26).strokeBorder(Theme.hairline, lineWidth: 0.75))
                     .shadow(color: .black.opacity(0.18), radius: 14, y: 4)
-                    .foregroundStyle(Theme.ink)
                     .padding(8)
                     .id(panel.id)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -249,9 +248,6 @@ private struct LowRestBar<Bar: View>: ViewModifier {
             // Faded rather than covered: at this height a list draws on past the sheet's foot.
             .opacity(isLow ? 0 : 1)
             .accessibilityHidden(isLow)
-            // The page's paper fades with it, which left a pushed page's bar the system's white or
-            // grey-black rather than the paper Home's bar keeps.
-            .background { if isLow { Theme.paper.ignoresSafeArea() } }
             .overlay {
                 if isLow {
                     // The whole card, not the room under a navigation bar that draws nothing here:
