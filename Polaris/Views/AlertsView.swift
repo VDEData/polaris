@@ -69,7 +69,7 @@ struct AlertsView: View {
             // The server, as a row with what's in use: the way to set one up, in place of the
             // paragraph that used to say where to find it. Always there, so applying a server
             // on its page doesn't take the page away before its note is read.
-            if isSheet {
+            Group {
                 Section {
                     NavigationLink {
                         AlertServerPage()

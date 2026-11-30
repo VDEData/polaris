@@ -14,6 +14,7 @@ extension LiveTrip {
 struct GuidanceBanner: View {
     var trip: LiveTrip
     @Environment(Router.self) private var router
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         let leg = trip.leg
@@ -23,8 +24,9 @@ struct GuidanceBanner: View {
                 primary(leg)
                     .font(.title2.weight(.bold))
                     .monospacedDigit()
-                    // Two lines, so a long station ("Get off at Farringdon Underground Station") is whole.
-                    .lineLimit(2)
+                    // Two lines, so a long station ("Get off at Farringdon Underground Station") is
+                    // whole; more at the largest sizes.
+                    .lineLimit(typeSize.isAccessibilitySize ? 4 : 2)
                     .minimumScaleFactor(0.85)
                     .fixedSize(horizontal: false, vertical: true)
                 Text(secondary(leg))
@@ -42,7 +44,7 @@ struct GuidanceBanner: View {
                     .foregroundStyle(Theme.tint)
                 } else if let then = then(leg) {
                     // Two lines on a narrow window, so the platform at its end isn't cut.
-                    Text(then).font(.subheadline).foregroundStyle(.white.opacity(0.75)).lineLimit(router.isNarrow ? 2 : 1)
+                    Text(then).font(.subheadline).foregroundStyle(.white.opacity(0.75)).lineLimit(router.isNarrow || typeSize.isAccessibilitySize ? 2 : 1)
                 }
             }
             Spacer(minLength: 0)
@@ -55,6 +57,8 @@ struct GuidanceBanner: View {
         .glassEffect(.regular.tint(.black.opacity(0.55)), in: .rect(cornerRadius: 24))
         .environment(\.colorScheme, .dark)
         .padding(.horizontal, 10)
+        // A sign over the map: past this size it would cover the map it describes.
+        .dynamicTypeSize(...DynamicTypeSize.accessibility2)
         // With no status bar above (the Duo's cover) the banner would touch the top edge.
         .padding(.top, router.hasNoTopInset ? 10 : 2)
         .accessibilityElement(children: .combine)
@@ -279,7 +283,7 @@ struct LiveGuideHeader: View {
                 Text("Arrive \(trip.eta.clock)")
                     .font(.title.weight(.semibold))
                     .monospacedDigit()
-                    .lineLimit(1)
+                    .lineLimit(2)
                     .minimumScaleFactor(0.8)
                     .contentTransition(.numericText())
                     .accessibilityAddTraits(.isHeader)
@@ -293,6 +297,7 @@ struct LiveGuideHeader: View {
                     .buttonBorderShape(.circle)
                     .controlSize(.large)
                     .tint(Theme.ink)
+                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                 // Red, as Maps' End.
                 Button("End", role: .destructive, action: onEnd)
                     .fontWeight(.semibold)
@@ -301,12 +306,14 @@ struct LiveGuideHeader: View {
                     .buttonBorderShape(.capsule)
                     .controlSize(.large)
                     .accessibilityHint("Stops following the journey")
+                    // Bar buttons, as the system sizes them: "End" whole at every text size.
+                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
             }
             Text(detail)
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .monospacedDigit()
-                .lineLimit(1)
+                .lineLimit(3)
                 .minimumScaleFactor(0.85)
         }
         // Keyed to the clock as shown: a walk moves the estimate by seconds every tick.
