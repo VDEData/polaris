@@ -122,16 +122,22 @@ final class Router {
     /// As tall as the sheet goes here.
     var fullRest: PresentationDetent { foldX != nil ? Self.paneFull : .large }
 
-    /// Go's own rest, where arrival, the step's button and the next ride show over the map: 210 pt,
-    /// or turned tall on a Duo about a third of the window, which has the room.
-    var goRest: PresentationDetent { foldY != nil ? .height(goTallHeight) : Self.compact }
+    /// Go's own rest, where arrival, the step's button, the next ride and "Find a faster way" show
+    /// whole over the map: on a phone 330 pt; on a short window (the Duo's cover) 210 pt, which is
+    /// all it has; turned tall on a Duo about a third of the window.
+    var goRest: PresentationDetent {
+        if foldY != nil { return .height(goTallHeight) }
+        return isShort ? Self.compact : .height(Self.goPhoneHeight)
+    }
     private var goTallHeight: CGFloat { (windowSize.height / 3 - safeArea.bottom).rounded() }
+    static let goPhoneHeight: CGFloat = 330
 
     /// How tall the sheet stands over the map at a rest drawn to a height; nil for half and full.
     var restHeight: CGFloat? {
         switch detent {
         case Self.low: Self.lowHeight
         case Self.compact: Self.compactHeight
+        case .height(Self.goPhoneHeight): Self.goPhoneHeight
         case goRest: goTallHeight
         default: nil
         }

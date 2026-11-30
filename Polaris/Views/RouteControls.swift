@@ -42,76 +42,92 @@ enum RouteOptions {
     }
 }
 
-extension RouteOptions {
-    /// What Options sets, as one value: the trip's time and the remembered order and rules. The
-    /// routes page holds it (the time in its query, the rest in AppSettings), so the sheet keeps
-    /// nothing of its own: a fold that rebuilds the sheet as a panel loses nothing, and every
-    /// change applies as it's made, as in Maps' Options. Done only closes.
-    struct Choices: Equatable {
-        var time: TimeMode
-        var sort: SortOrder
-        var filter: RouteFilter
+/// Options' state, owned by the routes page so a fold that rebuilds the sheet as a panel (or the
+/// panel as a sheet) finds it as it was, and observed by the sheet so the panel redraws as it
+/// changes. The order and the rules are remembered settings and apply as they change: no
+/// request is needed, the list re-ranks. The time is the trip's: it is held here while Options
+/// is open and applies once, when Options closes, whichever way it closes, so a search runs once.
+@MainActor @Observable
+final class RouteOptionsModel {
+    /// The time as Options shows it, pending until it closes.
+    var time: TimeMode = .leaveNow
+    let settings: AppSettings
 
-        static let usual = Choices(time: .leaveNow, sort: .best, filter: RouteFilter())
+    init(settings: AppSettings) { self.settings = settings }
 
-        /// Nothing differs from the usual: Reset has nothing to do.
-        var isUsual: Bool { self == .usual }
+    var kind: RouteOptions.TimeKind { RouteOptions.TimeKind(time) }
 
-        var kind: TimeKind { TimeKind(time) }
+    /// Nothing differs from the usual: Reset has nothing to do.
+    var isUsual: Bool {
+        time == .leaveNow && settings.sortOrder == .best && settings.routeFilter.activeCount == 0
+    }
 
-        /// Switching to Depart at or Arrive by keeps a time already on the wheel, or starts from now.
-        mutating func pick(_ kind: TimeKind, now: Date = .now) {
-            time = kind.time(at: time == .leaveNow ? now : time.date)
-        }
+    /// Options opens on the trip's time.
+    func open(with current: TimeMode) { time = current }
 
-        /// The wheel moved: the same kind, at the new time. Leave now has no wheel.
-        mutating func setDate(_ date: Date) {
-            guard time != .leaveNow else { return }
-            time = kind.time(at: date)
-        }
+    /// Switching to Depart at or Arrive by keeps a time already on the wheel, or starts from now.
+    func pick(_ kind: RouteOptions.TimeKind, now: Date = .now) {
+        time = kind.time(at: time == .leaveNow ? now : time.date)
+    }
 
-        mutating func reset() { self = .usual }
+    /// The wheel moved: the same kind, at the new time. Leave now has no wheel.
+    func setDate(_ date: Date) {
+        guard time != .leaveNow else { return }
+        time = kind.time(at: date)
+    }
+
+    /// Time, order and rules back to the usual.
+    func reset() {
+        time = .leaveNow
+        settings.sortOrder = .best
+        settings.routeFilter = RouteFilter()
+    }
+
+    /// Options closed: the time to apply to the trip, if it changed. Asked again, nil.
+    func close(applyingTo query: inout JourneyQuery) -> Bool {
+        guard time != query.time else { return false }
+        query.time = time
+        return true
     }
 }
 
 /// Everything that shapes the list, in one sheet as Maps' Options: when (leave now, depart at or
 /// arrive by, with the wheel for the time), the order, and rules that take routes off the list.
-/// Each change applies as it is made; Done closes; Reset puts all three back.
+/// The order and rules apply as they change; the time applies when Options closes; Reset puts
+/// all three back.
 struct RouteOptionsSheet: View {
-    @Binding var choices: RouteOptions.Choices
+    @Bindable var model: RouteOptionsModel
     @Environment(\.dismiss) private var dismiss
     @Environment(\.paneClose) private var paneClose
 
     var body: some View {
+        @Bindable var settings = model.settings
         NavigationStack {
             Form {
                 Section("Time") {
-                    Picker("Time", selection: Binding { choices.kind } set: { kind in
-                        withAnimation(.snappy) { choices.pick(kind) }
+                    Picker("Time", selection: Binding { model.kind } set: { kind in
+                        withAnimation(.snappy) { model.pick(kind) }
                     }) {
                         ForEach(RouteOptions.TimeKind.allCases) { Text($0.rawValue).tag($0) }
                     }
                     .modifier(SegmentedUnlessLarge())
                     .labelsHidden()
-                    if choices.kind != .now {
-                        DatePicker(choices.kind == .depart ? "Depart at" : "Arrive by",
-                                   selection: Binding { choices.time.date } set: { choices.setDate($0) },
+                    if model.kind != .now {
+                        DatePicker(model.kind == .depart ? "Depart at" : "Arrive by",
+                                   selection: Binding { model.time.date } set: { model.setDate($0) },
                                    in: Date.now.addingTimeInterval(-3600)...)
                             .datePickerStyle(.wheel)
                             .labelsHidden()
                             .frame(maxWidth: .infinity)
                     }
-                }
-
-                Section {
-                    Picker("Sort by", selection: $choices.sort) {
+                    Picker("Sort by", selection: $settings.sortOrder) {
                         ForEach(SortOrder.allCases) { Text($0.label).tag($0) }
                     }
                     .pickerStyle(.menu)
                 }
 
                 Section("Changes") {
-                    Picker("Changes", selection: $choices.filter.maxChanges) {
+                    Picker("Changes", selection: $settings.routeFilter.maxChanges) {
                         Text("Any").tag(Int?.none)
                         Text("Up to 1").tag(Int?.some(1))
                         Text("Direct only").tag(Int?.some(0))
@@ -121,7 +137,7 @@ struct RouteOptionsSheet: View {
                 }
 
                 Section("Walking") {
-                    Picker("Walking", selection: $choices.filter.maxWalkMinutes) {
+                    Picker("Walking", selection: $settings.routeFilter.maxWalkMinutes) {
                         Text("Any").tag(Int?.none)
                         Text("Up to 10 min").tag(Int?.some(10))
                         Text("Up to 5 min").tag(Int?.some(5))
@@ -133,9 +149,9 @@ struct RouteOptionsSheet: View {
                 Section("Avoid") {
                     ForEach(ModeGroup.allCases) { group in
                         Toggle(isOn: Binding(
-                            get: { choices.filter.avoided.contains(group) },
+                            get: { settings.routeFilter.avoided.contains(group) },
                             set: { avoid in
-                                if avoid { choices.filter.avoided.insert(group) } else { choices.filter.avoided.remove(group) }
+                                if avoid { settings.routeFilter.avoided.insert(group) } else { settings.routeFilter.avoided.remove(group) }
                             })) {
                             Label {
                                 Text(group.label)
@@ -147,13 +163,14 @@ struct RouteOptionsSheet: View {
                     }
                 }
             }
+            .listSectionSpacing(.compact)
             .navigationTitle("Options")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 // Not a cancel: it puts time, order and rules back, and the sheet stays open.
                 ToolbarItem(placement: .topBarLeading) {
-                    Button("Reset") { withAnimation(.snappy) { choices.reset() } }
-                        .disabled(choices.isUsual)
+                    Button("Reset") { withAnimation(.snappy) { model.reset() } }
+                        .disabled(model.isUsual)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done", systemImage: "checkmark", role: .confirm) { dismiss(or: paneClose) }
@@ -164,7 +181,7 @@ struct RouteOptionsSheet: View {
 }
 
 /// Segments cut their labels at the largest text sizes: a menu there instead.
-private struct SegmentedUnlessLarge: ViewModifier {
+struct SegmentedUnlessLarge: ViewModifier {
     @Environment(\.dynamicTypeSize) private var typeSize
 
     func body(content: Content) -> some View {

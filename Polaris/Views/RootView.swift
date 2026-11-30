@@ -44,7 +44,7 @@ struct RootView: View {
                 .overlay { PaneCovers() }
                 // Frosted enough that text reads over a busy map in either appearance, as Maps'
                 // sheet does; Reduce Transparency and Increase Contrast make it more solid still.
-                .presentationBackground(.thickMaterial)
+                .presentationBackground(.regularMaterial)
                 // A rest the person drags to is remembered; one a page asks for is not.
                 .presentationDetents(router.detents, selection: Binding { router.detent } set: { router.picked($0) })
                 // Wide open the sheet is a pane beside the map, which stays live at every height.

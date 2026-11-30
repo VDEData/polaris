@@ -366,7 +366,8 @@ struct MapButtons: View {
     /// cover, 902 wide open), and the lane starts under the clock and its status ring.
     private var top: CGFloat {
         guard inColumn else { return 16 }
-        return router.foldX != nil ? 124 : 174
+        // On the cover, clear of the system's status column above (it ends about 178 pt down).
+        return router.foldX != nil ? 124 : 190
     }
 
     private var trailing: CGFloat {

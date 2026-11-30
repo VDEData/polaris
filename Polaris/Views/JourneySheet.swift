@@ -65,12 +65,12 @@ struct JourneySheet: View {
         .toolbar(trip != nil ? .hidden : .automatic, for: .navigationBar)
         .toolbar {
             // Share and the bell as glass buttons in the bar, as Maps puts a page's share; Go has
-            // the page's one wide button to itself. Where the Duo's column holds one, Share.
+            // the page's one wide button to itself. Neither where the Duo's column holds only Back.
             if trip == nil, !router.columnHoldsOneButton {
                 ToolbarItem(placement: .topBarTrailing) {
                     ShareLink(item: shareText) { Label("Share", systemImage: "square.and.arrow.up") }
                 }
-                if AlertStore.shared.isConfigured, hasTfLLines, !router.columnHoldsOneButton {
+                if AlertStore.shared.isConfigured, hasTfLLines {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button("Alert me about these lines", systemImage: makingAlert ? "ellipsis" : "bell.badge") { makeAlert() }
                             .disabled(makingAlert)
@@ -206,7 +206,7 @@ struct JourneySheet: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.top, 6)
         } label: {
-            HStack(spacing: 6) {
+            FlowLayout(spacing: 6) {
                 Text("Found by").font(.subheadline.weight(.semibold)).foregroundStyle(Theme.ink)
                 ForEach(journey.providers, id: \.self) { SourceBadge(provider: $0) }
             }
@@ -282,7 +282,7 @@ struct Itinerary: View {
                        isAboard: trip.map { $0.legIndex == index && leg.mode.isTransit && !$0.isWaiting && !$0.missedRide } ?? false,
                        atStop: index > 0 ? timed.legs[index - 1].arrival : timed.legs[index].departure,
                        notices: journey.notices.filter { $0.leg == leg.id },
-                       onBoard: { boardLeg = leg }) {
+                       onBoard: { boardLeg = leg }, inTrip: trip != nil) {
                     if let trip { trip.select(index) } else {
                         scene.focus(leg)
                         router.settle(.medium)
@@ -333,6 +333,8 @@ private struct LegRow: View {
     var notices: [ServiceNotice]
     /// Wide open on a Duo: show this ride's departures on the map half.
     var onBoard: () -> Void
+    /// During Go: a tap moves Go to this step.
+    var inTrip = false
     var onSelect: () -> Void
 
     @Environment(DepartureStore.self) private var departures
@@ -377,7 +379,7 @@ private struct LegRow: View {
                     .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
-                .accessibilityHint(state == .planned ? "Shows this part on the map" : "")
+                .accessibilityHint(inTrip ? "Moves Go to this step" : state == .planned ? "Shows this part on the map" : "")
 
                 if leg.mode.isTransit { transitDetail } else { walkDetail }
 
@@ -397,6 +399,14 @@ private struct LegRow: View {
         .fixedSize(horizontal: false, vertical: true)
     }
 
+    /// Readable on the circle as drawn: near-black lines are drawn grey at night (Theme.line),
+    /// so the symbol follows the appearance there; pale lines take black, the rest white.
+    private var symbolColour: Color {
+        guard leg.mode.isTransit, let line = leg.lineColor else { return .white }
+        if line.luminance < 0.2 { return Color(uiColor: .systemBackground) }
+        return line.luminance >= 0.6 ? .black : .white
+    }
+
     private var fromName: String {
         if index == 0, !leg.mode.isTransit { return origin }
         return leg.fromName.isEmpty ? "Start" : leg.fromName
@@ -409,7 +419,7 @@ private struct LegRow: View {
         VStack(spacing: 0) {
             Image(systemName: leg.mode.isTransit ? leg.mode.symbol : "figure.walk")
                 .font(.system(size: 12, weight: .bold))
-                .foregroundStyle(leg.mode.isTransit && (leg.lineColor?.luminance ?? 0) >= 0.6 ? Color.black : Color.white)
+                .foregroundStyle(symbolColour)
                 .frame(width: 26, height: 26)
                 .background(leg.mode.isTransit ? color : Color(uiColor: .systemGray2), in: .circle)
                 .overlay { if state == .current { Circle().strokeBorder(Theme.tint, lineWidth: 2.5).padding(-4) } }

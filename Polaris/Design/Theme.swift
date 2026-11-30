@@ -73,7 +73,7 @@ extension View {
     }
 
     /// A group of rows or one distinct object on the sheet: the system's translucent fill, as
-    /// Maps draws its cards on the glass, never nested. An outline marks one that needs a look
+    /// Maps draws its cards on its sheet, never nested. An outline marks one that needs a look
     /// (a closure, a faster way on offer).
     func surface(outline: Color? = nil) -> some View {
         background(.fill.tertiary, in: .rect(cornerRadius: Theme.radius))

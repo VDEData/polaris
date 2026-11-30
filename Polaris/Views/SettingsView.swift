@@ -30,23 +30,20 @@ struct SettingsView: View {
                     Picker("Appearance", selection: $settings.appearance) {
                         ForEach(Appearance.allCases) { Text($0.label).tag($0) }
                     }
-                    .pickerStyle(.segmented)
+                    .modifier(SegmentedUnlessLarge())
                 } header: { Text("Appearance") }
 
                 Section {
                     NavigationLink {
                         AlertsView(isSheet: false)
                     } label: {
-                        Label { Text("Alerts for your lines") } icon: { SettingsIcon(symbol: "bell.fill", color: .orange) }
+                        SettingsRow("Alerts for your lines", symbol: "bell.fill", color: .orange)
                     }
                     NavigationLink {
                         RouteSourcesView()
                     } label: {
-                        LabeledContent {
-                            Text("\(ProviderID.allCases.filter(settings.isEnabled).count) on")
-                        } label: {
-                            Label { Text("Route sources") } icon: { SettingsIcon(symbol: "arrow.triangle.branch", color: .teal) }
-                        }
+                        SettingsRow("Route sources", symbol: "arrow.triangle.branch", color: .teal,
+                                    value: "\(ProviderID.allCases.filter(settings.isEnabled).count) on")
                     }
                 }
 
@@ -80,22 +77,45 @@ struct SettingsView: View {
         }
     }
 
+    /// A saved place: its name, or "Add" in the tint while it isn't set; either way a tap picks it.
     private func savedRow(_ slot: SavedSlot, place: Place?) -> some View {
         Button { picking = slot } label: {
             HStack {
-                Label {
-                    Text(slot.rawValue).foregroundStyle(Color.primary)
-                } icon: {
-                    SettingsIcon(symbol: slot == .home ? "house.fill" : "briefcase.fill", color: slot == .home ? .blue : .brown)
-                }
-                Spacer()
-                Text(place?.name ?? "Set").foregroundStyle(Color.secondary).lineLimit(1)
+                SettingsRow(slot.rawValue, symbol: slot == .home ? "house.fill" : "briefcase.fill", color: slot == .home ? .blue : .brown,
+                            value: place?.name)
+                    .foregroundStyle(Color.primary)
+                if place == nil { Text("Add").foregroundStyle(Theme.tint) }
+                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
             }
         }
         .swipeActions {
             if place != nil {
                 Button("Clear", role: .destructive) { if slot == .home { places.home = nil } else { places.work = nil } }
             }
+        }
+    }
+}
+
+/// A settings row as Maps draws them: the symbol on a filled circle, the title beside it (wrapping
+/// beside it, not under it, at large sizes), and a value on the right.
+struct SettingsRow: View {
+    var title: String
+    var symbol: String
+    var color: Color
+    var value: String?
+
+    init(_ title: String, symbol: String, color: Color, value: String? = nil) {
+        self.title = title
+        self.symbol = symbol
+        self.color = color
+        self.value = value
+    }
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 12) {
+            SettingsIcon(symbol: symbol, color: color)
+            Text(title).frame(maxWidth: .infinity, alignment: .leading)
+            if let value { Text(value).foregroundStyle(Color.secondary).lineLimit(1) }
         }
     }
 }

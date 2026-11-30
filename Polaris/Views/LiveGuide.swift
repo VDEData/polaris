@@ -98,10 +98,13 @@ struct GuidanceBanner: View {
             } else {
                 Text("Get off at \(leg.toName)")
             }
-        } else if let guidance = trip.guidance {
-            Text(LiveTrip.distanceText(guidance.distance))
+        } else if let guidance = trip.guidance, let instruction = guidance.instruction {
+            // As Maps' banner: the turn in large type, how far under it.
+            Text(instruction)
+        } else if let ride = trip.nextRide {
+            Text("Walk to \(ride.fromName)")
         } else {
-            Text(leg.duration.minutesText)
+            Text("Walk to \(trip.query.destination.name)")
         }
     }
 
@@ -119,9 +122,8 @@ struct GuidanceBanner: View {
             // The train you're on, once Go knows which, not the one the plan had.
             return trip.yourDeparture.map { "On the \($0.expected.clock), \(when.prefix(1).lowercased() + when.dropFirst())" } ?? when
         }
-        if let instruction = trip.guidance?.instruction { return instruction }
-        if let ride = trip.nextRide { return "Walk to \(ride.fromName)" }
-        return "Walk to \(trip.query.destination.name)"
+        if let guidance = trip.guidance, guidance.instruction != nil { return "In \(LiveTrip.distanceText(guidance.distance))" }
+        return "\(leg.duration.minutesText) walk"
     }
 
     /// What comes after this step.
@@ -298,11 +300,12 @@ struct LiveGuideHeader: View {
                     .controlSize(.large)
                     .tint(Theme.ink)
                     .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-                // Red, as Maps' End.
+                // Filled red with white text, as Maps' End.
                 Button("End", role: .destructive, action: onEnd)
                     .fontWeight(.semibold)
-                    .foregroundStyle(.red)
-                    .buttonStyle(.glass(.regular.tint(Color.red.opacity(0.18))))
+                    .foregroundStyle(.white)
+                    .buttonStyle(.glassProminent)
+                    .tint(.red)
                     .buttonBorderShape(.capsule)
                     .controlSize(.large)
                     .accessibilityHint("Stops following the journey")

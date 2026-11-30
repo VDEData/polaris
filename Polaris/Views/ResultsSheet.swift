@@ -16,6 +16,8 @@ struct ResultsSheet: View {
     @State private var searched: JourneyQuery?
     @State private var showMore = false
     @State private var showOptions = false
+    /// Options' state: here, so a fold that rebuilds the sheet as a panel keeps it.
+    @State private var options: RouteOptionsModel?
     @State private var showSources = false
     @State private var editing: Edit?
     /// Pages under the top one stay alive; only the top one drives the map.
@@ -88,8 +90,7 @@ struct ResultsSheet: View {
         // A sheet on a phone. Wide open on a Duo, Options docks on the map half, beside the list
         // it changes, and search is a page over the pane.
         .mapPanel(isPresented: $showOptions, id: "options", height: 460) {
-            RouteOptionsSheet(choices: choices)
-                .presentationDetents([.medium, .large])
+            if let options { RouteOptionsSheet(model: options).presentationDetents([.medium, .large]) }
         }
         .paneSheet(item: $editing, id: "results-place") { field in
             PlaceSearchView(title: field == .origin ? "From" : "To", allowsCurrentLocation: true, showsTravelTimes: field == .destination) { place in
@@ -97,21 +98,19 @@ struct ResultsSheet: View {
             }
         }
         .refreshable { await search() }
-        .task(id: query) {
-            guard searched != query else { return }
-            // A time changed on Options' wheel: search once the wheel rests, not at every step.
-            if let searched, searched.hasSameTrip(as: query) {
-                try? await Task.sleep(for: .milliseconds(700))
-                guard !Task.isCancelled else { return }
-            }
-            await search()
-        }
+        .task(id: query) { if searched != query { await search() } }
+        // Options closed, whichever way (Done, swiped down, the panel closed): its time applies once.
+        .onChange(of: showOptions) { _, shown in if !shown { applyOptionsTime() } }
         .onAppear {
             isOnTop = true
             scene.showResults(ranked.top.map(\.journey))
             router.settle(.medium)
         }
-        .onDisappear { isOnTop = false }
+        .onDisappear {
+            isOnTop = false
+            // A route opened with Options still up: the time chosen stands for when you come back.
+            applyOptionsTime()
+        }
         // Wide open the pane has room for the slower routes too, so they show without a tap.
         .onChange(of: router.foldX != nil, initial: true) { _, wide in if wide { showMore = true } }
         .onChange(of: ranked.top.map(\.id)) { if isOnTop { scene.showResults(self.ranked.top.map(\.journey)) } }
@@ -134,6 +133,8 @@ struct ResultsSheet: View {
             if resolved.origin.isCurrentLocation { resolved.origin.coordinate = here }
             if resolved.destination.isCurrentLocation { resolved.destination.coordinate = here }
         }
+        // The trip changed while waiting for a fix: that newer search runs instead.
+        guard !Task.isCancelled, searched == query else { return }
         model.search(resolved, settings: settings)
     }
 
@@ -144,15 +145,16 @@ struct ResultsSheet: View {
         }
     }
 
-    /// Options' choices: the time is the trip's, the order and the rules are remembered settings.
-    private var choices: Binding<RouteOptions.Choices> {
-        Binding {
-            RouteOptions.Choices(time: query.time, sort: settings.sortOrder, filter: settings.routeFilter)
-        } set: { new in
-            if new.time != query.time { query.time = new.time }
-            if new.sort != settings.sortOrder { settings.sortOrder = new.sort }
-            if new.filter != settings.routeFilter { settings.routeFilter = new.filter }
-        }
+    private func openOptions() {
+        let model = options ?? RouteOptionsModel(settings: settings)
+        model.open(with: query.time)
+        options = model
+        showOptions = true
+    }
+
+    private func applyOptionsTime() {
+        guard let options else { return }
+        _ = options.close(applyingTo: &query)
     }
 
     // MARK: Trip
@@ -189,6 +191,7 @@ struct ResultsSheet: View {
             withAnimation(.snappy) { (query.origin, query.destination) = (query.destination, query.origin) }
         } label: {
             Image(systemName: "arrow.up.arrow.down").font(.subheadline.weight(.semibold))
+                .frame(width: 30, height: 30)
         }
         .buttonStyle(.bordered)
         .buttonBorderShape(.circle)
@@ -290,7 +293,7 @@ struct ResultsSheet: View {
     }
 
     private func optionsSummary(_ summary: String) -> some View {
-        Button { showOptions = true } label: {
+        Button { openOptions() } label: {
             Label(summary, systemImage: query.time == .leaveNow ? "clock" : "clock.badge")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
@@ -302,10 +305,11 @@ struct ResultsSheet: View {
     }
 
     private var optionsButton: some View {
-        Button { showOptions = true } label: {
+        Button { openOptions() } label: {
             Label("Options", systemImage: "slider.horizontal.3")
                 .font(.subheadline.weight(.semibold))
-                .frame(minHeight: 32)
+                .frame(minHeight: 30)
+                .contentShape(.capsule)
         }
             .buttonStyle(.bordered)
             .buttonBorderShape(.capsule)
@@ -326,7 +330,7 @@ struct ResultsSheet: View {
                 Text(summary(ranked))
                     .font(.footnote)
                     .foregroundStyle(.secondary)
-                    .lineLimit(2)
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                     .multilineTextAlignment(.leading)
                 Spacer(minLength: 0)
                 Image(systemName: "info.circle").font(.footnote).foregroundStyle(.tertiary)
@@ -343,7 +347,8 @@ struct ResultsSheet: View {
     }
 
     private func summary(_ ranked: JourneyRanker.Ranked) -> String {
-        let routes = ranked.top.count + ranked.more.count
+        // Found, filtered or not: the note under the list says how many the filters hid.
+        let routes = ranked.top.count + ranked.more.count + ranked.hidden
         let found = "\(routes) route\(routes == 1 ? "" : "s")"
         let asking = ProviderID.allCases.filter { model.statuses[$0] == .loading }.map(\.name)
         if !asking.isEmpty {
@@ -463,7 +468,7 @@ struct ResultsSheet: View {
 
     private func hiddenNote(_ count: Int, all: Bool) -> some View {
         HStack {
-            Text(all ? "Every route is hidden by your filters" : "\(count) route\(count == 1 ? "" : "s") hidden by your filters")
+            Text(all ? "All \(count) route\(count == 1 ? " is" : "s are") hidden by your filters" : "\(count) route\(count == 1 ? "" : "s") hidden by your filters")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
             Spacer(minLength: 8)
@@ -549,7 +554,7 @@ struct RouteRow: View {
             if !option.otherDepartures.isEmpty {
                 Text("Or leave at \(option.otherDepartures.prefix(3).map(\.clock).formatted(.list(type: .or)))")
                     .font(.footnote)
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.secondary)
             }
         }
         .padding(.horizontal, 16)
@@ -620,7 +625,7 @@ struct NoticeList: View {
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
         }
         .padding(.vertical, 4)
-        .surface(outline: notices.contains { $0.severity == .closed } ? Theme.warning : nil)
+        .surface()
     }
 
     private func summary(_ worst: ServiceNotice) -> some View {
@@ -648,7 +653,7 @@ struct NoticeList: View {
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .surface(outline: notices.contains { $0.severity == .closed } ? Theme.warning : nil)
+        .surface()
         .accessibilityLabel(notices.count > 1 ? "\(worst.title), and \(notices.count - 1) more reported" : worst.title)
         .accessibilityHint("Shows the notices")
     }

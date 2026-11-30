@@ -137,6 +137,8 @@ final class SearchModel {
             appleEstimate = estimate
             statuses[.apple] = .done(1)
         } catch {
+            // A search replaced since: its failure isn't the new one's.
+            guard !Task.isCancelled else { return }
             statuses[.apple] = .failed(Self.describe(error))
         }
     }

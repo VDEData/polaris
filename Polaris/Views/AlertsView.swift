@@ -38,8 +38,6 @@ struct AlertsView: View {
                     Button("Add a line", systemImage: "plus") { editing = RouteAlert() }
                         .formButton()
                         .disabled(!store.isConfigured)
-                        // Drawn off plainly: in a pane the disabled style alone can read as live.
-                        .opacity(store.isConfigured ? 1 : 0.45)
                 }
             } else {
                 Section {
@@ -54,7 +52,6 @@ struct AlertsView: View {
                     Button("Add a line", systemImage: "plus") { editing = RouteAlert() }
                         .formButton()
                         .disabled(!store.isConfigured)
-                        .opacity(store.isConfigured ? 1 : 0.45)
                 } header: {
                     Text("Your lines")
                 } footer: {

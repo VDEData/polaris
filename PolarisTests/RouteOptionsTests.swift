@@ -2,75 +2,98 @@ import Foundation
 import Testing
 @testable import Polaris
 
-/// Options on the routes page: one value the page holds, changed in place, reset as a whole.
+/// Options on the routes page: the order and rules apply as they change, the time once when
+/// Options closes, and all of it lives on the page's model, so a rebuilt sheet finds it.
 @MainActor
 struct RouteOptionsTests {
     private let ten = Calendar.current.date(bySettingHour: 10, minute: 0, second: 0, of: .now)!
     private let eleven = Calendar.current.date(bySettingHour: 11, minute: 0, second: 0, of: .now)!
+    private let quarterPast = Calendar.current.date(bySettingHour: 11, minute: 15, second: 0, of: .now)!
 
-    /// The page's store for Options, as ResultsSheet's binding has it: the time in the query, the
-    /// order and rules in settings. The sheet holds nothing, so rebuilding it reads the same value.
-    private final class Store {
-        var query = JourneyQuery(origin: Place(name: "A", coordinate: .init(latitude: 51.5, longitude: -0.1)),
-                                 destination: Place(name: "B", coordinate: .init(latitude: 51.51, longitude: -0.02)),
-                                 time: .leaveNow)
-        var sort = SortOrder.best
-        var filter = RouteFilter()
-        var choices: RouteOptions.Choices {
-            get { RouteOptions.Choices(time: query.time, sort: sort, filter: filter) }
-            set { query.time = newValue.time; sort = newValue.sort; filter = newValue.filter }
-        }
+    private func settings() -> AppSettings {
+        let name = "RouteOptionsTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: name)!
+        defaults.removePersistentDomain(forName: name)
+        return AppSettings(defaults: defaults)
     }
 
-    @Test func pickingAKindStartsFromNowOrKeepsTheWheel() {
-        var choices = RouteOptions.Choices.usual
-        choices.pick(.depart, now: ten)
-        #expect(choices.time == .departAt(ten))
-        choices.setDate(eleven)
-        choices.pick(.arrive, now: ten)
-        #expect(choices.time == .arriveBy(eleven), "switching kind keeps the time on the wheel")
-        choices.pick(.now, now: ten)
-        #expect(choices.time == .leaveNow)
+    private var query: JourneyQuery {
+        JourneyQuery(origin: Place(name: "A", coordinate: .init(latitude: 51.5, longitude: -0.1)),
+                     destination: Place(name: "B", coordinate: .init(latitude: 51.51, longitude: -0.02)), time: .leaveNow)
     }
 
-    @Test func theWheelDoesNothingAtLeaveNow() {
-        var choices = RouteOptions.Choices.usual
-        choices.setDate(eleven)
-        #expect(choices.time == .leaveNow)
+    /// What the page does on each close (Done, swipe down, panel closed, a route opened): ask the
+    /// model once; a true answer is the one search.
+    private func close(_ model: RouteOptionsModel, _ query: inout JourneyQuery, searches: inout Int) {
+        if model.close(applyingTo: &query) { searches += 1 }
     }
 
-    @Test func changesApplyAsMadeAndSurviveARebuild() {
-        let store = Store()
-        store.choices.pick(.arrive, now: ten)
-        store.choices.sort = .fastest
-        store.choices.filter.maxChanges = 0
-        // Dismissing or rebuilding the sheet: it reads the store again and finds every change.
-        let rebuilt = store.choices
-        #expect(rebuilt.time == .arriveBy(ten))
-        #expect(rebuilt.sort == .fastest)
-        #expect(rebuilt.filter.maxChanges == 0)
-        #expect(store.query.time == .arriveBy(ten), "the time is the trip's, applied without Done")
+    @Test func theTimeAppliesOnceWhenOptionsCloses() {
+        let model = RouteOptionsModel(settings: settings())
+        var trip = query, searches = 0
+        model.open(with: trip.time)
+        model.pick(.depart, now: ten)
+        model.setDate(eleven)
+        model.setDate(quarterPast)
+        #expect(trip.time == .leaveNow, "nothing applies while Options is open")
+        close(model, &trip, searches: &searches)
+        #expect(trip.time == .departAt(quarterPast))
+        #expect(searches == 1, "the wheel's steps are one search, on close")
+        // A second close signal (the panel's onClose and the binding both firing): nothing more.
+        close(model, &trip, searches: &searches)
+        #expect(searches == 1)
+    }
+
+    @Test func closingUnchangedSearchesNothing() {
+        let model = RouteOptionsModel(settings: settings())
+        var trip = query, searches = 0
+        model.open(with: trip.time)
+        model.pick(.arrive, now: ten)
+        model.pick(.now)
+        close(model, &trip, searches: &searches)
+        #expect(searches == 0, "back to leave now is no change")
+    }
+
+    @Test func aRebuiltSheetFindsThePendingTime() {
+        let model = RouteOptionsModel(settings: settings())
+        model.open(with: .leaveNow)
+        model.pick(.arrive, now: ten)
+        // The sheet is rebuilt as a panel: it reads the same page-owned model.
+        let rebuilt = RouteOptionsSheet(model: model)
+        #expect(rebuilt.model.time == .arriveBy(ten))
+        #expect(rebuilt.model.kind == .arrive)
+    }
+
+    @Test func pickingAKindKeepsTheWheel() {
+        let model = RouteOptionsModel(settings: settings())
+        model.pick(.depart, now: ten)
+        model.setDate(eleven)
+        model.pick(.arrive, now: ten)
+        #expect(model.time == .arriveBy(eleven))
+        model.pick(.now)
+        model.setDate(eleven)
+        #expect(model.time == .leaveNow, "leave now has no wheel")
+    }
+
+    @Test func orderAndRulesApplyAsTheyChange() {
+        let settings = settings()
+        let model = RouteOptionsModel(settings: settings)
+        model.settings.sortOrder = .fastest
+        model.settings.routeFilter.maxChanges = 0
+        #expect(settings.sortOrder == .fastest && settings.routeFilter.maxChanges == 0)
+        #expect(!model.isUsual)
     }
 
     @Test func resetPutsAllThreeBackAndIsOffWhenUsual() {
-        let store = Store()
-        #expect(store.choices.isUsual, "nothing to reset")
-        store.choices.sort = .leastWalking
-        #expect(!store.choices.isUsual, "a sort alone counts")
-        store.choices.pick(.depart, now: ten)
-        store.choices.filter.avoided.insert(.bus)
-        store.choices.reset()
-        #expect(store.choices == .usual)
-        #expect(store.query.time == .leaveNow && store.sort == .best && store.filter.activeCount == 0)
-    }
-
-    @Test func onlyATimeChangeWaitsForTheWheel() {
-        let store = Store()
-        var later = store.query
-        later.time = .departAt(ten)
-        #expect(later.hasSameTrip(as: store.query))
-        var elsewhere = store.query
-        elsewhere.destination = Place(name: "C", coordinate: .init(latitude: 51.4, longitude: 0))
-        #expect(!elsewhere.hasSameTrip(as: store.query))
+        let settings = settings()
+        let model = RouteOptionsModel(settings: settings)
+        #expect(model.isUsual)
+        settings.sortOrder = .leastWalking
+        #expect(!model.isUsual, "a sort alone counts")
+        model.pick(.depart, now: ten)
+        settings.routeFilter.avoided.insert(.bus)
+        model.reset()
+        #expect(model.isUsual)
+        #expect(model.time == .leaveNow && settings.sortOrder == .best && settings.routeFilter.activeCount == 0)
     }
 }

@@ -21,7 +21,7 @@ enum SetupItem {
         switch self {
         case .google: "Restrict it to iOS apps and the Routes API, with a daily cap."
         case .tfl: "Optional. Lifts TfL's rate limit."
-        case .alerts: "Needed for alerts."
+        case .alerts: nil
         case .contact: "Transitous asks who to contact about requests."
         }
     }
@@ -176,7 +176,7 @@ struct AlertServerSection: View {
         .onAppear { draft.load(from: store) }
         // Applied from another screen (Alerts' server page, Settings): this copy follows, rather
         // than holding the old values and offering to put them back.
-        .onChange(of: store.enteredURL + "|" + (store.server?.label ?? "")) {
+        .onChange(of: [store.enteredURL, store.server?.label ?? "", store.server?.token ?? ""]) {
             if !draft.working { draft.reset(to: store) }
         }
     }
