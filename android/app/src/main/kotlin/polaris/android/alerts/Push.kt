@@ -44,8 +44,6 @@ class FirebasePush(private val context: Context, private val settings: FirebaseS
 
     override suspend fun register(): String {
         check(setUp(context, settings)) { "no Firebase project in this build" }
-        // From now on Firebase is set up as the process starts, so a notice finds it ready.
-        markInUse(context)
         FirebaseMessaging.getInstance().register().await()
         return FirebaseInstallations.getInstance().id.await() ?: error("no installation ID")
     }
@@ -57,26 +55,23 @@ class FirebasePush(private val context: Context, private val settings: FirebaseS
         return register()
     }
 
-    /** No alerts left and the server told: Firebase is no longer set up as the app starts, until an alert is saved again. */
-    override fun release() {
-        context.applicationContext.getSharedPreferences(IN_USE_FILE, Context.MODE_PRIVATE).edit().remove("registered").apply()
-    }
-
     companion object {
         private const val IN_USE_FILE = "polaris-push"
 
-        /** Pushes are in use on this phone (it has a push address saved, or a message came): set up now, and at each start from now on. */
-        fun use(context: Context) {
-            if (setUp(context)) markInUse(context)
+        /**
+         * Whether Firebase is set up as the app starts: exactly while there are alerts saved and a
+         * server to register them with. Kept by one caller (the app's graph, from the alert store's
+         * state), so no path that adds or removes the last alert has to remember it.
+         */
+        fun inUse(context: Context, used: Boolean) {
+            val file = context.applicationContext.getSharedPreferences(IN_USE_FILE, Context.MODE_PRIVATE)
+            if (file.getBoolean("registered", false) != used) file.edit().apply { if (used) putBoolean("registered", true) else remove("registered") }.apply()
         }
 
-        private fun markInUse(context: Context) =
-            context.applicationContext.getSharedPreferences(IN_USE_FILE, Context.MODE_PRIVATE).edit().putBoolean("registered", true).apply()
-
         /**
-         * At process start: Firebase is set up only on a phone that has registered for pushes
-         * before (an alert was saved with a server set). Until then none of Firebase's code runs
-         * at all, so nothing of it can reach Google from an install that has no alerts.
+         * At process start: Firebase is set up only on a phone with alerts saved and a server for
+         * them ([inUse]). Otherwise none of Firebase's code runs at all, so nothing of it can
+         * reach Google from an install that has no alerts, before the first or after the last.
          */
         fun setUpIfInUse(context: Context) {
             val used = context.applicationContext.getSharedPreferences(IN_USE_FILE, Context.MODE_PRIVATE).getBoolean("registered", false)

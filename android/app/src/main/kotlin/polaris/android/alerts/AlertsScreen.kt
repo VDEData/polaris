@@ -156,14 +156,17 @@ fun AlertsScreen(graph: AppGraph, night: Boolean, openEditor: (RouteAlert, Boole
                         Symbol(R.drawable.sym_add, null, Modifier.size(18.dp))
                         Text(stringResource(R.string.alerts_add), Modifier.padding(start = 8.dp))
                     }
-                    if (state.isFull) {
+                    if (state.isFull && state.notWatched.isEmpty()) {
                         Text(stringResource(R.string.alerts_full, RouteAlert.MAX_ALERTS.toString()), Modifier.padding(horizontal = 4.dp), style = MaterialTheme.typography.bodySmall, color = c.inkSoft)
                     }
                     if (state.notWatched.isNotEmpty()) {
                         Text(
-                            stringResource(R.string.alerts_not_watched, RouteAlert.MAX_ALERTS.toString(), state.notWatched.joinToString(", ") { it.displayName }),
-                            Modifier.padding(horizontal = 4.dp), style = MaterialTheme.typography.bodySmall, color = c.warning,
+                            stringResource(R.string.alerts_not_watched, state.alerts.size.toString(), RouteAlert.MAX_ALERTS.toString(), state.notWatched.joinToString(", ") { it.displayName }),
+                            Modifier.padding(horizontal = 4.dp), style = MaterialTheme.typography.bodySmall, color = c.inkSoft,
                         )
+                    }
+                    if (state.unreadable) {
+                        Text(stringResource(R.string.alerts_unreadable), Modifier.padding(horizontal = 4.dp), style = MaterialTheme.typography.bodySmall, color = c.warning)
                     }
                     if (!state.configured) {
                         Text(stringResource(R.string.alerts_no_server), Modifier.padding(horizontal = 4.dp), style = MaterialTheme.typography.bodySmall, color = c.inkSoft)
@@ -228,7 +231,7 @@ private fun NotificationsCard(graph: AppGraph, state: AlertStore.State) {
                     HorizontalDivider(color = c.hairline)
                 }
                 // Allowed, an address asked for, but the server doesn't have this phone yet (no connection, or it is on its way).
-                if (!state.registered && !state.pushFailed && state.syncTrouble == null) {
+                if (!state.registered && !state.pushFailed && state.syncTrouble == null && state.serverCanPush != false) {
                     Note(R.drawable.sym_info, stringResource(R.string.alerts_registering), null)
                     HorizontalDivider(color = c.hairline)
                 }

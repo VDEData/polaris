@@ -1,5 +1,7 @@
 package polaris.android.app
 
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import android.content.Context
 import android.content.pm.PackageManager
@@ -180,8 +182,12 @@ class AppGraph(
                 )
             }.also { graph ->
                 loaded = graph
-                // A phone that registered for pushes before the start-up marker existed: Firebase is set up for it now and at each start after.
-                if (push == null && (values ?: Storage.preferences(app)).getString(polaris.engine.AlertStore.PUSH_ID) != null) polaris.android.alerts.FirebasePush.use(app)
+                // The one place the start-up marker is kept: Firebase is set up as the app starts exactly while there are
+                // alerts saved and a server for them. Saved alerts that can't be read leave it as it is.
+                if (push == null) kotlinx.coroutines.CoroutineScope(Dispatchers.Main.immediate).launch {
+                    graph.alerts.state.map { if (it.unreadable) null else it.alerts.isNotEmpty() && it.configured }.distinctUntilChanged()
+                        .collect { used -> if (used != null) polaris.android.alerts.FirebasePush.inUse(app, used) }
+                }
                 // The network back: what the alerts server is still owed is tried again (on the main thread, where the store lives).
                 runCatching {
                     val main = android.os.Handler(android.os.Looper.getMainLooper())

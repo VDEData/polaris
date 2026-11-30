@@ -229,7 +229,7 @@ private class DemoTransport(private val context: Context, private val scenario: 
             path.endsWith("/test") -> {
                 polaris.android.alerts.LineNotice.parse(
                     mapOf(
-                        "alert" to "DEMO-COMMUTE", "tag" to "DEMO-COMMUTE-test", "title" to "Liverpool Street → Canary Wharf", "subtitle" to "Canary Wharf closed (Elizabeth line)",
+                        "alert" to "DEMO-COMMUTE", "tag" to "DEMO-COMMUTE-test", "title" to "Liverpool Street ⇄ Canary Wharf", "subtitle" to "Canary Wharf closed (Elizabeth line)",
                         // As the server sends a test while TfL has trouble on the alert: that trouble's own words, marked as a test.
                         "body" to "Canary Wharf: This station is closed while a faulty escalator is repaired.", "level" to "urgent", "test" to "1",
                     ),

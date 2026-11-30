@@ -159,7 +159,7 @@
     <string name="item_server_use_built_in">Use the built-in server</string>
     <string name="item_server_remove">Remove this server</string>
     <string name="item_server_state_none">No alerts server: alerts are off.</string>
-    <string name="item_server_state_typing">Not in use yet. Enter its token, then tap Use this server, or Done on the keyboard.</string>
+    <string name="item_server_state_typing">Not in use yet: it needs its token too.</string>
     <string name="item_server_state_built_in">Using the built-in server, %s.</string>
     <string name="item_server_state_entered">Using %s.</string>
     <string name="item_server_state_unreadable">A server is saved but can\'t be read right now, so alerts are waiting.</string>
@@ -168,7 +168,8 @@
     <string name="item_server_could_not_leave">Couldn\'t remove this phone from %s, so it may keep sending alerts until it\'s taken down.</string>
     <string name="item_server_show">Show</string>
     <string name="item_server_hide">Hide</string>
-    <string name="alerts_not_watched">The alerts server keeps %1$s alerts for a phone, and you have more saved. These aren\'t being watched: %2$s. Delete an alert to make room.</string>
-    <string name="stations_getting_on_off">Get off at (getting on at %s)</string>
-    <string name="alerts_row_not_watched">Not watched: more alerts than the alerts server keeps</string>
+    <string name="alerts_not_watched">You have %1$s alerts saved and the alerts server keeps %2$s for a phone. Not watched: %3$s. Delete an alert to make room.</string>
+    <string name="alerts_row_not_watched">Not watched: over the alerts server\'s limit</string>
+    <string name="item_server_token_saved">Saved on this phone. Enter another to change it.</string>
+    <string name="alerts_unreadable">Your saved alerts can\'t be read on this phone just now, so they aren\'t shown. The alerts server still has them and still sends notifications. Adding a line starts a new list.</string>
 </resources>
