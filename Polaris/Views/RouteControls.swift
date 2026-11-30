@@ -49,8 +49,10 @@ enum RouteOptions {
 /// is open and applies once, when Options closes, whichever way it closes, so a search runs once.
 @MainActor @Observable
 final class RouteOptionsModel {
-    /// The time as Options shows it, pending until it closes.
+    /// The time as Options shows it, pending until Options closes.
     var time: TimeMode = .leaveNow
+    /// Options is up (a sheet, or the panel beside the list).
+    private(set) var isShowing = false
     let settings: AppSettings
 
     init(settings: AppSettings) { self.settings = settings }
@@ -62,8 +64,13 @@ final class RouteOptionsModel {
         time == .leaveNow && settings.sortOrder == .best && settings.routeFilter.activeCount == 0
     }
 
-    /// Options opens on the trip's time.
-    func open(with current: TimeMode) { time = current }
+    /// Options opens on the trip's time. Asked again while it's up (its button stays tappable
+    /// beside the panel on the open Duo), it keeps what's on the wheel.
+    func show(current: TimeMode) {
+        guard !isShowing else { return }
+        time = current
+        isShowing = true
+    }
 
     /// Switching to Depart at or Arrive by keeps a time already on the wheel, or starts from now.
     func pick(_ kind: RouteOptions.TimeKind, now: Date = .now) {
@@ -83,9 +90,14 @@ final class RouteOptionsModel {
         settings.routeFilter = RouteFilter()
     }
 
-    /// Options closed: the time to apply to the trip, if it changed. Asked again, nil.
-    func close(applyingTo query: inout JourneyQuery) -> Bool {
-        guard time != query.time else { return false }
+    /// Options closed (Done, swiped down, the panel closed) or a route opened over it: the time
+    /// applies to the trip if it changed, once. When the routes page itself has gone (Back), it
+    /// doesn't: nothing is searched for a page no one will see. True when the trip changed.
+    @discardableResult
+    func dismissed(pageStays: Bool, applyingTo query: inout JourneyQuery) -> Bool {
+        guard isShowing else { return false }
+        isShowing = false
+        guard pageStays, time != query.time else { return false }
         query.time = time
         return true
     }

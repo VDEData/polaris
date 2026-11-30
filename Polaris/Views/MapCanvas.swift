@@ -350,7 +350,11 @@ struct MapButtons: View {
         }
         .frame(width: 44)
         .glassEffect(.regular, in: .capsule)
-        .padding(.top, top)
+        .padding(.top, onCover ? 0 : top)
+        // On the cover the status column fills the top of the lane: the buttons sit at its foot
+        // instead, just above the sheet, wherever it rests.
+        .padding(.bottom, onCover ? 16 : 0)
+        .frame(maxHeight: onCover ? .infinity : nil, alignment: .bottom)
         .padding(.trailing, trailing)
         .ignoresSafeArea(edges: inColumn ? [.top, .trailing] : [])
     }
@@ -361,13 +365,14 @@ struct MapButtons: View {
 
     /// The system's column is down the trailing side.
     private var inColumn: Bool { router.hasSideBar && (router.foldX != nil || router.barIsBeside) }
+    /// The Duo's cover: the column runs the window's height, its status at the top.
+    private var onCover: Bool { inColumn && router.foldX == nil }
 
-    /// Measured on the simulator: the clock's axis sits 35 pt into the column (x 417 on the
-    /// cover, 902 wide open), and the lane starts under the clock and its status ring.
+    /// Wide open, under the clock and its status ring (measured on the simulator: the clock's
+    /// axis sits 35 pt into the column, x 902).
     private var top: CGFloat {
         guard inColumn else { return 16 }
-        // On the cover, clear of the system's status column above (it ends about 178 pt down).
-        return router.foldX != nil ? 124 : 190
+        return 124
     }
 
     private var trailing: CGFloat {

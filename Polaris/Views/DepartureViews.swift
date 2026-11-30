@@ -125,7 +125,7 @@ private struct Tick: View {
         .background {
             if isPlanned { RoundedRectangle(cornerRadius: 9).fill(Theme.tint.opacity(0.14)) }
         }
-        .opacity(isGone && !isPlanned ? 0.5 : 1)
+        .opacity(isGone && !isPlanned ? 0.7 : 1)
         .accessibilityElement(children: .combine)
     }
 }
@@ -312,7 +312,7 @@ private struct BoardRow: View {
         .background {
             if isPlanned { RoundedRectangle(cornerRadius: 12).fill(Theme.tint.opacity(0.12)).padding(3) }
         }
-        .opacity(isGone && !isPlanned ? 0.5 : 1)
+        .opacity(isGone && !isPlanned ? 0.7 : 1)
         .accessibilityElement(children: .combine)
     }
 

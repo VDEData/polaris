@@ -236,6 +236,7 @@ struct AlertServerPage: View {
 
     var body: some View {
         Form { AlertServerSection(draft: draft, focus: $focus, showsHeader: false) }
+            .listSectionSpacing(.compact)
             .navigationTitle(SetupItem.alerts.title)
             .navigationBarTitleDisplayMode(.inline)
             // Typing, it stays a sheet across a fold, as Settings does.

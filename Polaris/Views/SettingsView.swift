@@ -64,6 +64,7 @@ struct SettingsView: View {
                         .foregroundStyle(.secondary)
                 }
             }
+            .listSectionSpacing(.compact)
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

@@ -396,8 +396,8 @@ private struct ConnectionCard: View {
             return minutes > 0 ? "\(minutes) min later at \(destination)" : "\(-minutes) min sooner at \(destination)"
         }
         switch (change, missed.losesConnection, later) {
-        case let (change?, true, later?): return "\(next), but then you'd miss \(change): \(later)."
-        case let (change?, true, nil): return "\(next), but then you'd miss \(change)."
+        case let (change?, true, later?): return "\(next). It misses \(change), so you'd be \(later)."
+        case let (change?, true, nil): return "\(next). It misses \(change)."
         case let (change?, false, _) where (missed.cost ?? 0) == 0:
             return "\(next) and still makes \(change), so you'd arrive no later."
         case let (_, _, later?): return "\(next), \(later)."

@@ -89,7 +89,10 @@ final class Router {
     /// Settings, Alerts. Each sits over the one that opened it.
     private(set) var covers: [PaneItem] = []
     /// The system has moved the bars into a column at the side (the Duo's cover, and wide open).
-    var hasSideBar = false
+    /// Go's rest depends on it, and a fold can report it after the new window size.
+    var hasSideBar = false {
+        didSet { if hasSideBar != oldValue { normalise() } }
+    }
 
     /// The bars are in a column beside a phone-width window (the Duo's cover), so a bar
     /// this app hides leaves that column empty.
@@ -123,11 +126,11 @@ final class Router {
     var fullRest: PresentationDetent { foldX != nil ? Self.paneFull : .large }
 
     /// Go's own rest, where arrival, the step's button, the next ride and "Find a faster way" show
-    /// whole over the map: on a phone 330 pt; on a short window (the Duo's cover) 210 pt, which is
-    /// all it has; turned tall on a Duo about a third of the window.
+    /// whole over the map: on a phone 330 pt; on the Duo's cover, where the bars take a column and
+    /// the map needs what height is left, 210 pt; turned tall on a Duo about a third of the window.
     var goRest: PresentationDetent {
         if foldY != nil { return .height(goTallHeight) }
-        return isShort ? Self.compact : .height(Self.goPhoneHeight)
+        return barIsBeside ? Self.compact : .height(Self.goPhoneHeight)
     }
     private var goTallHeight: CGFloat { (windowSize.height / 3 - safeArea.bottom).rounded() }
     static let goPhoneHeight: CGFloat = 330

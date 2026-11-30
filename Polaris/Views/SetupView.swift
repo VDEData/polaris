@@ -44,10 +44,14 @@ struct SetupView: View {
                     .listRowInsets(EdgeInsets())
                 }
             }
+            .listSectionSpacing(.compact)
             .navigationTitle("Set up")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Skip") { dismiss(or: paneClose) } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done", systemImage: "checkmark", role: .confirm, action: start).disabled(serverDraft.working)
+                }
             }
             .keepsSheetWhenUnfolded(editing != nil)
         }

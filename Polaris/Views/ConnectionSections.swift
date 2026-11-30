@@ -191,7 +191,7 @@ struct AlertServerSection: View {
                 .submitLabel(.next)
                 .onSubmit { focus.wrappedValue = Self.tokenField }
         } header: {
-            if showsHeader { Text(SetupItem.alerts.title) }
+            Text(showsHeader ? SetupItem.alerts.title : "Address")
         } footer: {
             SetupItem.alerts.footer
         }
@@ -222,6 +222,8 @@ struct AlertServerSection: View {
                 .formButton(destructive: true)
                 .disabled(draft.working)
             }
+        } header: {
+            Text("Token")
         } footer: {
             VStack(alignment: .leading, spacing: 6) {
                 if let problem = draft.problem { Text(problem).foregroundStyle(Theme.warning) }

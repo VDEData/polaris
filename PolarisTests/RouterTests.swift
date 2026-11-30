@@ -11,24 +11,30 @@ struct RouterTests {
     private func onTheCover() -> Router {
         let router = Router()
         router.windowSize = CGSize(width: 466, height: 678)
+        // As on the device: the cover's bars run in a column beside the window.
+        router.hasSideBar = true
         return router
     }
 
     private func open(_ router: Router) {
         router.windowSize = CGSize(width: 951, height: 669)
         router.foldX = 475
+        router.hasSideBar = true
     }
 
     private func close(_ router: Router) {
         router.windowSize = CGSize(width: 466, height: 678)
         router.foldX = nil
         router.foldY = nil
+        router.hasSideBar = true
     }
 
     private func turnTall(_ router: Router) {
         router.windowSize = CGSize(width: 669, height: 951)
         router.foldX = nil
         router.foldY = 475
+        // Turned tall the bars are along the top, as on a phone.
+        router.hasSideBar = false
     }
 
     @Test func putAwayOnTheCoverStaysPutAwayThroughAFold() {
@@ -114,5 +120,16 @@ struct RouterTests {
         close(router)
         #expect(router.detent == Router.compact)
         #expect(!router.detents.contains(Router.low))
+    }
+
+    @Test func goOnAPhoneRestsTallEnoughForItsActions() {
+        let router = Router()
+        router.windowSize = CGSize(width: 402, height: 874)
+        router.trip = trip()
+        router.settle(router.goRest)
+        #expect(router.restHeight == Router.goPhoneHeight)
+        // A short phone without the cover's side column (an SE, 667 pt) gets the same rest.
+        router.windowSize = CGSize(width: 375, height: 667)
+        #expect(router.goRest == .height(Router.goPhoneHeight))
     }
 }

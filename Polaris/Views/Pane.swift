@@ -215,7 +215,8 @@ struct MapHalf: View {
                     .environment(\.paneClose, PaneClose { [router, id = panel.id] in router.close(id) })
                     // Its leading edge 24 pt past the fold, clear of the crease.
                     .frame(width: max(280, router.windowSize.width - foldX - router.safeArea.trailing - 40), height: panel.height)
-                    .background(Theme.paper)
+                    // The same material as the sheet beside it.
+                    .background(.regularMaterial)
                     .clipShape(.rect(cornerRadius: 26))
                     .overlay(RoundedRectangle(cornerRadius: 26).strokeBorder(Theme.hairline, lineWidth: 0.75))
                     .shadow(color: .black.opacity(0.18), radius: 14, y: 4)

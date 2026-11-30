@@ -3,7 +3,7 @@ import SwiftUI
 /// Every source's journeys, merged and ranked, filling in as each one answers.
 /// The trip itself (from, to, when) is edited in place at the top.
 struct ResultsSheet: View {
-    @State var query: JourneyQuery
+    @State private var query: JourneyQuery
 
     @Environment(AppSettings.self) private var settings
     @Environment(Router.self) private var router
@@ -12,10 +12,11 @@ struct ResultsSheet: View {
     @Environment(DepartureStore.self) private var departures
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var model = SearchModel()
-    /// The trip as last searched, before Current Location was resolved.
-    @State private var searched: JourneyQuery?
+    /// Which trip the routes are for, and whether a newer one is waiting to be searched.
+    @State private var run = RouteSearchRun()
+    /// The page as it was opened, to find it in the stack.
+    private let opened: JourneyQuery
     @State private var showMore = false
-    @State private var showOptions = false
     /// Options' state: here, so a fold that rebuilds the sheet as a panel keeps it.
     @State private var options: RouteOptionsModel?
     @State private var showSources = false
@@ -39,6 +40,11 @@ struct ResultsSheet: View {
         JourneyRanker.rank(model.journeys, arriveBy: query.time.isArriveBy, sort: settings.sortOrder, filter: settings.routeFilter)
     }
 
+    init(query: JourneyQuery) {
+        _query = State(initialValue: query)
+        opened = query
+    }
+
     var body: some View {
         let ranked = ranked
         let reference = reference(ranked)
@@ -59,7 +65,7 @@ struct ResultsSheet: View {
                 appleHintIfQuicker(reference)
                 if !ranked.more.isEmpty { moreSection(ranked.more, reference: reference) }
                 if ranked.hidden > 0 { hiddenNote(ranked.hidden, all: ranked.top.isEmpty && ranked.more.isEmpty) }
-                if ranked.top.isEmpty && ranked.hidden == 0 && !model.isSearching { emptyState }
+                if ranked.top.isEmpty && ranked.hidden == 0 && !isAsking { emptyState }
                 // Settled: how many and from whom, at the foot, with the sources behind it.
                 if !statusLeads { statusLine(ranked) }
             }
@@ -89,7 +95,7 @@ struct ResultsSheet: View {
         }
         // A sheet on a phone. Wide open on a Duo, Options docks on the map half, beside the list
         // it changes, and search is a page over the pane.
-        .mapPanel(isPresented: $showOptions, id: "options", height: 460) {
+        .mapPanel(isPresented: optionsShown, id: "options", height: 520) {
             if let options { RouteOptionsSheet(model: options).presentationDetents([.medium, .large]) }
         }
         .paneSheet(item: $editing, id: "results-place") { field in
@@ -98,19 +104,18 @@ struct ResultsSheet: View {
             }
         }
         .refreshable { await search() }
-        .task(id: query) { if searched != query { await search() } }
-        // Options closed, whichever way (Done, swiped down, the panel closed): its time applies once.
-        .onChange(of: showOptions) { _, shown in if !shown { applyOptionsTime() } }
+        .task(id: query) { if run.needsSearch(query) { await search() } }
+        // A route opened with Options up (the panel stays beside the list on the open Duo): the
+        // time chosen applies, as closing Options would.
+        .onChange(of: router.path.count) { old, new in
+            if new > old, isOnStack { options?.dismissed(pageStays: true, applyingTo: &query) }
+        }
         .onAppear {
             isOnTop = true
             scene.showResults(ranked.top.map(\.journey))
             router.settle(.medium)
         }
-        .onDisappear {
-            isOnTop = false
-            // A route opened with Options still up: the time chosen stands for when you come back.
-            applyOptionsTime()
-        }
+        .onDisappear { isOnTop = false }
         // Wide open the pane has room for the slower routes too, so they show without a tap.
         .onChange(of: router.foldX != nil, initial: true) { _, wide in if wide { showMore = true } }
         .onChange(of: ranked.top.map(\.id)) { if isOnTop { scene.showResults(self.ranked.top.map(\.journey)) } }
@@ -127,34 +132,43 @@ struct ResultsSheet: View {
     /// Searches from where you are now when the trip starts (or ends) at Current
     /// Location: the fix saved with the trip may be from before you moved.
     private func search() async {
-        searched = query
-        var resolved = query
-        if query.origin.isCurrentLocation || query.destination.isCurrentLocation, let here = try? await location.current() {
-            if resolved.origin.isCurrentLocation { resolved.origin.coordinate = here }
-            if resolved.destination.isCurrentLocation { resolved.destination.coordinate = here }
+        await run.run(query) { trip in
+            var resolved = trip
+            if trip.origin.isCurrentLocation || trip.destination.isCurrentLocation, let here = try? await location.current() {
+                if resolved.origin.isCurrentLocation { resolved.origin.coordinate = here }
+                if resolved.destination.isCurrentLocation { resolved.destination.coordinate = here }
+            }
+            return resolved
+        } start: { resolved in
+            model.search(resolved, settings: settings)
         }
-        // The trip changed while waiting for a fix: that newer search runs instead.
-        guard !Task.isCancelled, searched == query else { return }
-        model.search(resolved, settings: settings)
     }
+
+    /// Asking: the trip changed and its search hasn't started, or sources are still answering.
+    private var isAsking: Bool { run.isWaiting || model.isSearching }
+
+    /// This page is still in the stack (not popped with Back).
+    private var isOnStack: Bool { router.path.contains(.results(opened)) }
 
     /// Still asking, or a source didn't answer: worth seeing before the routes.
     private var statusLeads: Bool {
-        model.isSearching || ProviderID.allCases.contains { provider in
+        isAsking || ProviderID.allCases.contains { provider in
             if case .failed = model.statuses[provider] { true } else { false }
         }
     }
 
     private func openOptions() {
         let model = options ?? RouteOptionsModel(settings: settings)
-        model.open(with: query.time)
+        model.show(current: query.time)
         options = model
-        showOptions = true
     }
 
-    private func applyOptionsTime() {
-        guard let options else { return }
-        _ = options.close(applyingTo: &query)
+    /// Up while the model says so; closed by Done, a swipe or the panel closing, which applies the time.
+    private var optionsShown: Binding<Bool> {
+        Binding { options?.isShowing ?? false } set: { shown in
+            guard !shown else { return }
+            options?.dismissed(pageStays: isOnStack, applyingTo: &query)
+        }
     }
 
     // MARK: Trip
@@ -322,7 +336,7 @@ struct ResultsSheet: View {
         Button { showSources = true } label: {
             HStack(spacing: 10) {
                 // While sources are still answering, the star fills in branch by branch.
-                if model.isSearching {
+                if isAsking {
                     FractalStar(size: 22, lit: [ProviderID.google, .tfl, .transitous, .apple].map { provider in
                         if case .done = model.statuses[provider] { true } else { false }
                     })
@@ -350,6 +364,8 @@ struct ResultsSheet: View {
         // Found, filtered or not: the note under the list says how many the filters hid.
         let routes = ranked.top.count + ranked.more.count + ranked.hidden
         let found = "\(routes) route\(routes == 1 ? "" : "s")"
+        // The trip changed and is waiting for where you are: the routes below are the old trip's.
+        if run.isWaiting { return "Finding where you are…" }
         let asking = ProviderID.allCases.filter { model.statuses[$0] == .loading }.map(\.name)
         if !asking.isEmpty {
             return (routes > 0 ? "\(found) so far · " : "") + "asking \(asking.formatted(.list(type: .and)))"
