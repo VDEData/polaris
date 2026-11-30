@@ -34,15 +34,16 @@ struct RouteOptionsTests {
         model.pick(.depart, now: ten)
         model.setDate(eleven)
         model.setDate(quarterPast)
-        #expect(!run.needsSearch(query), "nothing applies while Options is up")
+        #expect(run.searched == query, "nothing applies while Options is up")
         #expect(model.dismissed(pageStays: true, applyingTo: &query))
         #expect(query.time == .departAt(quarterPast))
-        // The page's task: one search for the changed trip.
-        if run.needsSearch(query) { await run.run(query, resolve: { $0 }, start: { starts.append($0) }) }
+        // The page's task, run on every change of trip: one search for the changed one.
+        await run.run(query, resolve: { $0 }, start: { starts.append($0) })
         #expect(starts.count == 2, "the first trip, then one for the new time")
         // Another close signal (the binding and a push both firing): nothing more.
         #expect(!model.dismissed(pageStays: true, applyingTo: &query))
-        #expect(!run.needsSearch(query))
+        await run.run(query, resolve: { $0 }, start: { starts.append($0) })
+        #expect(starts.count == 2, "asked again for a trip already searched: nothing more")
     }
 
     @Test func showingAgainKeepsThePendingTime() {
@@ -109,10 +110,31 @@ struct RouteOptionsTests {
 
     // MARK: Searches
 
-    /// Waits for a location fix, as the page does for Current Location.
-    private func slowFix(_ trip: JourneyQuery) async -> JourneyQuery {
-        try? await Task.sleep(for: .milliseconds(150))
-        return trip
+    /// Stands in for the location fix: the search waits on it until the test opens it, and says
+    /// when it has started waiting, so nothing depends on the order tasks happen to run in.
+    @MainActor private final class Fix {
+        private var opened: [CheckedContinuation<Void, Never>] = []
+        private var reached: [CheckedContinuation<Void, Never>] = []
+        private(set) var waiting = 0
+
+        func resolve(_ trip: JourneyQuery) async -> JourneyQuery {
+            waiting += 1
+            reached.forEach { $0.resume() }
+            reached = []
+            await withCheckedContinuation { opened.append($0) }
+            return trip
+        }
+
+        /// Returns once a search is waiting on the fix.
+        func untilWaiting() async {
+            guard waiting == 0 else { return }
+            await withCheckedContinuation { reached.append($0) }
+        }
+
+        func open() {
+            opened.forEach { $0.resume() }
+            opened = []
+        }
     }
 
     @Test func aSearchCutShortSearchesWhenAskedAgain() async {
@@ -122,14 +144,16 @@ struct RouteOptionsTests {
         await run.run(first, resolve: { $0 }, start: { starts.append($0) })
         var later = first
         later.time = .departAt(ten)
+        let fix = Fix()
         // A route opened while it waits for a fix: the page's task is cancelled.
-        let waiting = Task { await run.run(later, resolve: slowFix, start: { starts.append($0) }) }
-        await Task.yield()
+        let waiting = Task { await run.run(later, resolve: fix.resolve, start: { starts.append($0) }) }
+        await fix.untilWaiting()
         #expect(run.isWaiting, "the list says it's asking, over the old routes")
         waiting.cancel()
+        fix.open()
         await waiting.value
         #expect(starts == [first])
-        #expect(run.needsSearch(later), "back on the page, the new trip still searches")
+        // Back on the page, the task runs again for the same trip and it searches.
         await run.run(later, resolve: { $0 }, start: { starts.append($0) })
         #expect(starts == [first, later])
         #expect(!run.isWaiting)
@@ -139,12 +163,50 @@ struct RouteOptionsTests {
         let run = RouteSearchRun()
         var starts: [JourneyQuery] = []
         let before = trip(to: "B"), swapped = trip(to: "C")
+        let fix = Fix()
         // A pull to refresh waiting on a fix, then From and To swapped.
-        let refresh = Task { await run.run(before, resolve: slowFix, start: { starts.append($0) }) }
-        await Task.yield()
+        let refresh = Task { await run.run(before, again: true, resolve: fix.resolve, start: { starts.append($0) }) }
+        await fix.untilWaiting()
         await run.run(swapped, resolve: { $0 }, start: { starts.append($0) })
+        fix.open()
         await refresh.value
         #expect(starts == [swapped], "the stale trip never searches")
-        #expect(!run.needsSearch(swapped))
+        #expect(run.searched == swapped)
+    }
+
+    @Test func aSwapAndASwapBackInsideTheWaitLeavesNothingWaiting() async {
+        let run = RouteSearchRun()
+        var starts: [JourneyQuery] = []
+        let a = trip(to: "B"), b = trip(to: "C")
+        await run.run(a, resolve: { $0 }, start: { starts.append($0) })
+        let fix = Fix()
+        // Swapped: B waits on a fix. Swapped back before it comes: the page's task for A runs.
+        let waitingForB = Task { await run.run(b, resolve: fix.resolve, start: { starts.append($0) }) }
+        await fix.untilWaiting()
+        #expect(run.isWaiting)
+        waitingForB.cancel()
+        await run.run(a, resolve: { $0 }, start: { starts.append($0) })
+        #expect(!run.isWaiting, "A's routes are showing and A is the trip: nothing to wait for")
+        fix.open()
+        await waitingForB.value
+        #expect(starts == [a], "A isn't searched twice, B never")
+        #expect(!run.isWaiting)
+    }
+
+    @Test func aRefreshDuringTheFirstWaitJoinsIt() async {
+        let run = RouteSearchRun()
+        var starts: [JourneyQuery] = []
+        let a = trip()
+        let fix = Fix()
+        let opening = Task { await run.run(a, resolve: fix.resolve, start: { starts.append($0) }) }
+        await fix.untilWaiting()
+        let refresh = Task { await run.run(a, again: true, resolve: fix.resolve, start: { starts.append($0) }) }
+        // Until the refresh has joined the wait: a condition, not the order tasks run in.
+        while run.joins == 0 { await Task.yield() }
+        fix.open()
+        await opening.value
+        await refresh.value
+        #expect(starts == [a], "one search for the one trip")
+        #expect(fix.waiting == 1, "one fix asked for")
     }
 }

@@ -37,7 +37,11 @@ struct ResultsSheet: View {
     private var isTight: Bool { router.sheetIsShallow && !typeSize.isAccessibilitySize }
 
     private var ranked: JourneyRanker.Ranked {
-        JourneyRanker.rank(model.journeys, arriveBy: query.time.isArriveBy, sort: settings.sortOrder, filter: settings.routeFilter)
+        var journeys = model.journeys
+        #if DEBUG
+        if Demo.addsFares { journeys = journeys.map { var journey = $0; journey.fare = journey.fare ?? "£3.10"; return journey } }
+        #endif
+        return JourneyRanker.rank(journeys, arriveBy: query.time.isArriveBy, sort: settings.sortOrder, filter: settings.routeFilter)
     }
 
     init(query: JourneyQuery) {
@@ -95,7 +99,7 @@ struct ResultsSheet: View {
         }
         // A sheet on a phone. Wide open on a Duo, Options docks on the map half, beside the list
         // it changes, and search is a page over the pane.
-        .mapPanel(isPresented: optionsShown, id: "options", height: 520) {
+        .mapPanel(isPresented: optionsShown, id: "options", height: 520, reservesMap: false) {
             if let options { RouteOptionsSheet(model: options).presentationDetents([.medium, .large]) }
         }
         .paneSheet(item: $editing, id: "results-place") { field in
@@ -103,8 +107,8 @@ struct ResultsSheet: View {
                 if field == .origin { query.origin = place } else { query.destination = place }
             }
         }
-        .refreshable { await search() }
-        .task(id: query) { if run.needsSearch(query) { await search() } }
+        .refreshable { await search(again: true) }
+        .task(id: query) { await search() }
         // A route opened with Options up (the panel stays beside the list on the open Duo): the
         // time chosen applies, as closing Options would.
         .onChange(of: router.path.count) { old, new in
@@ -131,8 +135,8 @@ struct ResultsSheet: View {
 
     /// Searches from where you are now when the trip starts (or ends) at Current
     /// Location: the fix saved with the trip may be from before you moved.
-    private func search() async {
-        await run.run(query) { trip in
+    private func search(again: Bool = false) async {
+        await run.run(query, again: again) { trip in
             var resolved = trip
             if trip.origin.isCurrentLocation || trip.destination.isCurrentLocation, let here = try? await location.current() {
                 if resolved.origin.isCurrentLocation { resolved.origin.coordinate = here }
@@ -512,29 +516,52 @@ struct RouteRow: View {
     /// Earliest arrival on the list (or, arriving by a time, latest departure).
     var reference: Date?
     var arriveBy: Bool
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private var journey: Journey { option.journey }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            // One line where it fits; on a narrow screen (the Duo's cover) the times go under the
-            // duration rather than squeezing every part of the line.
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    durationGroup(withDelta: true)
-                    Spacer(minLength: 8)
-                    timesGroup
-                    chevron
-                }
-                // Narrow: the duration and fare alone on the first line, the delta with the times
-                // under it, so no number breaks mid-value.
+            if typeSize.isAccessibilitySize {
+                // The largest sizes: duration, fare, delta and times each on a line of their own.
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        durationGroup(withDelta: false)
+                        durationGroup(withDelta: false, withFare: false)
                         Spacer(minLength: 8)
                         chevron
                     }
+                    if let fare = journey.fare { FareTag(fare: fare) }
+                    if let delta { Text(delta).font(.subheadline).foregroundStyle(.secondary) }
+                    timesGroup
+                }
+            } else {
+                // One line where it fits; narrower, the delta goes with the times under the
+                // duration; narrower still, the delta and the times get a line each. Values never
+                // break mid-value.
+                ViewThatFits(in: .horizontal) {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        durationGroup(withDelta: true)
+                        Spacer(minLength: 8)
+                        timesGroup
+                        chevron
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            durationGroup(withDelta: false)
+                            Spacer(minLength: 8)
+                            chevron
+                        }
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            if let delta { Text(delta).font(.subheadline).foregroundStyle(.secondary).fixedSize() }
+                            timesGroup
+                        }
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            durationGroup(withDelta: false)
+                            Spacer(minLength: 8)
+                            chevron
+                        }
                         if let delta { Text(delta).font(.subheadline).foregroundStyle(.secondary).fixedSize() }
                         timesGroup
                     }
@@ -581,7 +608,7 @@ struct RouteRow: View {
         .accessibilityLabel(spoken)
     }
 
-    private func durationGroup(withDelta: Bool) -> some View {
+    private func durationGroup(withDelta: Bool, withFare: Bool = true) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             if isLead {
                 FractalStar(size: 18)
@@ -590,23 +617,33 @@ struct RouteRow: View {
             Text(journey.duration.minutesText)
                 .font(.title2.weight(.bold))
                 .monospacedDigit()
-            if let fare = journey.fare { FareTag(fare: fare) }
+            if withFare, let fare = journey.fare { FareTag(fare: fare) }
             if withDelta, let delta { Text(delta).font(.subheadline).foregroundStyle(.secondary) }
         }
         .fixedSize()
     }
 
-    private var timesGroup: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 3) {
+    /// "10:31 → 11:05". At the largest sizes it may break between the two times, never inside one.
+    @ViewBuilder private var timesGroup: some View {
+        let departure = HStack(alignment: .firstTextBaseline, spacing: 3) {
             if journey.isRealtime { LiveDot().padding(.trailing, 2) }
             Text(journey.departure.clock)
+        }.fixedSize()
+        let arrival = HStack(alignment: .firstTextBaseline, spacing: 3) {
             Image(systemName: "arrow.right").imageScale(.small)
             Text(journey.arrival.clock)
+        }.fixedSize()
+        Group {
+            if typeSize.isAccessibilitySize {
+                FlowLayout(spacing: 4) { departure; arrival }
+            } else {
+                HStack(alignment: .firstTextBaseline, spacing: 3) { departure; arrival }.fixedSize()
+            }
         }
         .font(.subheadline)
         .monospacedDigit()
         .foregroundStyle(.secondary)
-        .fixedSize()
+        .accessibilityElement(children: .combine)
     }
 
     private var chevron: some View {

@@ -14,8 +14,6 @@ enum Theme {
     static let ink = Color(uiColor: .label)
     /// Tint for controls and links.
     static let tint = Color(uiColor: .systemBlue)
-    /// The star. A fill under dark text; too light for text on a light sheet.
-    static let gold = Color(red: 0.949, green: 0.722, blue: 0.180)
     /// Gold that draws the star on the sheet or the map: darker by day, brighter by night.
     static let goldInk = adaptive(light: rgb(0.604, 0.416, 0.0), dark: rgb(0.949, 0.757, 0.306))
     static let hairline = Color(uiColor: .separator)

@@ -5,6 +5,9 @@ import SwiftUI
 struct PaneItem: Identifiable {
     let id: String
     var height: CGFloat = 380
+    /// The map frames what it shows above the panel. Off for a short-lived editor (Options),
+    /// which sits over the map's foot rather than squeezing the route into a strip.
+    var reservesMap = true
     let content: AnyView
     let onClose: () -> Void
 }
@@ -80,9 +83,10 @@ extension View {
         modifier(PaneSheetModifier(item: isPresented.shown, id: id, sheet: { _ in content() }))
     }
 
-    func mapPanel<Panel: View>(isPresented: Binding<Bool>, id: String, height: CGFloat = 380,
+    func mapPanel<Panel: View>(isPresented: Binding<Bool>, id: String, height: CGFloat = 380, reservesMap: Bool = true,
                                @ViewBuilder content: @escaping () -> Panel) -> some View {
-        modifier(MapPanelModifier(item: isPresented.shown, id: id, height: height, sheetWhenFolded: true, panel: { _ in content() }))
+        modifier(MapPanelModifier(item: isPresented.shown, id: id, height: height, sheetWhenFolded: true,
+                                  reservesMap: reservesMap, panel: { _ in content() }))
     }
 }
 
@@ -173,6 +177,7 @@ private struct MapPanelModifier<Item: Identifiable, Panel: View>: ViewModifier {
     var id: String
     var height: CGFloat
     var sheetWhenFolded: Bool
+    var reservesMap = true
     @ViewBuilder var panel: (Item) -> Panel
     @Environment(Router.self) private var router
 
@@ -190,7 +195,7 @@ private struct MapPanelModifier<Item: Identifiable, Panel: View>: ViewModifier {
             }
             .onChange(of: Showing(item: item.map { AnyHashable($0.id) }, inPane: router.isPane), initial: true) { _, now in
                 if let item, now.inPane {
-                    router.show(panel: PaneItem(id: id, height: height, content: AnyView(panel(item)), onClose: { self.item = nil }))
+                    router.show(panel: PaneItem(id: id, height: height, reservesMap: reservesMap, content: AnyView(panel(item)), onClose: { self.item = nil }))
                 } else {
                     router.hidePanel(id)
                 }

@@ -111,6 +111,7 @@ struct RouteOptionsSheet: View {
     @Bindable var model: RouteOptionsModel
     @Environment(\.dismiss) private var dismiss
     @Environment(\.paneClose) private var paneClose
+    @Environment(Router.self) private var router
 
     var body: some View {
         @Bindable var settings = model.settings
@@ -176,6 +177,8 @@ struct RouteOptionsSheet: View {
                 }
             }
             .listSectionSpacing(.compact)
+            // As a panel on the open Duo, the panel's material shows through, as the sheet's does.
+            .scrollContentBackground(router.isPane ? .hidden : .automatic)
             .navigationTitle("Options")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

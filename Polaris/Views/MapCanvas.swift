@@ -94,9 +94,10 @@ struct MapCanvas: View {
         // once the sheet and its insets have settled. MapKit keeps its old centre otherwise, and
         // after a rest change the route could end up a town away.
         .onChange(of: visibleArea) { scene.windowChangedShape() }
-        .onChange(of: mapWidth, initial: true) { _, width in
-            // The location, compass and 3D buttons run down the trailing side, about 56 pt.
-            scene.setButtonLane(width < 400 && width > 0 ? 56 / width : 0)
+        .onChange(of: ButtonLane(width: mapWidth, onCover: router.barIsBeside), initial: true) { _, lane in
+            // On a narrow phone the location and 3D buttons run down the trailing side, about
+            // 56 pt, kept clear when framing; on the cover they sit in a row above the sheet.
+            scene.setButtonLane(lane.width < 400 && lane.width > 0 && !lane.onCover ? 56 / lane.width : 0)
         }
         .task(id: visibleArea) {
             try? await Task.sleep(for: .milliseconds(700))
@@ -152,6 +153,11 @@ struct MapCanvas: View {
         return min(heading, 360 - heading) > 1
     }
 
+    private struct ButtonLane: Equatable {
+        var width: CGFloat
+        var onCover: Bool
+    }
+
     private struct BusTask: Equatable {
         var watch: BusWatch?
         var active: Bool
@@ -167,7 +173,7 @@ struct MapCanvas: View {
         if router.inTablePose, let foldY = router.foldY { return router.windowSize.height - foldY - router.safeArea.bottom }
         guard router.foldX != nil else { return sheetInset }
         // Wide open: clear of a panel docked on the map half, or of the sheet at its low rest.
-        if router.isPane { return router.panel.map { $0.height + 16 } ?? 0 }
+        if router.isPane { return router.panel.flatMap { $0.reservesMap ? $0.height + 16 : nil } ?? 0 }
         return Router.lowHeight
     }
 

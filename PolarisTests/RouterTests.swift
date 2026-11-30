@@ -127,9 +127,11 @@ struct RouterTests {
         router.windowSize = CGSize(width: 402, height: 874)
         router.trip = trip()
         router.settle(router.goRest)
-        #expect(router.restHeight == Router.goPhoneHeight)
-        // A short phone without the cover's side column (an SE, 667 pt) gets the same rest.
+        #expect(router.restHeight == Router.goPhoneMax)
+        // A short phone without the cover's side column (an SE, 667 pt): lower than its half rest,
+        // so the map stays live and the two rests differ.
         router.windowSize = CGSize(width: 375, height: 667)
-        #expect(router.goRest == .height(Router.goPhoneHeight))
+        #expect(router.goRest == .height(267))
+        #expect(router.restHeight == 267)
     }
 }
