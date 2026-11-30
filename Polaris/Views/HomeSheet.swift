@@ -153,6 +153,9 @@ struct HomeSheet: View {
             .buttonStyle(.glass)
             .buttonBorderShape(.circle)
             .tint(.primary)
+            // A symbol in a fixed circle, as the system's bar buttons: past this size it outgrew the
+            // circle and pushed the search field off the sheet.
+            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     }
 
     /// Whether this launch shows the setup step. Debug: `-setup` always, demos never.
@@ -192,14 +195,16 @@ struct HomeSheet: View {
     }
 
     private func shortcut(_ title: String, icon: String, place: Place?, set: Picking, clear: @escaping () -> Void) -> some View {
-        Button {
+        // The circle grows with the text up to a point; past it two would be wider than the sheet.
+        let size = min(shortcutSize, 84)
+        return Button {
             if let place { go(to: place) } else { picking = set }
         } label: {
             VStack(spacing: 6) {
                 Image(systemName: icon)
-                    .font(.system(size: shortcutSize * 0.42, weight: .semibold))
+                    .font(.system(size: size * 0.42, weight: .semibold))
                     .foregroundStyle(Theme.tint)
-                    .frame(width: shortcutSize, height: shortcutSize)
+                    .frame(width: size, height: size)
                     .background(Theme.tint.opacity(0.16), in: .circle)
                 VStack(spacing: 1) {
                     Text(title).font(.footnote.weight(.semibold)).foregroundStyle(.primary)
@@ -209,10 +214,11 @@ struct HomeSheet: View {
                 }
                 .lineLimit(1)
             }
-            .frame(width: shortcutSize + 26)
+            .frame(minWidth: size + 26)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
+        .dynamicTypeSize(...DynamicTypeSize.accessibility2)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(place.map { "\(title), \($0.name)" } ?? title)
         .accessibilityHint(place == nil ? "Choose where \(title) is" : "Plans a route there")
