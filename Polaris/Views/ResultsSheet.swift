@@ -584,15 +584,20 @@ struct RouteRow: View {
                     .lineLimit(1)
             }
 
-            HStack(spacing: 6) {
-                JourneyMetrics(journey: journey, showsTimes: false)
-                    .font(.footnote)
-                if journey.hasDisruption && journey.notices.isEmpty {
-                    Image(systemName: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(Theme.warning)
-                        .accessibilityLabel("Disruption")
+            // The facts and the sources on one line; at the largest sizes the sources get their own.
+            let factsLayout = typeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6)) : AnyLayout(HStackLayout(spacing: 6))
+            factsLayout {
+                HStack(spacing: 6) {
+                    JourneyMetrics(journey: journey, showsTimes: false)
+                        .font(.footnote)
+                    if journey.hasDisruption && journey.notices.isEmpty {
+                        Image(systemName: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(Theme.warning)
+                            .accessibilityLabel("Disruption")
+                    }
                 }
-                Spacer(minLength: 8)
-                ForEach(option.providers, id: \.self) { SourceBadge(provider: $0) }
+                if !typeSize.isAccessibilitySize { Spacer(minLength: 8) }
+                HStack(spacing: 6) { ForEach(option.providers, id: \.self) { SourceBadge(provider: $0) } }
             }
 
             if !option.otherDepartures.isEmpty {
