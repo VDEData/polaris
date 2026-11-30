@@ -24,7 +24,7 @@ enum FirstRun {
     /// UserDefaults keys only an install that has been used has.
     static let priorUseKeys = [
         "places.home", "places.work", "places.recents", "alerts", "alerts.registered", "alerts.token",
-        "googleAllowance", "disabledProviders", "deepSearch", "sortOrder", "routeFilter", "appearance", "wholeMap",
+        "googleAllowance", "disabledProviders", "deepSearch", "sortOrder", "routeFilter", "appearance", "mapStyle", "wholeMap",
     ]
     static let keychainAccounts = ["google", "tfl", "contact", "alerts.server.url"]
 
