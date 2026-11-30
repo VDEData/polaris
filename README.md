@@ -178,8 +178,8 @@ anything in the xcconfig is compiled into the app, where anyone with the `.ipa` 
 ## Android
 
 `android/` is a Kotlin port with these of the iOS app's screens: Home, the routes for a trip, a
-route's page, Go and alerts for your lines (live buses are not ported yet). It has been built, tested and looked at on emulators only (a
-phone and a foldable); what that leaves unproven is listed at the end of this section. Under the
+route's page, Go and alerts for your lines (live buses are not ported yet). It has been built,
+tested and looked at on emulators only (a phone and a foldable); what that leaves unproven is listed at the end of this section. Under the
 screens is the engine: the models, the TfL, Transitous and Google providers, merging, ranking,
 TfL's network status and Google's monthly count, with the same names and behaviour as the Swift,
 and the same request budgets. Around it:
@@ -363,7 +363,9 @@ above). Either can be left out: phones of the other kind are still told.
    `FCM_SERVICE_ACCOUNT` is missing or isn't the service-account file. Until iPhones can be
    pushed to, the cron judges nothing for them, so no disruption is lost. An Android phone is
    not registered at all until the server can push to it (the app says so and asks again
-   later), so phones the server can't reach take none of its places.
+   later), so an Android phone that asks while the server can't reach it takes none of its
+   places. One registered while `FCM_SERVICE_ACCOUNT` was set keeps its place if the secret is
+   later removed, until it is set again or the row is deleted.
 8. Point the app at it: in Settings, Alerts server, enter the address and the `APP_TOKEN`
    and tap Use this server. Or build it in with `POLARIS_ALERTS_URL` and
    `POLARIS_ALERTS_TOKEN` in `Config/Secrets.xcconfig` (on Android, `polaris.alertsUrl` and

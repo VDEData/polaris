@@ -1,5 +1,6 @@
 package polaris.android.alerts
 
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.foundation.border
@@ -102,15 +103,19 @@ private fun PickerHeader(title: String, back: String, onBack: () -> Unit) {
  * up there is still room under it for what the search finds.
  */
 @Composable
-private fun PickerTop(title: String, back: String, onBack: () -> Unit, under: String?, search: String, label: String, onChange: (String) -> Unit) {
+private fun PickerTop(title: String, back: String, onBack: () -> Unit, under: String?, search: String, label: String, found: Int?, onChange: (String) -> Unit) {
     if (shortWindow()) {
         val c = polaris
         Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Symbol(R.drawable.sym_arrow_back, back) }
             // The step stays named beside the field while something is typed in it.
-            Text(title, Modifier.padding(end = 10.dp).widthIn(max = 140.dp).semantics { heading() }, style = MaterialTheme.typography.titleSmall, color = c.ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            // With what the step follows from under it ("Getting on at Bond Street"), as the tall layout has.
+            Column(Modifier.padding(end = 10.dp).widthIn(max = 190.dp)) {
+                Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall, color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                under?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = c.inkSoft, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+            }
             // A field no taller than the back button: every line of height saved is a result that shows above the keyboard.
-            val name = label
+            val name = listOfNotNull(label, under).joinToString(", ")
             androidx.compose.foundation.text.BasicTextField(
                 value = search, onValueChange = onChange,
                 modifier = Modifier.weight(1f).heightIn(min = 44.dp).semantics { contentDescription = name },
@@ -125,9 +130,11 @@ private fun PickerTop(title: String, back: String, onBack: () -> Unit, under: St
                     ) {
                         Symbol(R.drawable.sym_search, null, Modifier.size(20.dp), tint = c.inkSoft)
                         Box(Modifier.weight(1f)) {
-                            if (search.isEmpty()) Text(name, style = MaterialTheme.typography.bodyLarge, color = c.inkSoft, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (search.isEmpty()) Text(label, style = MaterialTheme.typography.bodyLarge, color = c.inkSoft, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             field()
                         }
+                        // How many the search found: the row under shows only the first few of them.
+                        if (search.isNotEmpty() && found != null) Text(pluralStringResource(R.plurals.picker_matches, found, found), style = MaterialTheme.typography.labelMedium, color = c.inkSoft, maxLines = 1)
                         if (search.isNotEmpty()) IconButton(onClick = { onChange("") }, modifier = Modifier.size(40.dp)) { Symbol(R.drawable.sym_close, stringResource(R.string.common_remove), Modifier.size(20.dp)) }
                     }
                 },
@@ -206,7 +213,8 @@ fun LinePickerScreen(lines: TfLLines, night: Boolean, onPick: (TfLLines.Line) ->
     val focus = androidx.compose.ui.platform.LocalFocusManager.current
     val pick: (TfLLines.Line) -> Unit = { line -> focus.clearFocus(); keyboard?.hide(); onPick(line) }
     CoverPage(night) {
-        PickerTop(stringResource(R.string.lines_title), stringResource(R.string.lines_close), onBack, null, search, stringResource(R.string.lines_search)) { search = it }
+        val found = (state as? Loaded.Here)?.value?.count { line -> TfLLines.GROUPS.any { it.first == line.mode } && line.name.contains(search.trim(), ignoreCase = true) }
+        PickerTop(stringResource(R.string.lines_title), stringResource(R.string.lines_close), onBack, null, search, stringResource(R.string.lines_search), found) { search = it }
         when (state) {
             Loaded.Loading -> Waiting()
             is Loaded.Failed -> Problem(stringResource(if (state.offline) R.string.lines_offline else R.string.lines_failed), retry)
@@ -277,6 +285,7 @@ fun StationPickerScreen(
             stringResource(if (fromName != null) R.string.stations_from_to else R.string.stations_get_on), stringResource(R.string.stations_back), onBack,
             fromName?.let { stringResource(R.string.stations_getting_on, it) },
             search, stringResource(R.string.stations_search),
+            (state as? Loaded.Here)?.value?.stations?.count { it.id != fromId && it.name.contains(search.trim(), ignoreCase = true) },
         ) { search = it }
         when (state) {
             Loaded.Loading -> Waiting()
@@ -329,7 +338,7 @@ fun StationPickerScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(station.name, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, color = c.ink)
-                                if (fromId == null) Symbol(R.drawable.sym_chevron_right, null, Modifier.size(20.dp), tint = c.inkFaint)
+                                Symbol(R.drawable.sym_chevron_right, null, Modifier.size(20.dp), tint = c.inkFaint)
                             }
                         }
                     }

@@ -69,7 +69,12 @@ object Variant {
         val state = intent?.getStringExtra("alerts") ?: return null
         return polaris.engine.InMemoryKeyValueStore().apply {
             // What is saved can't be read (not the same as nothing saved).
-            if (state == "unreadable") putString(polaris.engine.AlertStore.ALERTS, "{not a list")
+            if (state == "unreadable") {
+                putString(polaris.engine.AlertStore.ALERTS, "{not a list")
+                // As a phone the server has: the page may then say the server still has the alerts.
+                putString(polaris.engine.AlertStore.PUSH_ID, "ZGVtby1waG9uZS1hZGRyZXNz")
+                putString(polaris.engine.AlertStore.REGISTERED, "ZGVtby1waG9uZS1hZGRyZXNz")
+            }
             else if (state !in setOf("empty", "noServer")) putString(polaris.engine.AlertStore.ALERTS, polaris.engine.RouteAlert.encode(when (state) {
                 "many" -> DEMO_ALERTS + MORE_ALERTS
                 // The most a phone can have, and three past it (saved before the limit was kept).

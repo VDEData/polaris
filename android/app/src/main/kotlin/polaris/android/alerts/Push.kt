@@ -55,6 +55,12 @@ class FirebasePush(private val context: Context, private val settings: FirebaseS
         return register()
     }
 
+    /** The installation is deleted and nothing registered in its place: FCM stops delivering to its ID. */
+    override suspend fun forget() {
+        check(setUp(context, settings)) { "no Firebase project in this build" }
+        FirebaseInstallations.getInstance().delete().await()
+    }
+
     companion object {
         private const val IN_USE_FILE = "polaris-push"
 

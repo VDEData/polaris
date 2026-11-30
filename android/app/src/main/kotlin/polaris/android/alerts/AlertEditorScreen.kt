@@ -102,8 +102,11 @@ fun AlertEditorScreen(
 
     // Notifications are asked for as the alert is saved, once: the person has just said they want to hear.
     val permission = rememberNotificationPermission(then = onClose)
-    val save = {
-        when (model.save()) {
+    var confirmReplace by rememberSaveable { mutableStateOf(false) }
+    fun save(replacing: Boolean = false) {
+        when (model.save(replacing)) {
+            // Wherever this alert came from (the list, the bell on a route): asked here, before anything is replaced.
+            AlertEditorViewModel.Saved.WouldReplaceUnreadable -> confirmReplace = true
             AlertEditorViewModel.Saved.Yes -> if (state.push == PushAvailability.ready && !permission.granted && !permission.asked) permission.ask() else onClose()
             // Not saved: the page stays, with the alert as drafted, and says why.
             AlertEditorViewModel.Saved.Full -> android.widget.Toast.makeText(context, context.getString(R.string.alerts_full, RouteAlert.MAX_ALERTS.toString()), android.widget.Toast.LENGTH_LONG).show()
@@ -131,7 +134,7 @@ fun AlertEditorScreen(
                 style = if (!model.isNew && alert.displayName.length > 40) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
                 color = c.ink, maxLines = 4, overflow = TextOverflow.Ellipsis,
             )
-            Button(onClick = save, enabled = alert.isValid, modifier = Modifier.padding(start = 8.dp).heightIn(min = 48.dp)) { Text(stringResource(R.string.alert_save)) }
+            Button(onClick = { save() }, enabled = alert.isValid, modifier = Modifier.padding(start = 8.dp).heightIn(min = 48.dp)) { Text(stringResource(R.string.alert_save)) }
         }
         val (aboveKeyboard, underLast) = coverKeyboardPadding()
         val list = androidx.compose.foundation.lazy.rememberLazyListState()
@@ -315,6 +318,7 @@ fun AlertEditorScreen(
         confirmButton = { TextButton({ confirmDiscard = false; onClose() }) { Text(stringResource(R.string.alert_discard_confirm)) } },
         dismissButton = { TextButton({ confirmDiscard = false }) { Text(stringResource(R.string.alert_keep_editing)) } },
     ) { Text(stringResource(if (model.isNew) R.string.alert_discard_body else R.string.alert_discard_body_saved)) }
+    if (confirmReplace) UnreadableAlertsDialog(adding = true, onServer = state.registered, onDismiss = { confirmReplace = false }) { confirmReplace = false; save(replacing = true) }
     if (confirmDelete) HalfDialog(
         onDismissRequest = { confirmDelete = false },
         title = stringResource(R.string.alert_delete_title),

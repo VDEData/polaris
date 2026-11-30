@@ -154,7 +154,7 @@
     <string name="item_server_token">Server token</string>
     <string name="item_server_hint">https://alerts.example.com</string>
     <string name="item_server_purpose">Watches TfL while Polaris is closed and sends notifications for your lines. Each person runs their own.</string>
-    <string name="item_server_source">The README says how to run one; the token is its APP_TOKEN.</string>
+    <string name="item_server_source">If someone else runs the server, they give you its address and token. To run your own, see the project\'s README; the token is the APP_TOKEN you set there.</string>
     <string name="item_server_use">Use this server</string>
     <string name="item_server_use_built_in">Use the built-in server</string>
     <string name="item_server_remove">Remove this server</string>
@@ -168,8 +168,27 @@
     <string name="item_server_could_not_leave">Couldn\'t remove this phone from %s, so it may keep sending alerts until it\'s taken down.</string>
     <string name="item_server_show">Show</string>
     <string name="item_server_hide">Hide</string>
-    <string name="alerts_not_watched">You have %1$s alerts saved and the alerts server keeps %2$s for a phone. Not watched: %3$s. Delete an alert to make room.</string>
+    <string name="alerts_not_watched">You have %1$s alerts saved and the alerts server keeps %2$s for a phone. Not watched: %3$s.</string>
     <string name="alerts_row_not_watched">Not watched: over the alerts server\'s limit</string>
     <string name="item_server_token_saved">Saved on this phone. Enter another to change it.</string>
-    <string name="alerts_unreadable">Your saved alerts can\'t be read on this phone just now, so they aren\'t shown. The alerts server still has them and still sends notifications. Adding a line starts a new list.</string>
+    <string name="alerts_unreadable">Your saved alerts can\'t be read on this phone, so they aren\'t shown.</string>
+    <string name="alerts_unreadable_server">The alerts server still has them, and still sends their notifications.</string>
+    <string name="alerts_unreadable_add">Add a line to make a new list in their place.</string>
+    <string name="alerts_unreadable_add_server">Add a line to make a new list in their place, here and on the server. Or start again with none, which also stops their notifications.</string>
+    <string name="alerts_start_again">Start again</string>
+    <string name="alerts_start_again_title">Start again with no alerts?</string>
+    <string name="alerts_start_again_body">The alerts that can\'t be read will be removed from this phone.</string>
+    <string name="alerts_start_again_body_server">The alerts that can\'t be read will be removed from this phone and from the alerts server, and their notifications will stop.</string>
+    <string name="alerts_replace_title">Replace the alerts that can\'t be read?</string>
+    <string name="alerts_replace_body">The alerts saved before can\'t be read. Saving this one replaces them on this phone.</string>
+    <string name="alerts_replace_body_server">The alerts saved before can\'t be read. Saving this one replaces them on this phone and on the alerts server, and their notifications will stop.</string>
+    <string name="alerts_replace_confirm">Replace</string>
+    <plurals name="alerts_delete_some">
+        <item quantity="one">Delete %d alert so all are watched.</item>
+        <item quantity="other">Delete %d alerts so all are watched.</item>
+    </plurals>
+    <plurals name="picker_matches">
+        <item quantity="one">%d match</item>
+        <item quantity="other">%d matches</item>
+    </plurals>
 </resources>
