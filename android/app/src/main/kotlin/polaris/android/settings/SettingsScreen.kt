@@ -323,7 +323,14 @@ private fun Caption(purpose: Int, source: Int, showLater: Boolean, extra: String
     Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Text(stringResource(purpose), style = MaterialTheme.typography.bodySmall, color = c.ink)
         Text(stringResource(R.string.item_optional, stringResource(source)), style = MaterialTheme.typography.bodySmall, color = c.inkSoft)
-        extra?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = c.inkSoft) }
+        extra?.let {
+            // For someone restricting a key to this app; not something to read past otherwise.
+            var shown by rememberSaveable { mutableStateOf(false) }
+            if (shown) Text(it, style = MaterialTheme.typography.bodySmall, color = c.inkSoft)
+            else TextButton(onClick = { shown = true }, modifier = Modifier.heightIn(min = 48.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)) {
+                Text(stringResource(R.string.item_google_identity_show), style = MaterialTheme.typography.bodySmall)
+            }
+        }
         if (showLater) Text(stringResource(R.string.item_later), style = MaterialTheme.typography.bodySmall, color = c.inkSoft)
     }
 }
@@ -444,6 +451,8 @@ private fun AlertServerItem(graph: AppGraph, showLater: Boolean) {
     var busy by remember { mutableStateOf(false) }
     var problem by rememberSaveable { mutableStateOf<String?>(null) }
     var note by rememberSaveable { mutableStateOf<String?>(null) }
+    val focus = androidx.compose.ui.platform.LocalFocusManager.current
+    val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
     val noToken = stringResource(R.string.item_server_no_token)
     val notSaved = stringResource(R.string.item_server_not_saved)
     val couldNotLeave = stringResource(R.string.item_server_could_not_leave, "%s")
@@ -455,6 +464,9 @@ private fun AlertServerItem(graph: AppGraph, showLater: Boolean) {
             when (val result = graph.alerts.useServer(address, appToken)) {
                 is AlertStore.UseResult.Used -> {
                     note = result.couldNotLeave?.let { couldNotLeave.format(it) }
+                    // Done: the keyboard goes, and the token's field says it is saved rather than standing empty and focused.
+                    focus.clearFocus()
+                    keyboard?.hide()
                     token = ""
                     if (address.isBlank()) url = ""
                 }
@@ -497,6 +509,7 @@ private fun AlertServerItem(graph: AppGraph, showLater: Boolean) {
             modifier = Modifier.fillMaxWidth().staysAboveKeyboard(),
             label = { Text(tokenName) },
             singleLine = true,
+            supportingText = if (saved != null && token.isEmpty()) ({ Text(stringResource(R.string.item_server_token_saved), color = c.inkSoft) }) else null,
             visualTransformation = if (shown) VisualTransformation.None else PasswordVisualTransformation(),
             // The keyboard covers the button under this field: its own Done key does the same.
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false, imeAction = androidx.compose.ui.text.input.ImeAction.Done),

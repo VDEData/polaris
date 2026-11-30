@@ -3,7 +3,9 @@ package polaris.engine
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
@@ -56,12 +58,14 @@ class AlertStoreTest {
         var refusal = """{"error":"This phone is registered by another install of Polaris","code":"not_owner"}"""
         /** Held until completed, for a request that is slow to be answered. */
         var gate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+        /** What a 503 says, when a test makes it the server's own. */
+        var unavailable: String? = null
         override suspend fun send(request: HttpRequest): HttpResponse {
             requests += request
             if (request.host in failing) throw java.net.ConnectException("refused")
             gate?.await()
             val code = statusFor(request) ?: status
-            val said = if (code == 403) refusal else if (request.method == "PUT") putReply else reply
+            val said = if (code == 403) refusal else if (code == 503 && unavailable != null) unavailable!! else if (request.method == "PUT") putReply else reply
             return HttpResponse(code, said.encodeToByteArray())
         }
         fun to(host: String) = requests.filter { it.host == host }
@@ -78,9 +82,12 @@ class AlertStoreTest {
             gate?.await()
             return id ?: throw IllegalStateException("no address")
         }
-        var released = 0
         /** What happens while the installation is being made again (the service telling the app its new address, the app coming to the front). */
         var duringReset: suspend () -> Unit = {}
+        var forgotten = 0
+        /** How long deleting the installation takes; the next registration after it is a new installation. */
+        var forgetMillis = 0L
+        override suspend fun forget() { forgotten++; kotlinx.coroutines.delay(forgetMillis); id = AFRESH }
         override suspend fun reset(): String {
             resets++
             // As Firebase does it: the old installation goes, time passes, the new address is announced, and only then is it returned.
@@ -90,7 +97,6 @@ class AlertStoreTest {
             kotlinx.coroutines.delay(1_000)
             return AFRESH
         }
-        override fun release() { released++ }
     }
 
     private val district = RouteAlert(id = "DISTRICT", segments = listOf(RouteAlert.Segment(RouteAlert.Line("district", "District line"), "tube")))
@@ -263,8 +269,15 @@ class AlertStoreTest {
         val rig = rig(push = push)
         rig.store.resume()
         advanceUntilIdle()
-        assertTrue(rig.store.state.value.pushFailed)
         assertEquals(listOf("PUT /v1/devices/$ID"), rig.wire.said("built.example.com"))
+        // Registered under it: "couldn't get an address, none can arrive" would be untrue beside that.
+        assertTrue(rig.store.state.value.registered)
+        assertFalse(rig.store.state.value.pushFailed)
+        // With the server not reachable either, the failure stays said.
+        val offline = rig(push = Push().apply { gate = kotlinx.coroutines.CompletableDeferred() }, wire = Wire().apply { failing += "built.example.com" })
+        offline.store.resume()
+        advanceUntilIdle()
+        assertTrue(offline.store.state.value.pushFailed)
     }
 
     /** What TfL says isn't held back by the push service. */
@@ -750,24 +763,213 @@ class AlertStoreTest {
         assertTrue(rig.store.state.value.isFull)
     }
 
-    /** The last alert deleted and the server told: the push address is let go, and the push service isn't set up at the next start. */
-    @Test fun theLastAlertGoneLetsThePushAddressGo() = runTest {
-        val rig = rig()
+    /** The last alert was deleted after this install's secret was lost: the server won't remove the phone for it, so the address itself is given up. */
+    @Test fun theLastAlertDeletedAfterALostSecretGivesTheAddressUp() = runTest {
+        val wire = Wire()
+        wire.statusFor = { request -> if ("/v1/devices/$ID" in request.url) 403 else null }
+        val rig = rig(wire = wire)
         rig.store.delete(district.id)
         advanceUntilIdle()
-        assertEquals(listOf("DELETE /v1/devices/$ID"), rig.wire.said("built.example.com"))
-        assertEquals(1, rig.push.released)
+        assertEquals(listOf("DELETE /v1/devices/$ID"), wire.said("built.example.com"))
+        assertEquals(1, rig.push.forgotten, "the installation is deleted, so pushes to the old address stop")
+        assertEquals(0, rig.push.resets, "and no new one is registered: there is nothing to use it")
+        assertEquals(0, rig.push.asked)
         assertNull(rig.values.getString(AlertStore.PUSH_ID))
-        // Not while the server couldn't be told.
-        val offline = rig(wire = Wire().apply { failing += "built.example.com" })
-        offline.store.delete(district.id)
+        assertFalse(rig.store.state.value.reRegistered)
+        assertNull(rig.values.getString(AlertStore.REGISTERED))
+        assertNull(rig.store.state.value.syncTrouble)
+        assertEquals(1, wire.requests.size, "nothing is registered for a phone with no alerts")
+    }
+
+    /** The app sets its push service up at start exactly while there are alerts and a server for them, whichever way that came about. */
+    @Test fun pushIsInUseExactlyWhileThereAreAlertsAndAServer() = runTest {
+        // Before the sealed server setting is read nothing is decided, so a launch doesn't clear and set it again.
+        val early = Rig(this, alerts = listOf(district))
+        assertNull(early.store.state.value.pushInUse)
         advanceUntilIdle()
-        assertEquals(0, offline.push.released)
-        assertEquals(ID, offline.values.getString(AlertStore.PUSH_ID))
-        // An alert saved again registers again.
+        assertEquals(true, early.store.state.value.pushInUse)
+        // The first save, with the push service never answering (offline): in use; deleted again: not.
+        val push = Push().apply { gate = kotlinx.coroutines.CompletableDeferred() }
+        val rig = rig(alerts = emptyList(), registered = false, push = push, wire = Wire().apply { failing += "built.example.com" })
+        assertEquals(false, rig.store.state.value.pushInUse)
         rig.store.save(district)
+        assertEquals(true, rig.store.state.value.pushInUse)
+        rig.store.delete(district.id)
+        assertEquals(false, rig.store.state.value.pushInUse, "though nothing reached the push service or the server")
+        advanceUntilIdle()
+        assertEquals(false, rig.store.state.value.pushInUse)
+        // The last alert deleted while the phone is being registered afresh, and an address arriving after.
+        val wire = Wire().apply { statusFor = { request -> if ("/v1/devices/$ID" in request.url) 403 else null } }
+        val lost = Push()
+        val afresh = rig(wire = wire, push = lost)
+        lost.duringReset = { afresh.store.delete(district.id) }
+        afresh.store.resume()
+        advanceUntilIdle()
+        afresh.store.didRegister(AFRESH)
+        advanceUntilIdle()
+        assertEquals(false, afresh.store.state.value.pushInUse)
+        // And "registered afresh, your alerts are as they were" isn't kept for an alert added later.
+        assertFalse(afresh.store.state.value.reRegistered)
+        afresh.store.save(district)
+        advanceUntilIdle()
+        assertFalse(afresh.store.state.value.reRegistered)
+        // No server: not in use, alerts or not. Unreadable alerts: not decided.
+        assertEquals(false, rig(builtIn = null, registered = false).store.state.value.pushInUse)
+    }
+
+    /** A new alert saved while the address is still being given up (the push service hands back the old one until then): it is registered under the new address. */
+    @Test fun anAlertSavedWhileTheAddressIsGivenUpIsRegisteredUnderTheNewOne() = runTest {
+        val wire = Wire()
+        wire.statusFor = { request -> if ("/v1/devices/$ID" in request.url) 403 else null }
+        val push = Push().apply { forgetMillis = 5_000 }
+        val rig = rig(wire = wire, push = push)
+        rig.store.delete(district.id)
+        advanceTimeBy(1_000)
+        runCurrent()
+        assertEquals(1, push.forgotten, "the refused removal is being answered by giving the address up")
+        rig.store.save(district.copy(id = "AGAIN"))
         advanceUntilIdle()
         assertTrue(rig.store.state.value.registered)
+        assertEquals(AFRESH, rig.values.getString(AlertStore.REGISTERED))
+        assertEquals("PUT /v1/devices/$AFRESH", wire.said("built.example.com").last { !it.endsWith("/status") })
+    }
+
+    /** Deleting from saved alerts that can't be read does nothing: clearing them is "Start again", which asks. */
+    @Test fun aDeleteFromAnUnreadableListDoesNothing() = runTest {
+        val values = InMemoryKeyValueStore().apply { putString(AlertStore.ALERTS, "{not a list"); putString(AlertStore.PUSH_ID, ID); putString(AlertStore.REGISTERED, ID) }
+        val secrets = Secrets(); val wire = Wire()
+        val settings = AppSettings(secrets, BuildDefaults(alertsUrl = "https://built.example.com", alertsToken = "built-token"), values)
+        val store = AlertStore(settings, secrets, values, wire, { "Polaris/test" }, Push(), this, clock = { iso("2026-11-24T12:00:30Z") }, syncDelayMillis = 0, io = StandardTestDispatcher(testScheduler))
+        advanceUntilIdle()
+        store.delete("ANY")
+        advanceUntilIdle()
+        assertTrue(store.state.value.unreadable)
+        assertEquals("{not a list", values.getString(AlertStore.ALERTS))
+        assertEquals(0, wire.requests.size, "above all, no DELETE")
+    }
+
+    /** A sync asked for while the server is being changed waits for the switch, and then goes to the new server only. */
+    @Test fun aSyncAskedForDuringASwitchWaitsForIt() = runTest {
+        val wire = Wire()
+        val rig = rig(wire = wire)
+        wire.gate = kotlinx.coroutines.CompletableDeferred() // the old server is slow to answer the switch's own removal
+        val switch = async { rig.store.useServer("https://mine.example.org", "my-token") }
+        advanceUntilIdle()
+        assertEquals(listOf("DELETE /v1/devices/$ID"), wire.said("built.example.com"), "the switch is waiting on the old server")
+        rig.store.save(district.copy(name = "Changed meanwhile"))
+        rig.store.didRegister(ID)
+        advanceUntilIdle()
+        assertEquals(0, wire.requests.count { it.method == "PUT" }, "nothing is registered anywhere while the switch is under way")
+        wire.gate!!.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(AlertStore.UseResult.Used(), switch.await())
+        assertEquals(listOf("DELETE /v1/devices/$ID"), wire.said("built.example.com").filter { !it.endsWith("/status") }, "the old server hears nothing after it was left")
+        val put = wire.to("mine.example.org").last { it.method == "PUT" }
+        assertTrue("Changed meanwhile" in put.body!!.decodeToString())
+        assertTrue(rig.store.state.value.registered)
+    }
+
+    /** The same server with a new token, no alerts left, and the phone still on it: the removal it is owed is sent, not forgotten. */
+    @Test fun aNewTokenForTheSameServerStillSendsTheOwedRemoval() = runTest {
+        val wire = Wire().apply { failing += "built.example.com" }
+        val rig = rig(wire = wire)
+        rig.store.delete(district.id)
+        advanceUntilIdle()
+        assertEquals(ID, rig.values.getString(AlertStore.REGISTERED), "the server couldn't be told")
+        wire.failing.clear()
+        wire.requests.clear()
+        assertEquals(AlertStore.UseResult.Used(), rig.store.useServer("https://built.example.com", "another-token"))
+        advanceUntilIdle()
+        assertEquals(listOf("DELETE /v1/devices/$ID"), wire.said("built.example.com"))
+        assertEquals("Bearer another-token", wire.requests.single().headers["Authorization"])
+        assertNull(rig.values.getString(AlertStore.REGISTERED))
+    }
+
+    /** The push service announced the new address while a reset was under way, and the reset then gave no answer: once the address is registered the "couldn't get one" note goes. */
+    @Test fun aRegisteredAddressClearsAStaleFailure() = runTest {
+        val wire = Wire()
+        wire.statusFor = { request -> if ("/v1/devices/$ID" in request.url) 403 else null }
+        val push = Push()
+        val rig = rig(wire = wire, push = push)
+        push.duringReset = { rig.store.didRegister(AFRESH); kotlinx.coroutines.awaitCancellation() }
+        rig.store.resume()
+        advanceUntilIdle()
+        assertTrue(rig.store.state.value.registered, "under the address the service announced")
+        assertFalse(rig.store.state.value.pushFailed)
+    }
+
+    /** Saved alerts that can't be read are not "no alerts": the server keeps the phone, and nothing is sent until an alert is saved again. */
+    @Test fun anUnreadableSavedListLeavesTheServerAlone() = runTest {
+        val values = InMemoryKeyValueStore().apply { putString(AlertStore.ALERTS, "{not a list"); putString(AlertStore.PUSH_ID, ID); putString(AlertStore.REGISTERED, ID) }
+        val secrets = Secrets(); val wire = Wire()
+        val settings = AppSettings(secrets, BuildDefaults(alertsUrl = "https://built.example.com", alertsToken = "built-token"), values)
+        val store = AlertStore(settings, secrets, values, wire, { "Polaris/test" }, Push(), this, clock = { iso("2026-11-24T12:00:30Z") }, syncDelayMillis = 0, io = StandardTestDispatcher(testScheduler))
+        advanceUntilIdle()
+        assertTrue(store.state.value.unreadable)
+        assertNull(store.state.value.pushInUse, "left as it was")
+        store.resume()
+        store.retryIfOwed()
+        store.didRegister(ID)
+        advanceUntilIdle()
+        assertEquals(0, wire.requests.size, "above all, no DELETE")
+        assertEquals("{not a list", values.getString(AlertStore.ALERTS), "what is saved is left for a build that can read it")
+        // A save from anywhere (the list, the bell on a route) is refused until the person has been asked.
+        assertFalse(store.save(district))
+        advanceUntilIdle()
+        assertEquals("{not a list", values.getString(AlertStore.ALERTS))
+        assertEquals(0, wire.requests.size)
+        assertTrue(store.save(district, replacingUnreadable = true))
+        advanceUntilIdle()
+        assertFalse(store.state.value.unreadable)
+        assertEquals("PUT /v1/devices/$ID", wire.said("built.example.com").last { !it.endsWith("/status") })
+    }
+
+    /** "Start again": the list that can't be read is cleared and the server told to forget the phone, so its notifications stop. */
+    @Test fun startingAgainClearsTheUnreadableListAndTellsTheServer() = runTest {
+        val values = InMemoryKeyValueStore().apply { putString(AlertStore.ALERTS, "{not a list"); putString(AlertStore.PUSH_ID, ID); putString(AlertStore.REGISTERED, ID) }
+        val secrets = Secrets(); val wire = Wire()
+        val settings = AppSettings(secrets, BuildDefaults(alertsUrl = "https://built.example.com", alertsToken = "built-token"), values)
+        val store = AlertStore(settings, secrets, values, wire, { "Polaris/test" }, Push(), this, clock = { iso("2026-11-24T12:00:30Z") }, syncDelayMillis = 0, io = StandardTestDispatcher(testScheduler))
+        advanceUntilIdle()
+        assertTrue(store.state.value.registered, "the page may say the server still has them")
+        store.startAgain()
+        advanceUntilIdle()
+        assertFalse(store.state.value.unreadable)
+        assertEquals(emptyList(), store.state.value.alerts)
+        assertEquals(listOf("DELETE /v1/devices/$ID"), wire.said("built.example.com"))
+        assertNull(values.getString(AlertStore.REGISTERED))
+        assertEquals(false, store.state.value.pushInUse)
+    }
+
+    /** A server was entered but the secure store can't be read: that is not "no server", so the start-up flag is left alone. */
+    @Test fun anEnteredServerThatCannotBeReadLeavesPushUndecided() = runTest {
+        val secrets = Secrets()
+        val rig = rig(secrets = secrets, builtIn = null, registered = false)
+        assertEquals(false, rig.store.state.value.pushInUse, "none entered: not in use")
+        assertEquals(AlertStore.UseResult.Used(), rig.store.useServer("https://mine.example.org", "my-token"))
+        advanceUntilIdle()
+        assertEquals(true, rig.store.state.value.pushInUse)
+        secrets.locked += AlertServer.ACCOUNT
+        rig.store.refreshStatus(force = true)
+        advanceUntilIdle()
+        assertFalse(rig.store.state.value.configured)
+        assertNull(rig.store.state.value.pushInUse)
+    }
+
+    /** A server not set up for Android keeps no Android phone: the page says that, in its own words, and it is asked again later. */
+    @Test fun aServerThatCannotPushToAndroidIsSaidAsThat() = runTest {
+        val wire = Wire().apply { unavailable = """{"error":"This alert server isn't set up to send to Android phones yet","code":"no_android_push","pushes":false}"""; statusFor = { request -> if (request.method == "PUT") 503 else null } }
+        val rig = rig(wire = wire, registered = false)
+        rig.store.resume()
+        advanceUntilIdle()
+        assertEquals(false, rig.store.state.value.serverCanPush)
+        assertNull(rig.store.state.value.syncTrouble)
+        assertFalse(rig.store.state.value.registered)
+        wire.statusFor = { null }
+        rig.store.retryIfOwed()
+        advanceUntilIdle()
+        assertTrue(rig.store.state.value.registered)
+        assertEquals(true, rig.store.state.value.serverCanPush)
     }
 
     /** Two switches asked for at once run one after the other; the second starts from what the first left. */
@@ -780,7 +982,9 @@ class AlertStoreTest {
         assertEquals(AlertStore.UseResult.Used(), second.await())
         assertEquals("two.example.org", rig.store.state.value.serverLabel)
         assertEquals(listOf("DELETE /v1/devices/$ID"), rig.wire.said("built.example.com"))
-        assertEquals(1, rig.wire.said("one.example.org").count { it.startsWith("DELETE") }, "the first server is left by the second switch")
+        // The first server is left as it was found: whatever it was given (nothing, if the second switch came first) is taken back.
+        val one = rig.wire.said("one.example.org")
+        assertEquals(one.count { it.startsWith("PUT") }, one.count { it.startsWith("DELETE") })
         assertEquals("PUT /v1/devices/$ID", rig.wire.said("two.example.org").last { !it.endsWith("/status") })
     }
 

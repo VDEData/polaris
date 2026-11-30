@@ -175,12 +175,14 @@ anything in the xcconfig is compiled into the app, where anyone with the `.ipa` 
 | `POLARIS_ALERTS_URL`, `POLARIS_ALERTS_TOKEN` | Your own alerts server, below | Alerts are off |
 | `POLARIS_CONTACT` | A URL or email of yours; also settable per phone in Settings | The User-Agent names this project's page |
 
-## Android (early: first screens)
+## Android
 
-`android/` is a Kotlin port in progress. So far it holds the engine: the models, the TfL,
-Transitous and Google providers, merging, ranking, TfL's network status and Google's monthly
-count, with the same names and behaviour as the Swift, and the same request budgets. Around it is
-the plumbing and the first screens:
+`android/` is a Kotlin port with these of the iOS app's screens: Home, the routes for a trip, a
+route's page, Go and alerts for your lines (live buses are not ported yet). It has been built,
+tested and looked at on emulators only (a phone and a foldable); what that leaves unproven is listed at the end of this section. Under the
+screens is the engine: the models, the TfL, Transitous and Google providers, merging, ranking,
+TfL's network status and Google's monthly count, with the same names and behaviour as the Swift,
+and the same request budgets. Around it:
 
 - **Map:** MapLibre Native over OpenFreeMap's vector tiles, keyless, in Polaris's own day and
   night style (`MapStyle`), drawing a journey's legs in their line colours, its stops, the gold
@@ -211,6 +213,11 @@ the plumbing and the first screens:
   Transitous contact (sealed as above), saved places, the data credits in full and the
   open-source licences. A new install sees setup once; everything in it is optional and can be
   added later in Settings. Live buses come next.
+- **Go:** following a trip step by step from the route's page: what to do now and next, the live
+  board for the ride you are waiting for or on (kept fresh while you ride, so a held train is
+  news), re-planning when you fall behind, and an ongoing notification with the same step. Nudges
+  ("leave now", "get off next") and the trip's own cut-off are set as alarms, so they come with
+  the app closed; a trip that ends by itself leaves its own pages and keeps the ones under them.
 - **Alerts for your lines:** the list, the editor (lines and stretches, which way, days, times
   each with its own way, minor delays, a name), "Your lines" on Home, the bell on a route and
   the alerts server in Settings, as on iOS. Notices come through Firebase Cloud Messaging, on
@@ -219,6 +226,21 @@ the plumbing and the first screens:
   works, and quiet updates. A later notice for an alert replaces the earlier one, and tapping
   one opens Alerts. Push needs your own Firebase project (below); without one the app builds and
   runs, and Alerts says notifications aren't set up while still showing what TfL says.
+
+**Not yet proven on real hardware.** Everything above was run on emulators. Still to be seen on a
+real phone and a real foldable:
+
+- A push arriving at all: the message as the server builds it has only been checked against a
+  made-up FCM, and the app has never registered with a real Firebase project. That covers arrival
+  with the app closed or the phone dozing, how long it takes, and whether a closure sounds and
+  pops up as meant.
+- Go's alarms under a real phone's battery saving. They fired on time in an emulator's forced
+  idle state, which rations alarms less than a phone does, and after a restart Android drops
+  them until the app is next opened.
+- Location while a trip runs with the screen off, and what a maker's own battery settings do to it.
+- The folded and unfolded layouts on a real hinge: the emulator's cover screen is a tall phone,
+  and a short closed screen was only approximated by turning it on its side.
+- A phone without Google Play services, beyond the message Alerts shows.
 
 Debug builds add a second launcher entry, "Polaris map check", and can replay recorded answers
 instead of asking TfL or Transitous (`--es demo routes`; see `app/src/debug/.../Variant.kt`);
@@ -338,8 +360,12 @@ above). Either can be left out: phones of the other kind are still told.
 7. `pnpm run deploy`. Check `https://<your worker>/health` says `"pushes":true` (iPhones) and,
    if you set up step 9, `"android":true`. `"pushes":false` means one of `APNS_KEY`,
    `APNS_KEY_ID`, `APNS_TEAM_ID` or `APNS_TOPIC` is missing; `"android":false` that
-   `FCM_SERVICE_ACCOUNT` is missing or isn't the service-account file. Until a kind of phone can
-   be pushed to, the cron judges nothing for phones of that kind, so no disruption is lost.
+   `FCM_SERVICE_ACCOUNT` is missing or isn't the service-account file. Until iPhones can be
+   pushed to, the cron judges nothing for them, so no disruption is lost. An Android phone is
+   not registered at all until the server can push to it (the app says so and asks again
+   later), so an Android phone that asks while the server can't reach it takes none of its
+   places. One registered while `FCM_SERVICE_ACCOUNT` was set keeps its place if the secret is
+   later removed, until it is set again or the row is deleted.
 8. Point the app at it: in Settings, Alerts server, enter the address and the `APP_TOKEN`
    and tap Use this server. Or build it in with `POLARIS_ALERTS_URL` and
    `POLARIS_ALERTS_TOKEN` in `Config/Secrets.xcconfig` (on Android, `polaris.alertsUrl` and

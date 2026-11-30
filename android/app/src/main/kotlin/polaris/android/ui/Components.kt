@@ -235,6 +235,9 @@ fun Modifier.staysAboveKeyboard(): Modifier {
                     // After the keyboard's own animation, when the page knows how much room is left.
                     kotlinx.coroutines.delay(350)
                     requester.bringIntoView()
+                    // And once more when a slow keyboard has settled: the field's own helper text under it is part of what must show.
+                    kotlinx.coroutines.delay(400)
+                    requester.bringIntoView()
                 }
             },
         )

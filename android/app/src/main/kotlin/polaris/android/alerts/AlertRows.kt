@@ -40,7 +40,7 @@ fun AlertRow(alert: RouteAlert, status: AlertStatus.Entry?, configured: Boolean,
         if (!compact) Text(alert.whenText, style = MaterialTheme.typography.bodySmall, color = c.inkSoft)
         // The last check didn't come back and nothing is known: the page's own line says so, not "Checking".
         // One beyond what the server keeps for a phone is never asked about: said, not "Checking" for ever.
-        if (notWatched) Text(stringResource(R.string.alerts_row_not_watched), style = MaterialTheme.typography.bodySmall, color = c.warning)
+        if (notWatched) Text(stringResource(R.string.alerts_row_not_watched), style = MaterialTheme.typography.bodySmall, color = c.inkSoft)
         else if (status != null || !failed) AlertSummary(status, configured)
     }
 }

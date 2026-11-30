@@ -1,5 +1,7 @@
 package polaris.android.alerts
 
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.foundation.border
 import androidx.compose.foundation.background
@@ -101,13 +103,23 @@ private fun PickerHeader(title: String, back: String, onBack: () -> Unit) {
  * up there is still room under it for what the search finds.
  */
 @Composable
-private fun PickerTop(title: String, back: String, onBack: () -> Unit, under: String?, search: String, label: String, onChange: (String) -> Unit) {
+private fun PickerTop(title: String, back: String, onBack: () -> Unit, under: String?, search: String, label: String, found: Int?, onChange: (String) -> Unit) {
     if (shortWindow()) {
         val c = polaris
+        // Short and narrow too (a small phone on its side, at large text): beside the field there is room for
+        // the step's name and nothing more, so what it follows from and the count go on a line of their own under it.
+        val narrow = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp < 480
+        val count = if (search.isNotEmpty() && found != null) pluralStringResource(R.plurals.picker_matches, found, found) else null
         Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Symbol(R.drawable.sym_arrow_back, back) }
+            // The step stays named beside the field while something is typed in it.
+            // With what the step follows from under it ("Getting on at Bond Street"), as the tall layout has.
+            Column(Modifier.padding(end = 10.dp).widthIn(max = if (narrow) 120.dp else 190.dp)) {
+                Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall, color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (!narrow) under?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = c.inkSoft, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+            }
             // A field no taller than the back button: every line of height saved is a result that shows above the keyboard.
-            val name = under ?: title
+            val name = listOfNotNull(label, under).joinToString(", ")
             androidx.compose.foundation.text.BasicTextField(
                 value = search, onValueChange = onChange,
                 modifier = Modifier.weight(1f).heightIn(min = 44.dp).semantics { contentDescription = name },
@@ -122,13 +134,21 @@ private fun PickerTop(title: String, back: String, onBack: () -> Unit, under: St
                     ) {
                         Symbol(R.drawable.sym_search, null, Modifier.size(20.dp), tint = c.inkSoft)
                         Box(Modifier.weight(1f)) {
-                            if (search.isEmpty()) Text(name, style = MaterialTheme.typography.bodyLarge, color = c.inkSoft, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (search.isEmpty()) Text(label, style = MaterialTheme.typography.bodyLarge, color = c.inkSoft, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             field()
                         }
+                        // How many the search found: the row under shows only the first few of them.
+                        if (!narrow && count != null) Text(count, style = MaterialTheme.typography.labelMedium, color = c.inkSoft, maxLines = 1)
                         if (search.isNotEmpty()) IconButton(onClick = { onChange("") }, modifier = Modifier.size(40.dp)) { Symbol(R.drawable.sym_close, stringResource(R.string.common_remove), Modifier.size(20.dp)) }
                     }
                 },
             )
+        }
+        if (narrow && (under != null || count != null)) {
+            Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 2.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(under ?: "", Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, color = c.inkSoft, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                count?.let { Text(it, style = MaterialTheme.typography.labelMedium, color = c.inkSoft, maxLines = 1) }
+            }
         }
         return
     }
@@ -136,6 +156,31 @@ private fun PickerTop(title: String, back: String, onBack: () -> Unit, under: St
     under?.let { Text(it, Modifier.padding(start = 20.dp, end = 16.dp, bottom = 4.dp), style = MaterialTheme.typography.bodyMedium, color = polaris.inkSoft) }
     SearchField(search, label, Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), onChange)
 }
+
+/**
+ * What a search has found, on a short window with the keyboard up: side by side in one row that
+ * scrolls sideways, since there is room above the keyboard for one line of them and no more. A
+ * list would show one match and hide the rest; a row shows several, and the one cut by the edge
+ * says there are more. With the keyboard closed the ordinary list is back.
+ */
+@Composable
+private fun <T : Any> Matches(found: List<T>, key: (T) -> Any, onPick: (T) -> Unit, content: @Composable (T) -> Unit) {
+    val c = polaris
+    androidx.compose.foundation.lazy.LazyRow(
+        Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        items(found.size, key = { key(found[it]) }) { index ->
+            Row(
+                Modifier.clip(RoundedCornerShape(14.dp)).background(c.surface).clickable(role = Role.Button) { onPick(found[index]) }.heightIn(min = 48.dp).padding(horizontal = 14.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) { content(found[index]) }
+        }
+    }
+}
+
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun keyboardUp(): Boolean = androidx.compose.foundation.layout.WindowInsets.Companion.isImeVisible
 
 /** A window too short to stack a title, a search and its results over a keyboard (a phone on its side, a short closed screen). */
 @Composable
@@ -178,7 +223,8 @@ fun LinePickerScreen(lines: TfLLines, night: Boolean, onPick: (TfLLines.Line) ->
     val focus = androidx.compose.ui.platform.LocalFocusManager.current
     val pick: (TfLLines.Line) -> Unit = { line -> focus.clearFocus(); keyboard?.hide(); onPick(line) }
     CoverPage(night) {
-        PickerTop(stringResource(R.string.lines_title), stringResource(R.string.lines_close), onBack, null, search, stringResource(R.string.lines_search)) { search = it }
+        val found = (state as? Loaded.Here)?.value?.count { line -> TfLLines.GROUPS.any { it.first == line.mode } && line.name.contains(search.trim(), ignoreCase = true) }
+        PickerTop(stringResource(R.string.lines_title), stringResource(R.string.lines_close), onBack, null, search, stringResource(R.string.lines_search), found) { search = it }
         when (state) {
             Loaded.Loading -> Waiting()
             is Loaded.Failed -> Problem(stringResource(if (state.offline) R.string.lines_offline else R.string.lines_failed), retry)
@@ -191,6 +237,13 @@ fun LinePickerScreen(lines: TfLLines, night: Boolean, onPick: (TfLLines.Line) ->
                 }
                 // On a short window a search's matches come straight under the field, with no kind's heading taking the room of one.
                 val plain = shortWindow() && wanted.isNotEmpty()
+                if (plain && keyboardUp() && groups.isNotEmpty()) {
+                    Matches(groups.flatMap { it.second }, key = { it.id }, onPick = pick) { line ->
+                        LinePill(line.legMode, null, LineColors.color(line.name, line.legMode))
+                        Text(line.name, style = MaterialTheme.typography.bodyLarge, color = c.ink, maxLines = 1)
+                    }
+                    return@CoverPage
+                }
                 LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = coverBottom()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (groups.isEmpty()) item(key = "none") { Text(stringResource(R.string.lines_none, wanted), Modifier.padding(4.dp), style = MaterialTheme.typography.bodyLarge, color = c.inkSoft) }
                     groups.forEach { (title, shown) ->
@@ -240,8 +293,9 @@ fun StationPickerScreen(
     CoverPage(night) {
         PickerTop(
             stringResource(if (fromName != null) R.string.stations_from_to else R.string.stations_get_on), stringResource(R.string.stations_back), onBack,
-            fromName?.let { stringResource(if (shortWindow()) R.string.stations_getting_on_off else R.string.stations_getting_on, it) },
+            fromName?.let { stringResource(R.string.stations_getting_on, it) },
             search, stringResource(R.string.stations_search),
+            (state as? Loaded.Here)?.value?.stations?.count { it.id != fromId && it.name.contains(search.trim(), ignoreCase = true) },
         ) { search = it }
         when (state) {
             Loaded.Loading -> Waiting()
@@ -251,6 +305,19 @@ fun StationPickerScreen(
                 val from = fromId?.let(route::stationWithId)
                 val wanted = search.trim()
                 val stations = route.stations.filter { it.id != fromId && (wanted.isEmpty() || it.name.contains(wanted, ignoreCase = true)) }
+                val choose: (TfLLines.Station) -> Unit = { station ->
+                    if (fromId == null) onFrom(station) else {
+                        // Two branches (Edgware and High Barnet): no one stretch joins them, so it is the whole line, and that is said.
+                        if (from != null && !route.joins(from, station)) {
+                            android.widget.Toast.makeText(context, context.getString(R.string.stations_no_stretch, from.name, station.name, line.name), android.widget.Toast.LENGTH_LONG).show()
+                        }
+                        onPick(route.segment(line, from, station))
+                    }
+                }
+                if (shortWindow() && wanted.isNotEmpty() && keyboardUp() && stations.isNotEmpty()) {
+                    Matches(stations, key = { it.id }, onPick = choose) { station -> Text(station.name, style = MaterialTheme.typography.bodyLarge, color = c.ink, maxLines = 1) }
+                    return@CoverPage
+                }
                 // A long line has a few hundred stations: each is its own row of the list, drawn as it comes into view.
                 LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = coverBottom())) {
                     if (fromId == null && wanted.isEmpty()) {
@@ -276,20 +343,12 @@ fun StationPickerScreen(
                             if (index > 0) HorizontalDivider(color = c.hairline)
                             Row(
                                 Modifier.fillMaxWidth()
-                                    .clickable(role = Role.Button) {
-                                        if (fromId == null) onFrom(station) else {
-                                            // Two branches (Edgware and High Barnet): no one stretch joins them, so it is the whole line, and that is said.
-                                            if (from != null && !route.joins(from, station)) {
-                                                android.widget.Toast.makeText(context, context.getString(R.string.stations_no_stretch, from.name, station.name, line.name), android.widget.Toast.LENGTH_LONG).show()
-                                            }
-                                            onPick(route.segment(line, from, station))
-                                        }
-                                    }
+                                    .clickable(role = Role.Button) { choose(station) }
                                     .heightIn(min = if (shortWindow()) 48.dp else 52.dp).padding(horizontal = 16.dp, vertical = if (shortWindow()) 4.dp else 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(station.name, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, color = c.ink)
-                                if (fromId == null) Symbol(R.drawable.sym_chevron_right, null, Modifier.size(20.dp), tint = c.inkFaint)
+                                Symbol(R.drawable.sym_chevron_right, null, Modifier.size(20.dp), tint = c.inkFaint)
                             }
                         }
                     }

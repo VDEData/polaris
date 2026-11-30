@@ -1,5 +1,7 @@
 package polaris.android.alerts
 
+import polaris.android.ui.HalfDialog
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.requiredHeight
 import android.Manifest
@@ -101,7 +103,19 @@ fun AlertsScreen(graph: AppGraph, night: Boolean, openEditor: (RouteAlert, Boole
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = coverBottom()),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            if (state.alerts.isEmpty()) {
+            if (state.unreadable) {
+                item(key = "unreadable") {
+                    var asking by rememberSaveable { mutableStateOf(false) }
+                    Column(Modifier.fillMaxWidth().surface(c).padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(stringResource(R.string.alerts_unreadable), style = MaterialTheme.typography.bodyMedium, color = c.ink)
+                        // Only a phone the server has is told the server still has them.
+                        if (state.registered) Text(stringResource(R.string.alerts_unreadable_server), style = MaterialTheme.typography.bodyMedium, color = c.ink)
+                        Text(stringResource(if (state.registered) R.string.alerts_unreadable_add_server else R.string.alerts_unreadable_add), style = MaterialTheme.typography.bodyMedium, color = c.inkSoft)
+                        TextButton(onClick = { asking = true }, modifier = Modifier.heightIn(min = 48.dp), contentPadding = PaddingValues(0.dp)) { Text(stringResource(R.string.alerts_start_again)) }
+                    }
+                    if (asking) UnreadableAlertsDialog(adding = false, onServer = state.registered, onDismiss = { asking = false }) { asking = false; graph.alerts.startAgain() }
+                }
+            } else if (state.alerts.isEmpty()) {
                 item(key = "intro") {
                     Column(Modifier.fillMaxWidth().surface(c).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(stringResource(R.string.alerts_intro_title), style = MaterialTheme.typography.titleMedium, color = c.ink)
@@ -156,13 +170,14 @@ fun AlertsScreen(graph: AppGraph, night: Boolean, openEditor: (RouteAlert, Boole
                         Symbol(R.drawable.sym_add, null, Modifier.size(18.dp))
                         Text(stringResource(R.string.alerts_add), Modifier.padding(start = 8.dp))
                     }
-                    if (state.isFull) {
+                    if (state.isFull && state.notWatched.isEmpty()) {
                         Text(stringResource(R.string.alerts_full, RouteAlert.MAX_ALERTS.toString()), Modifier.padding(horizontal = 4.dp), style = MaterialTheme.typography.bodySmall, color = c.inkSoft)
                     }
                     if (state.notWatched.isNotEmpty()) {
                         Text(
-                            stringResource(R.string.alerts_not_watched, RouteAlert.MAX_ALERTS.toString(), state.notWatched.joinToString(", ") { it.displayName }),
-                            Modifier.padding(horizontal = 4.dp), style = MaterialTheme.typography.bodySmall, color = c.warning,
+                            stringResource(R.string.alerts_not_watched, state.alerts.size.toString(), RouteAlert.MAX_ALERTS.toString(), state.notWatched.joinToString(", ") { it.displayName }) + " " +
+                                pluralStringResource(R.plurals.alerts_delete_some, state.notWatched.size, state.notWatched.size),
+                            Modifier.padding(horizontal = 4.dp), style = MaterialTheme.typography.bodySmall, color = c.inkSoft,
                         )
                     }
                     if (!state.configured) {
@@ -228,7 +243,7 @@ private fun NotificationsCard(graph: AppGraph, state: AlertStore.State) {
                     HorizontalDivider(color = c.hairline)
                 }
                 // Allowed, an address asked for, but the server doesn't have this phone yet (no connection, or it is on its way).
-                if (!state.registered && !state.pushFailed && state.syncTrouble == null) {
+                if (!state.registered && !state.pushFailed && state.syncTrouble == null && state.serverCanPush != false) {
                     Note(R.drawable.sym_info, stringResource(R.string.alerts_registering), null)
                     HorizontalDivider(color = c.hairline)
                 }
@@ -357,3 +372,29 @@ fun openNotificationSettings(context: Context, channel: String?) {
 /** An icon's size beside text: it grows with the text size, so it isn't a speck beside large type. */
 @Composable
 fun scaled(dp: Int): androidx.compose.ui.unit.Dp = dp.dp * androidx.compose.ui.platform.LocalDensity.current.fontScale.coerceIn(1f, 1.6f)
+
+/**
+ * Asked before alerts that were saved and can't be read are replaced ([adding]: by a new alert)
+ * or cleared ("Start again"). [onServer]: the alerts server has this phone, so they go from there
+ * too and their notifications stop.
+ */
+@Composable
+fun UnreadableAlertsDialog(adding: Boolean, onServer: Boolean, onDismiss: () -> Unit, onConfirm: () -> Unit) {
+    HalfDialog(
+        onDismissRequest = onDismiss,
+        title = stringResource(if (adding) R.string.alerts_replace_title else R.string.alerts_start_again_title),
+        confirmButton = { TextButton(onConfirm) { Text(stringResource(if (adding) R.string.alerts_replace_confirm else R.string.alerts_start_again), color = MaterialTheme.colorScheme.error) } },
+        dismissButton = { TextButton(onDismiss) { Text(stringResource(R.string.common_cancel)) } },
+    ) {
+        Text(
+            stringResource(
+                when {
+                    adding && onServer -> R.string.alerts_replace_body_server
+                    adding -> R.string.alerts_replace_body
+                    onServer -> R.string.alerts_start_again_body_server
+                    else -> R.string.alerts_start_again_body
+                },
+            ),
+        )
+    }
+}

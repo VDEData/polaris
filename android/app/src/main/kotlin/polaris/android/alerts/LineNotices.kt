@@ -175,7 +175,7 @@ object LineNotices {
 
     /** The ids of the alerts saved on this phone: the running app's, else read from where they are kept. */
     private suspend fun savedAlerts(context: Context): Set<String>? {
-        polaris.android.app.AppGraph.cached()?.let { graph -> return graph.alerts.state.value.alerts.map { it.id }.toSet() }
+        polaris.android.app.AppGraph.cached()?.let { graph -> return graph.alerts.state.value.takeIf { !it.unreadable }?.alerts?.map { it.id }?.toSet() }
         val saved = polaris.android.storage.Storage.preferences(context).getString(polaris.engine.AlertStore.ALERTS)
         return polaris.engine.RouteAlert.decodeListOrNull(saved)?.map { it.id }?.toSet()
     }

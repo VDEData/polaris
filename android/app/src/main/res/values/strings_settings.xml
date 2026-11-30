@@ -22,6 +22,7 @@
     <string name="item_google_title">Google Routes API key</string>
     <string name="item_google_purpose">Adds Google\'s routes and fares to every search.</string>
     <string name="item_google_source">From console.cloud.google.com: enable the Routes API, then create a key limited to Android apps and the Routes API, with a daily cap.</string>
+    <string name="item_google_identity_show">Restricting the key? Show this build\'s details</string>
     <string name="item_google_identity">This build: package %1$s, certificate SHA-1 %2$s.</string>
     <string name="item_tfl_title">TfL app key</string>
     <string name="item_tfl_purpose">TfL answers without one; a key lifts its limit of 50 requests a minute.</string>

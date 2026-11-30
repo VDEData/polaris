@@ -68,7 +68,14 @@ object Variant {
     fun values(context: Context, intent: Intent?): polaris.engine.KeyValueStore? {
         val state = intent?.getStringExtra("alerts") ?: return null
         return polaris.engine.InMemoryKeyValueStore().apply {
-            if (state !in setOf("empty", "noServer")) putString(polaris.engine.AlertStore.ALERTS, polaris.engine.RouteAlert.encode(when (state) {
+            // What is saved can't be read (not the same as nothing saved).
+            if (state == "unreadable") {
+                putString(polaris.engine.AlertStore.ALERTS, "{not a list")
+                // As a phone the server has: the page may then say the server still has the alerts.
+                putString(polaris.engine.AlertStore.PUSH_ID, "ZGVtby1waG9uZS1hZGRyZXNz")
+                putString(polaris.engine.AlertStore.REGISTERED, "ZGVtby1waG9uZS1hZGRyZXNz")
+            }
+            else if (state !in setOf("empty", "noServer")) putString(polaris.engine.AlertStore.ALERTS, polaris.engine.RouteAlert.encode(when (state) {
                 "many" -> DEMO_ALERTS + MORE_ALERTS
                 // The most a phone can have, and three past it (saved before the limit was kept).
                 "full" -> DEMO_ALERTS + (3..polaris.engine.RouteAlert.MAX_ALERTS).map { DEMO_ALERTS[1].copy(id = "DEMO-$it", name = "Alert $it") }
@@ -229,7 +236,7 @@ private class DemoTransport(private val context: Context, private val scenario: 
             path.endsWith("/test") -> {
                 polaris.android.alerts.LineNotice.parse(
                     mapOf(
-                        "alert" to "DEMO-COMMUTE", "tag" to "DEMO-COMMUTE-test", "title" to "Liverpool Street → Canary Wharf", "subtitle" to "Canary Wharf closed (Elizabeth line)",
+                        "alert" to "DEMO-COMMUTE", "tag" to "DEMO-COMMUTE-test", "title" to "Liverpool Street ⇄ Canary Wharf", "subtitle" to "Canary Wharf closed (Elizabeth line)",
                         // As the server sends a test while TfL has trouble on the alert: that trouble's own words, marked as a test.
                         "body" to "Canary Wharf: This station is closed while a faulty escalator is repaired.", "level" to "urgent", "test" to "1",
                     ),
@@ -237,7 +244,9 @@ private class DemoTransport(private val context: Context, private val scenario: 
                 )?.let { polaris.android.alerts.LineNotices.show(context, it) }
                 json("""{"status":200,"gone":false}""")
             }
-            request.method == "PUT" -> json("""{"ok":true,"alerts":2,"pushes":${alerts != "cantPush"}}""")
+            // As the server answers an Android phone it can't push to: refused, with its code.
+            request.method == "PUT" && alerts == "cantPush" -> json("""{"error":"This alert server isn't set up to send to Android phones yet","code":"no_android_push","pushes":false}""", 503)
+            request.method == "PUT" -> json("""{"ok":true,"alerts":2,"pushes":true}""")
             request.method == "DELETE" -> json("""{"ok":true}""")
             else -> json("""{"error":"Not found"}""", 404)
         }

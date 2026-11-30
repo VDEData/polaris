@@ -49,9 +49,9 @@ class AlertEditorTest {
         }
     }
 
-    private class Rig(scope: TestScope, dispatcher: kotlinx.coroutines.test.TestDispatcher, alerts: List<RouteAlert> = emptyList()) {
+    private class Rig(scope: TestScope, dispatcher: kotlinx.coroutines.test.TestDispatcher, alerts: List<RouteAlert> = emptyList(), saved: String? = null) {
         val wire = Wire()
-        val values = InMemoryKeyValueStore().apply { if (alerts.isNotEmpty()) putString(AlertStore.ALERTS, RouteAlert.encode(alerts)) }
+        val values = InMemoryKeyValueStore().apply { if (saved != null) putString(AlertStore.ALERTS, saved) else if (alerts.isNotEmpty()) putString(AlertStore.ALERTS, RouteAlert.encode(alerts)) }
         val push = object : PushRegistrar {
             override val availability = PushAvailability.ready
             override suspend fun register() = "cXk3Tm9wQl9aLWFiY2RlZg"
@@ -160,6 +160,20 @@ class AlertEditorTest {
         assertTrue(editor.isDirty || editor.isNew, "the draft is still there to keep or discard")
         // One of the 30 can still be changed.
         assertEquals(AlertEditorViewModel.Saved.Yes, rig.editor(full.first().copy(name = "Renamed"), isNew = false).save())
+    }
+
+    /** Saved alerts that can't be read: a save from any editor (the list's, the bell's draft) is held until the person has been asked, and nothing is replaced before. */
+    @Test fun aSaveOverUnreadableAlertsAsksFirst() = runTest(dispatcher) {
+        val rig = Rig(this, dispatcher, saved = "{not a list")
+        advanceUntilIdle()
+        val editor = rig.editor(RouteAlert(id = "NEW", segments = listOf(elizabeth)))
+        assertEquals(AlertEditorViewModel.Saved.WouldReplaceUnreadable, editor.save())
+        advanceUntilIdle()
+        assertEquals("{not a list", rig.values.getString(AlertStore.ALERTS))
+        assertTrue(rig.wire.requests.none { it.method == "PUT" || it.method == "DELETE" })
+        assertEquals(AlertEditorViewModel.Saved.Yes, editor.save(replacingUnreadable = true))
+        advanceUntilIdle()
+        assertEquals(listOf("NEW"), rig.store.state.value.alerts.map { it.id })
     }
 
     @Test fun theDraftSurvivesThePageBeingRebuilt() = runTest(dispatcher) {
