@@ -130,6 +130,8 @@ class AlertStore(
          * starts a new list.
          */
         val unreadable: Boolean = false,
+        /** The server setting has been read at least once (it is sealed, so not at once). */
+        val serverRead: Boolean = false,
     ) {
         /** No more alerts can be added: the server takes [RouteAlert.MAX_ALERTS] a phone. */
         val isFull: Boolean get() = alerts.size >= RouteAlert.MAX_ALERTS
@@ -140,6 +142,15 @@ class AlertStore(
          * refuse the rest. Empty, almost always.
          */
         val notWatched: List<RouteAlert> get() = alerts.drop(RouteAlert.MAX_ALERTS)
+
+        /**
+         * Whether this install has a use for pushes: there are alerts saved and a server for
+         * them. The app sets its push service up as it starts exactly while this is true, and
+         * keeps that from this one value (so no path that adds or removes the last alert has to
+         * remember it). Null while it isn't known: the server not yet read at launch, or saved
+         * alerts that can't be read; then whatever was decided before stands.
+         */
+        val pushInUse: Boolean? get() = if (!serverRead || unreadable) null else configured && alerts.isNotEmpty()
     }
 
     private val _state = MutableStateFlow(
@@ -177,7 +188,7 @@ class AlertStore(
     private suspend fun server(): AlertServer? = withContext(io) { settings.alertServer }
 
     private suspend fun readServer(): AlertServer? = server().also { server ->
-        _state.update { it.copy(configured = server != null, serverLabel = server?.let(::label), serverIsBuiltIn = server?.isBuiltIn == true) }
+        _state.update { it.copy(configured = server != null, serverLabel = server?.let(::label), serverIsBuiltIn = server?.isBuiltIn == true, serverRead = true) }
     }
 
     private fun setAlerts(alerts: List<RouteAlert>) {
@@ -332,7 +343,8 @@ class AlertStore(
             registered = id
             // A server from before Android phones says nothing: then it isn't known.
             val canPush = runCatching { HTTP.json.parseToJsonElement(reply.decodeToString()).jsonObject["pushes"]?.jsonPrimitive?.booleanOrNull }.getOrNull()
-            _state.update { it.copy(serverCanPush = canPush, syncTrouble = null) }
+            // Registered: whatever an earlier try at getting an address said, the server has one for this phone now.
+            _state.update { it.copy(serverCanPush = canPush, syncTrouble = null, pushFailed = false) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -368,8 +380,7 @@ class AlertStore(
                 }
                 if (id == null) {
                     // The old address may be gone and no new one had: the push service is asked again when the app is next in front.
-                    // Unless it announced the new one itself meanwhile (didRegister): then there is nothing failed to say.
-                    if (pushId == refused) _state.update { it.copy(pushFailed = true) }
+                    _state.update { it.copy(pushFailed = true) }
                     return@withContext false
                 }
                 if (id == refused) return@withContext false

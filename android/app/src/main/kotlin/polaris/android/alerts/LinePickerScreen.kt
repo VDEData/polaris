@@ -110,7 +110,7 @@ private fun PickerTop(title: String, back: String, onBack: () -> Unit, under: St
             // The step stays named beside the field while something is typed in it.
             Text(title, Modifier.padding(end = 10.dp).widthIn(max = 140.dp).semantics { heading() }, style = MaterialTheme.typography.titleSmall, color = c.ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
             // A field no taller than the back button: every line of height saved is a result that shows above the keyboard.
-            val name = under ?: label
+            val name = label
             androidx.compose.foundation.text.BasicTextField(
                 value = search, onValueChange = onChange,
                 modifier = Modifier.weight(1f).heightIn(min = 44.dp).semantics { contentDescription = name },

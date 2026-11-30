@@ -185,7 +185,7 @@ class AppGraph(
                 // The one place the start-up marker is kept: Firebase is set up as the app starts exactly while there are
                 // alerts saved and a server for them. Saved alerts that can't be read leave it as it is.
                 if (push == null) kotlinx.coroutines.CoroutineScope(Dispatchers.Main.immediate).launch {
-                    graph.alerts.state.map { if (it.unreadable) null else it.alerts.isNotEmpty() && it.configured }.distinctUntilChanged()
+                    graph.alerts.state.map { it.pushInUse }.distinctUntilChanged()
                         .collect { used -> if (used != null) polaris.android.alerts.FirebasePush.inUse(app, used) }
                 }
                 // The network back: what the alerts server is still owed is tried again (on the main thread, where the store lives).

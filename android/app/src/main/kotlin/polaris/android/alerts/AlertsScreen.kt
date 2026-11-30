@@ -101,7 +101,11 @@ fun AlertsScreen(graph: AppGraph, night: Boolean, openEditor: (RouteAlert, Boole
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = coverBottom()),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            if (state.alerts.isEmpty()) {
+            if (state.unreadable) {
+                item(key = "unreadable") {
+                    Text(stringResource(R.string.alerts_unreadable), Modifier.fillMaxWidth().surface(c).padding(16.dp), style = MaterialTheme.typography.bodyMedium, color = c.ink)
+                }
+            } else if (state.alerts.isEmpty()) {
                 item(key = "intro") {
                     Column(Modifier.fillMaxWidth().surface(c).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(stringResource(R.string.alerts_intro_title), style = MaterialTheme.typography.titleMedium, color = c.ink)
@@ -164,9 +168,6 @@ fun AlertsScreen(graph: AppGraph, night: Boolean, openEditor: (RouteAlert, Boole
                             stringResource(R.string.alerts_not_watched, state.alerts.size.toString(), RouteAlert.MAX_ALERTS.toString(), state.notWatched.joinToString(", ") { it.displayName }),
                             Modifier.padding(horizontal = 4.dp), style = MaterialTheme.typography.bodySmall, color = c.inkSoft,
                         )
-                    }
-                    if (state.unreadable) {
-                        Text(stringResource(R.string.alerts_unreadable), Modifier.padding(horizontal = 4.dp), style = MaterialTheme.typography.bodySmall, color = c.warning)
                     }
                     if (!state.configured) {
                         Text(stringResource(R.string.alerts_no_server), Modifier.padding(horizontal = 4.dp), style = MaterialTheme.typography.bodySmall, color = c.inkSoft)

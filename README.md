@@ -177,8 +177,8 @@ anything in the xcconfig is compiled into the app, where anyone with the `.ipa` 
 
 ## Android
 
-`android/` is a Kotlin port with the iOS app's screens: Home, the routes for a trip, a route's
-page, Go and alerts for your lines. It has been built, tested and looked at on emulators only (a
+`android/` is a Kotlin port with these of the iOS app's screens: Home, the routes for a trip, a
+route's page, Go and alerts for your lines (live buses are not ported yet). It has been built, tested and looked at on emulators only (a
 phone and a foldable); what that leaves unproven is listed at the end of this section. Under the
 screens is the engine: the models, the TfL, Transitous and Google providers, merging, ranking,
 TfL's network status and Google's monthly count, with the same names and behaviour as the Swift,
@@ -360,8 +360,10 @@ above). Either can be left out: phones of the other kind are still told.
 7. `pnpm run deploy`. Check `https://<your worker>/health` says `"pushes":true` (iPhones) and,
    if you set up step 9, `"android":true`. `"pushes":false` means one of `APNS_KEY`,
    `APNS_KEY_ID`, `APNS_TEAM_ID` or `APNS_TOPIC` is missing; `"android":false` that
-   `FCM_SERVICE_ACCOUNT` is missing or isn't the service-account file. Until a kind of phone can
-   be pushed to, the cron judges nothing for phones of that kind, so no disruption is lost.
+   `FCM_SERVICE_ACCOUNT` is missing or isn't the service-account file. Until iPhones can be
+   pushed to, the cron judges nothing for them, so no disruption is lost. An Android phone is
+   not registered at all until the server can push to it (the app says so and asks again
+   later), so phones the server can't reach take none of its places.
 8. Point the app at it: in Settings, Alerts server, enter the address and the `APP_TOKEN`
    and tap Use this server. Or build it in with `POLARIS_ALERTS_URL` and
    `POLARIS_ALERTS_TOKEN` in `Config/Secrets.xcconfig` (on Android, `polaris.alertsUrl` and
