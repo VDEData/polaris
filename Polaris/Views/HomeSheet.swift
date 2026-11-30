@@ -98,8 +98,9 @@ struct HomeSheet: View {
                 didDemo = true
                 // After the sheet has finished presenting, or the push can be dropped.
                 Task {
-                    // Tried again while the path is still empty: a push during presentation is dropped.
-                    for _ in 0..<4 where router.path.isEmpty {
+                    // Tried again while the path is still empty: a push during presentation is dropped,
+                    // and a cold start (the map loading) can take most of this.
+                    for _ in 0..<30 where router.path.isEmpty {
                         try? await Task.sleep(for: .milliseconds(1500))
                         if router.path.isEmpty, Demo.offline {
                             router.path.append(.journey(ReplanDemo.journey, ReplanDemo.query))

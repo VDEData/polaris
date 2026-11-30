@@ -501,27 +501,23 @@ struct RouteRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                if isLead {
-                    FractalStar(size: 18)
-                        .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 2 }
+            // One line where it fits; on a narrow screen (the Duo's cover) the times go under the
+            // duration rather than squeezing every part of the line.
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    durationGroup
+                    Spacer(minLength: 8)
+                    timesGroup
+                    chevron
                 }
-                Text(journey.duration.minutesText)
-                    .font(.title2.weight(.bold))
-                    .monospacedDigit()
-                if let fare = journey.fare { FareTag(fare: fare) }
-                if let delta { Text(delta).font(.subheadline).foregroundStyle(.secondary) }
-                Spacer(minLength: 8)
-                if journey.isRealtime { LiveDot() }
-                HStack(spacing: 3) {
-                    Text(journey.departure.clock)
-                    Image(systemName: "arrow.right").imageScale(.small)
-                    Text(journey.arrival.clock)
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        durationGroup
+                        Spacer(minLength: 8)
+                        chevron
+                    }
+                    timesGroup
                 }
-                .font(.subheadline)
-                .monospacedDigit()
-                .foregroundStyle(.secondary)
-                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
             }
 
             LegStrip(legs: journey.legs)
@@ -562,6 +558,38 @@ struct RouteRow: View {
         .contentShape(.rect)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(spoken)
+    }
+
+    private var durationGroup: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            if isLead {
+                FractalStar(size: 18)
+                    .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 2 }
+            }
+            Text(journey.duration.minutesText)
+                .font(.title2.weight(.bold))
+                .monospacedDigit()
+            if let fare = journey.fare { FareTag(fare: fare) }
+            if let delta { Text(delta).font(.subheadline).foregroundStyle(.secondary) }
+        }
+        .fixedSize()
+    }
+
+    private var timesGroup: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 3) {
+            if journey.isRealtime { LiveDot().padding(.trailing, 2) }
+            Text(journey.departure.clock)
+            Image(systemName: "arrow.right").imageScale(.small)
+            Text(journey.arrival.clock)
+        }
+        .font(.subheadline)
+        .monospacedDigit()
+        .foregroundStyle(.secondary)
+        .fixedSize()
+    }
+
+    private var chevron: some View {
+        Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
     }
 
     /// When and where the first ride leaves.
