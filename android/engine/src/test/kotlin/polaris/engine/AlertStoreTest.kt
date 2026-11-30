@@ -3,7 +3,9 @@ package polaris.engine
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
@@ -83,7 +85,9 @@ class AlertStoreTest {
         /** What happens while the installation is being made again (the service telling the app its new address, the app coming to the front). */
         var duringReset: suspend () -> Unit = {}
         var forgotten = 0
-        override suspend fun forget() { forgotten++; id = null }
+        /** How long deleting the installation takes; the next registration after it is a new installation. */
+        var forgetMillis = 0L
+        override suspend fun forget() { forgotten++; kotlinx.coroutines.delay(forgetMillis); id = AFRESH }
         override suspend fun reset(): String {
             resets++
             // As Firebase does it: the old installation goes, time passes, the new address is announced, and only then is it returned.
@@ -811,6 +815,37 @@ class AlertStoreTest {
         assertFalse(afresh.store.state.value.reRegistered)
         // No server: not in use, alerts or not. Unreadable alerts: not decided.
         assertEquals(false, rig(builtIn = null, registered = false).store.state.value.pushInUse)
+    }
+
+    /** A new alert saved while the address is still being given up (the push service hands back the old one until then): it is registered under the new address. */
+    @Test fun anAlertSavedWhileTheAddressIsGivenUpIsRegisteredUnderTheNewOne() = runTest {
+        val wire = Wire()
+        wire.statusFor = { request -> if ("/v1/devices/$ID" in request.url) 403 else null }
+        val push = Push().apply { forgetMillis = 5_000 }
+        val rig = rig(wire = wire, push = push)
+        rig.store.delete(district.id)
+        advanceTimeBy(1_000)
+        runCurrent()
+        assertEquals(1, push.forgotten, "the refused removal is being answered by giving the address up")
+        rig.store.save(district.copy(id = "AGAIN"))
+        advanceUntilIdle()
+        assertTrue(rig.store.state.value.registered)
+        assertEquals(AFRESH, rig.values.getString(AlertStore.REGISTERED))
+        assertEquals("PUT /v1/devices/$AFRESH", wire.said("built.example.com").last { !it.endsWith("/status") })
+    }
+
+    /** Deleting from saved alerts that can't be read does nothing: clearing them is "Start again", which asks. */
+    @Test fun aDeleteFromAnUnreadableListDoesNothing() = runTest {
+        val values = InMemoryKeyValueStore().apply { putString(AlertStore.ALERTS, "{not a list"); putString(AlertStore.PUSH_ID, ID); putString(AlertStore.REGISTERED, ID) }
+        val secrets = Secrets(); val wire = Wire()
+        val settings = AppSettings(secrets, BuildDefaults(alertsUrl = "https://built.example.com", alertsToken = "built-token"), values)
+        val store = AlertStore(settings, secrets, values, wire, { "Polaris/test" }, Push(), this, clock = { iso("2026-11-24T12:00:30Z") }, syncDelayMillis = 0, io = StandardTestDispatcher(testScheduler))
+        advanceUntilIdle()
+        store.delete("ANY")
+        advanceUntilIdle()
+        assertTrue(store.state.value.unreadable)
+        assertEquals("{not a list", values.getString(AlertStore.ALERTS))
+        assertEquals(0, wire.requests.size, "above all, no DELETE")
     }
 
     /** A sync asked for while the server is being changed waits for the switch, and then goes to the new server only. */

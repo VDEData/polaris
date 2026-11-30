@@ -251,6 +251,8 @@ class AlertStore(
     }
 
     fun delete(id: String) {
+        // Nothing to delete from a list that can't be read; clearing it is "Start again", which asks first.
+        if (_state.value.unreadable) return
         setAlerts(alerts.filterNot { it.id == id })
         _state.update { it.copy(status = it.status - id) }
         sync()
@@ -369,6 +371,8 @@ class AlertStore(
                         false
                     }
                     if (forgotten && pushId == id) pushId = null
+                    // An alert saved meanwhile may have been given the old address, or none: it gets the new one now.
+                    if (alerts.isNotEmpty()) scope.launch { enablePush() }
                 }
                 _state.update { it.copy(serverCanPush = null, syncTrouble = null) }
                 return
