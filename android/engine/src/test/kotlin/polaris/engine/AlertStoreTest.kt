@@ -82,6 +82,8 @@ class AlertStoreTest {
         }
         /** What happens while the installation is being made again (the service telling the app its new address, the app coming to the front). */
         var duringReset: suspend () -> Unit = {}
+        var forgotten = 0
+        override suspend fun forget() { forgotten++; id = null }
         override suspend fun reset(): String {
             resets++
             // As Firebase does it: the old installation goes, time passes, the new address is announced, and only then is it returned.
@@ -765,7 +767,11 @@ class AlertStoreTest {
         rig.store.delete(district.id)
         advanceUntilIdle()
         assertEquals(listOf("DELETE /v1/devices/$ID"), wire.said("built.example.com"))
-        assertEquals(1, rig.push.resets, "the installation is deleted, so pushes to the old address stop")
+        assertEquals(1, rig.push.forgotten, "the installation is deleted, so pushes to the old address stop")
+        assertEquals(0, rig.push.resets, "and no new one is registered: there is nothing to use it")
+        assertEquals(0, rig.push.asked)
+        assertNull(rig.values.getString(AlertStore.PUSH_ID))
+        assertFalse(rig.store.state.value.reRegistered)
         assertNull(rig.values.getString(AlertStore.REGISTERED))
         assertNull(rig.store.state.value.syncTrouble)
         assertEquals(1, wire.requests.size, "nothing is registered for a phone with no alerts")
@@ -798,6 +804,11 @@ class AlertStoreTest {
         afresh.store.didRegister(AFRESH)
         advanceUntilIdle()
         assertEquals(false, afresh.store.state.value.pushInUse)
+        // And "registered afresh, your alerts are as they were" isn't kept for an alert added later.
+        assertFalse(afresh.store.state.value.reRegistered)
+        afresh.store.save(district)
+        advanceUntilIdle()
+        assertFalse(afresh.store.state.value.reRegistered)
         // No server: not in use, alerts or not. Unreadable alerts: not decided.
         assertEquals(false, rig(builtIn = null, registered = false).store.state.value.pushInUse)
     }
@@ -867,11 +878,47 @@ class AlertStoreTest {
         advanceUntilIdle()
         assertEquals(0, wire.requests.size, "above all, no DELETE")
         assertEquals("{not a list", values.getString(AlertStore.ALERTS), "what is saved is left for a build that can read it")
-        // Saving an alert is the person starting again.
-        assertTrue(store.save(district))
+        // A save from anywhere (the list, the bell on a route) is refused until the person has been asked.
+        assertFalse(store.save(district))
+        advanceUntilIdle()
+        assertEquals("{not a list", values.getString(AlertStore.ALERTS))
+        assertEquals(0, wire.requests.size)
+        assertTrue(store.save(district, replacingUnreadable = true))
         advanceUntilIdle()
         assertFalse(store.state.value.unreadable)
         assertEquals("PUT /v1/devices/$ID", wire.said("built.example.com").last { !it.endsWith("/status") })
+    }
+
+    /** "Start again": the list that can't be read is cleared and the server told to forget the phone, so its notifications stop. */
+    @Test fun startingAgainClearsTheUnreadableListAndTellsTheServer() = runTest {
+        val values = InMemoryKeyValueStore().apply { putString(AlertStore.ALERTS, "{not a list"); putString(AlertStore.PUSH_ID, ID); putString(AlertStore.REGISTERED, ID) }
+        val secrets = Secrets(); val wire = Wire()
+        val settings = AppSettings(secrets, BuildDefaults(alertsUrl = "https://built.example.com", alertsToken = "built-token"), values)
+        val store = AlertStore(settings, secrets, values, wire, { "Polaris/test" }, Push(), this, clock = { iso("2026-11-24T12:00:30Z") }, syncDelayMillis = 0, io = StandardTestDispatcher(testScheduler))
+        advanceUntilIdle()
+        assertTrue(store.state.value.registered, "the page may say the server still has them")
+        store.startAgain()
+        advanceUntilIdle()
+        assertFalse(store.state.value.unreadable)
+        assertEquals(emptyList(), store.state.value.alerts)
+        assertEquals(listOf("DELETE /v1/devices/$ID"), wire.said("built.example.com"))
+        assertNull(values.getString(AlertStore.REGISTERED))
+        assertEquals(false, store.state.value.pushInUse)
+    }
+
+    /** A server was entered but the secure store can't be read: that is not "no server", so the start-up flag is left alone. */
+    @Test fun anEnteredServerThatCannotBeReadLeavesPushUndecided() = runTest {
+        val secrets = Secrets()
+        val rig = rig(secrets = secrets, builtIn = null, registered = false)
+        assertEquals(false, rig.store.state.value.pushInUse, "none entered: not in use")
+        assertEquals(AlertStore.UseResult.Used(), rig.store.useServer("https://mine.example.org", "my-token"))
+        advanceUntilIdle()
+        assertEquals(true, rig.store.state.value.pushInUse)
+        secrets.locked += AlertServer.ACCOUNT
+        rig.store.refreshStatus(force = true)
+        advanceUntilIdle()
+        assertFalse(rig.store.state.value.configured)
+        assertNull(rig.store.state.value.pushInUse)
     }
 
     /** A server not set up for Android keeps no Android phone: the page says that, in its own words, and it is asked again later. */

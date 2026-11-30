@@ -52,6 +52,13 @@ interface PushRegistrar {
      */
     suspend fun reset(): String = register()
 
+    /**
+     * Gives the address up and takes no other (Firebase: the installation is deleted). For a
+     * phone with no alerts left that the server won't remove for this install: pushes to the
+     * old address stop, and nothing new is registered with anyone.
+     */
+    suspend fun forget() {}
+
     /** A build with no push service. */
     object None : PushRegistrar {
         override val availability = PushAvailability.notSetUp
@@ -132,6 +139,8 @@ class AlertStore(
         val unreadable: Boolean = false,
         /** The server setting has been read at least once (it is sealed, so not at once). */
         val serverRead: Boolean = false,
+        /** A server was entered but the secure store can't be read just now: not the same as none. */
+        val serverUnreadable: Boolean = false,
     ) {
         /** No more alerts can be added: the server takes [RouteAlert.MAX_ALERTS] a phone. */
         val isFull: Boolean get() = alerts.size >= RouteAlert.MAX_ALERTS
@@ -147,10 +156,11 @@ class AlertStore(
          * Whether this install has a use for pushes: there are alerts saved and a server for
          * them. The app sets its push service up as it starts exactly while this is true, and
          * keeps that from this one value (so no path that adds or removes the last alert has to
-         * remember it). Null while it isn't known: the server not yet read at launch, or saved
-         * alerts that can't be read; then whatever was decided before stands.
+         * remember it). Null while it isn't known: the server not yet read at launch, an entered
+         * server that can't be read just now, or saved alerts that can't be read; then whatever
+         * was decided before stands.
          */
-        val pushInUse: Boolean? get() = if (!serverRead || unreadable) null else configured && alerts.isNotEmpty()
+        val pushInUse: Boolean? get() = if (!serverRead || serverUnreadable || unreadable) null else configured && alerts.isNotEmpty()
     }
 
     private val _state = MutableStateFlow(
@@ -187,13 +197,15 @@ class AlertStore(
     /** The server in use, read again each time (the entered one is sealed; it can come back after an unlock). */
     private suspend fun server(): AlertServer? = withContext(io) { settings.alertServer }
 
-    private suspend fun readServer(): AlertServer? = server().also { server ->
-        _state.update { it.copy(configured = server != null, serverLabel = server?.let(::label), serverIsBuiltIn = server?.isBuiltIn == true, serverRead = true) }
+    private suspend fun readServer(): AlertServer? {
+        val (server, unreadable) = withContext(io) { settings.alertServer to (settings.enteredAlertsServer == AppSettings.EnteredServer.Unreadable) }
+        _state.update { it.copy(configured = server != null, serverLabel = server?.let(::label), serverIsBuiltIn = server?.isBuiltIn == true, serverRead = true, serverUnreadable = unreadable) }
+        return server
     }
 
     private fun setAlerts(alerts: List<RouteAlert>) {
         values.putString(ALERTS, RouteAlert.encode(alerts))
-        _state.update { it.copy(alerts = alerts, unreadable = false) }
+        _state.update { it.copy(alerts = alerts, unreadable = false, reRegistered = it.reRegistered && alerts.isNotEmpty()) }
     }
 
     /** For tests: until the pending sync has gone out. */
@@ -208,7 +220,10 @@ class AlertStore(
      * big can't make the server refuse them all. False, and nothing saved, for one alert more
      * than the server keeps for a phone.
      */
-    fun save(alert: RouteAlert): Boolean {
+    fun save(alert: RouteAlert, replacingUnreadable: Boolean = false): Boolean {
+        // The one place a save is let through or not: saved alerts that can't be read are replaced, on the
+        // phone and on the server, only when the person has said so.
+        if (_state.value.unreadable && !replacingUnreadable) return false
         val list = alerts.toMutableList()
         val index = list.indexOfFirst { it.id == alert.id }
         if (index < 0 && list.size >= RouteAlert.MAX_ALERTS) return false
@@ -221,6 +236,18 @@ class AlertStore(
         scope.launch { refreshStatus(force = true) }
         sync()
         return true
+    }
+
+    /**
+     * Saved alerts that can't be read are given up: the list is cleared, and the server is told
+     * to forget this phone (so their notifications stop). The way out for someone who doesn't
+     * want to add an alert.
+     */
+    fun startAgain() {
+        if (!_state.value.unreadable) return
+        setAlerts(emptyList())
+        _state.update { it.copy(status = emptyMap()) }
+        sync()
     }
 
     fun delete(id: String) {
@@ -333,8 +360,16 @@ class AlertStore(
                 }
                 registered = null
                 // Not this install's to remove (its secret was lost): the address itself is given up, so the
-                // push service stops delivering to it and the server forgets it when told so.
-                if (lost) registerAfresh(id)
+                // push service stops delivering to it and the server forgets it when told so. No new one is taken:
+                // there are no alerts to register it for.
+                if (lost && push.availability == PushAvailability.ready) {
+                    val forgotten = try {
+                        kotlinx.coroutines.withTimeoutOrNull(registerTimeoutMillis) { push.forget() } != null
+                    } catch (e: Exception) {
+                        false
+                    }
+                    if (forgotten && pushId == id) pushId = null
+                }
                 _state.update { it.copy(serverCanPush = null, syncTrouble = null) }
                 return
             }
@@ -388,7 +423,7 @@ class AlertStore(
                 pushId = id
                 // The refused address is the other install's to the server: nothing to remove from here.
                 registered = null
-                _state.update { it.copy(reRegistered = true, serverCanPush = null, pushFailed = false) }
+                _state.update { it.copy(reRegistered = alerts.isNotEmpty(), serverCanPush = null, pushFailed = false) }
                 true
             }
             if (had && alerts.isNotEmpty()) sync()
