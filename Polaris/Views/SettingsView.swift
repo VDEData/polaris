@@ -31,8 +31,6 @@ struct SettingsView: View {
                         ForEach(Appearance.allCases) { Text($0.label).tag($0) }
                     }
                     .pickerStyle(.segmented)
-                    .listRowBackground(Color.clear)
-                    .listRowInsets(EdgeInsets())
                 } header: { Text("Appearance") }
 
                 Section {
@@ -115,7 +113,9 @@ struct RouteSourcesView: View {
                     Toggle(isOn: Binding(get: { settings.isEnabled(provider) }, set: { settings.setEnabled(provider, $0) })) {
                         Label {
                             Text(provider.name)
-                            if let note = note(provider) { Text(note) }
+                            if let note = note(provider) {
+                                Text(note).foregroundStyle(provider == .google ? Theme.warning : .secondary)
+                            }
                         } icon: {
                             SettingsIcon(symbol: Self.symbol(provider), color: Theme.color(provider))
                         }
@@ -144,7 +144,7 @@ struct RouteSourcesView: View {
     /// not a route.
     private func note(_ provider: ProviderID) -> String? {
         switch provider {
-        case .google: settings.googleKey == nil ? "Needs an API key" : nil
+        case .google: settings.isEnabled(.google) && settings.googleKey == nil ? "No key set, so not asked" : nil
         case .apple: "Estimate only"
         case .tfl, .transitous: nil
         }

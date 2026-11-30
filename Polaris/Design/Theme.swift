@@ -1,12 +1,12 @@
 import SwiftUI
 
 /// The system's own colours, as Apple Maps uses them: label ink, system blue for anything you
-/// can tap, the system's green and orange for what they mean, glass for the sheet. Line colours
+/// can tap, green and orange for what they mean, a frosted material for the sheet. Line colours
 /// are the only other colour on screen, and one gold star marks where you're going and the best
 /// route: Polaris's mark, kept from the star atlas the app started as.
 enum Theme {
     /// Behind a page that isn't on the glass sheet: a page covering the pane, a panel on the
-    /// open Duo's map half. The sheet itself is the system's glass.
+    /// open Duo's map half. The sheet itself is the system's thick material.
     static let paper = Color(uiColor: .systemGroupedBackground)
     /// An opaque step up from the paper, for the few marks drawn on the map.
     static let surface = Color(uiColor: .secondarySystemGroupedBackground)
@@ -20,9 +20,10 @@ enum Theme {
     static let goldInk = adaptive(light: rgb(0.604, 0.416, 0.0), dark: rgb(0.949, 0.757, 0.306))
     static let hairline = Color(uiColor: .separator)
 
-    /// Semantic colours, used only for what they mean.
-    static let live = Color(uiColor: .systemGreen)
-    static let warning = Color(uiColor: .systemOrange)
+    /// Semantic colours, used only for what they mean. Shades that read as text on the sheet in
+    /// either appearance (the system's orange and green are about 2:1 on a light sheet).
+    static let live = adaptive(light: rgb(0.086, 0.478, 0.263), dark: rgb(0.310, 0.820, 0.545))
+    static let warning = adaptive(light: rgb(0.761, 0.255, 0.047), dark: rgb(1.0, 0.561, 0.353))
     /// You, and where a trip starts: the system's blue, as Maps draws your dot.
     static let here = Color(uiColor: .systemBlue)
 

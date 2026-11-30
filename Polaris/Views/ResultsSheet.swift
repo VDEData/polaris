@@ -45,18 +45,21 @@ struct ResultsSheet: View {
                 VStack(alignment: .leading, spacing: 8) {
                     if isTight { compactTripEditor } else { tripEditor }
                     optionsRow
+                    // While routes fill in, or when a source failed, say so up here.
+                    if statusLeads { statusLine(ranked) }
                 }
                 // The best route first, then what's reported on these lines folded into one row
                 // (it opens on a tap), then the rest: the best way is always in the first screenful.
                 if let lead = ranked.top.first { routeCard(lead, isLead: true, reference: reference) }
                 let notices = notices(ranked)
-                if !notices.isEmpty { NoticeList(notices: notices, headlinesOnly: true, summarised: true) }
+                if !notices.isEmpty { NoticeList(notices: notices) }
                 ForEach(ranked.top.dropFirst()) { routeCard($0, isLead: false, reference: reference) }
                 appleHintIfQuicker(reference)
                 if !ranked.more.isEmpty { moreSection(ranked.more, reference: reference) }
                 if ranked.hidden > 0 { hiddenNote(ranked.hidden, all: ranked.top.isEmpty && ranked.more.isEmpty) }
                 if ranked.top.isEmpty && ranked.hidden == 0 && !model.isSearching { emptyState }
-                statusLine(ranked)
+                // Settled: how many and from whom, at the foot, with the sources behind it.
+                if !statusLeads { statusLine(ranked) }
             }
             .padding(.horizontal, 16)
             .padding(.bottom, 30)
@@ -85,7 +88,7 @@ struct ResultsSheet: View {
         // A sheet on a phone. Wide open on a Duo, Options docks on the map half, beside the list
         // it changes, and search is a page over the pane.
         .mapPanel(isPresented: $showOptions, id: "options", height: 460) {
-            RouteOptionsSheet(time: query.time) { query.time = $0 }
+            RouteOptionsSheet(choices: choices)
                 .presentationDetents([.medium, .large])
         }
         .paneSheet(item: $editing, id: "results-place") { field in
@@ -94,7 +97,15 @@ struct ResultsSheet: View {
             }
         }
         .refreshable { await search() }
-        .task(id: query) { if searched != query { await search() } }
+        .task(id: query) {
+            guard searched != query else { return }
+            // A time changed on Options' wheel: search once the wheel rests, not at every step.
+            if let searched, searched.hasSameTrip(as: query) {
+                try? await Task.sleep(for: .milliseconds(700))
+                guard !Task.isCancelled else { return }
+            }
+            await search()
+        }
         .onAppear {
             isOnTop = true
             scene.showResults(ranked.top.map(\.journey))
@@ -126,16 +137,48 @@ struct ResultsSheet: View {
         model.search(resolved, settings: settings)
     }
 
+    /// Still asking, or a source didn't answer: worth seeing before the routes.
+    private var statusLeads: Bool {
+        model.isSearching || ProviderID.allCases.contains { provider in
+            if case .failed = model.statuses[provider] { true } else { false }
+        }
+    }
+
+    /// Options' choices: the time is the trip's, the order and the rules are remembered settings.
+    private var choices: Binding<RouteOptions.Choices> {
+        Binding {
+            RouteOptions.Choices(time: query.time, sort: settings.sortOrder, filter: settings.routeFilter)
+        } set: { new in
+            if new.time != query.time { query.time = new.time }
+            if new.sort != settings.sortOrder { settings.sortOrder = new.sort }
+            if new.filter != settings.routeFilter { settings.routeFilter = new.filter }
+        }
+    }
+
     // MARK: Trip
 
     private var tripEditor: some View {
-        ZStack(alignment: .trailing) {
-            VStack(spacing: 0) {
-                placeRow(label: "From", place: query.origin, isStart: true) { editing = .origin }
-                Divider().padding(.leading, 44)
-                placeRow(label: "To", place: query.destination, isStart: false) { editing = .destination }
+        Group {
+            if typeSize.isAccessibilitySize {
+                // At the largest sizes the names wrap and the swap button gets its own line,
+                // rather than sitting over them.
+                VStack(alignment: .leading, spacing: 0) {
+                    placeRow(label: "From", place: query.origin, isStart: true) { editing = .origin }
+                    Divider().padding(.leading, 44)
+                    placeRow(label: "To", place: query.destination, isStart: false) { editing = .destination }
+                    Divider().padding(.leading, 44)
+                    swapButton.padding(12)
+                }
+            } else {
+                ZStack(alignment: .trailing) {
+                    VStack(spacing: 0) {
+                        placeRow(label: "From", place: query.origin, isStart: true) { editing = .origin }
+                        Divider().padding(.leading, 44)
+                        placeRow(label: "To", place: query.destination, isStart: false) { editing = .destination }
+                    }
+                    swapButton.padding(.trailing, 12)
+                }
             }
-            swapButton.padding(.trailing, 12)
         }
         .surface()
         .padding(.top, 4)
@@ -214,9 +257,9 @@ struct ResultsSheet: View {
                 .frame(width: 20)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(label).font(.caption).foregroundStyle(.secondary)
-                    Text(place.name).font(.body.weight(.medium)).lineLimit(1)
+                    Text(place.name).font(.body.weight(.medium)).lineLimit(typeSize.isAccessibilitySize ? 4 : 1)
                 }
-                Spacer(minLength: 56)
+                Spacer(minLength: typeSize.isAccessibilitySize ? 0 : 56)
             }
             .padding(.horizontal, 12)
             .frame(minHeight: 56)
@@ -251,7 +294,7 @@ struct ResultsSheet: View {
             Label(summary, systemImage: query.time == .leaveNow ? "clock" : "clock.badge")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
-                .frame(minHeight: 36, alignment: .leading)
+                .frame(minHeight: 44, alignment: .leading)
                 .contentShape(.rect)
         }
         .buttonStyle(.plain)
@@ -259,8 +302,11 @@ struct ResultsSheet: View {
     }
 
     private var optionsButton: some View {
-        Button("Options", systemImage: "slider.horizontal.3") { showOptions = true }
-            .font(.subheadline.weight(.semibold))
+        Button { showOptions = true } label: {
+            Label("Options", systemImage: "slider.horizontal.3")
+                .font(.subheadline.weight(.semibold))
+                .frame(minHeight: 32)
+        }
             .buttonStyle(.bordered)
             .buttonBorderShape(.capsule)
             .tint(Theme.tint)
@@ -286,7 +332,7 @@ struct ResultsSheet: View {
                 Image(systemName: "info.circle").font(.footnote).foregroundStyle(.tertiary)
             }
             .padding(.horizontal, 4)
-            .frame(minHeight: 36)
+            .frame(minHeight: 44)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
@@ -374,7 +420,7 @@ struct ResultsSheet: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Apple Maps estimates \(estimate.travelTime.minutesText)")
                         .font(.subheadline.weight(.semibold))
-                    Text("Quicker than these")
+                    Text("There by \(estimate.arrival.clock), sooner than these")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -544,20 +590,17 @@ struct RouteRow: View {
     }
 }
 
-/// What TfL reports wrong on the lines and stations these routes use. A closure
-/// says where the routes through it went; the operator's words open on a tap.
+/// What TfL reports wrong on the lines and stations these routes use: one row, the worst
+/// notice's headline (in the warning colour for a closure or delays) and how many more, until it
+/// is tapped; then each notice, whose operator's words open on a tap. A closure says where the
+/// routes through it went.
 struct NoticeList: View {
     var notices: [ServiceNotice]
-    /// Where height is short: the headline alone until a notice is tapped.
-    var headlinesOnly = false
-    /// Where every line counts (a shallow sheet below its full height): one row, the worst
-    /// notice and how many more, until it is tapped, so the best route stays in view.
-    var summarised = false
     @State private var open: Set<String> = []
     @State private var showAll = false
 
     var body: some View {
-        if summarised, !showAll, let worst = notices.first {
+        if !showAll, let worst = notices.first {
             summary(worst)
         } else {
             list
@@ -565,19 +608,16 @@ struct NoticeList: View {
     }
 
     private var list: some View {
-        let shown = showAll ? notices : Array(notices.prefix(3))
-        return VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(shown.enumerated()), id: \.element.title) { index, notice in
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(notices.enumerated()), id: \.element.title) { index, notice in
                 if index > 0 { Divider().padding(.leading, 40) }
                 row(notice)
             }
-            if notices.count > 3 || (summarised && showAll) {
-                Divider().padding(.leading, 40)
-                Button(showAll ? "Show fewer" : "\(notices.count - 3) more reported") { withAnimation(.snappy) { showAll.toggle() } }
-                    .font(.footnote.weight(.semibold))
-                    .padding(.leading, 40)
-                    .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
-            }
+            Divider().padding(.leading, 40)
+            Button("Show fewer") { withAnimation(.snappy) { showAll = false } }
+                .font(.footnote.weight(.semibold))
+                .padding(.leading, 40)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
         }
         .padding(.vertical, 4)
         .surface(outline: notices.contains { $0.severity == .closed } ? Theme.warning : nil)
@@ -587,7 +627,10 @@ struct NoticeList: View {
         Button { withAnimation(.snappy) { showAll = true } } label: {
             HStack(spacing: 12) {
                 icon(worst)
-                Text(worst.title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                Text(worst.title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(worst.severity == .minor ? AnyShapeStyle(.primary) : AnyShapeStyle(Theme.warning))
+                    .lineLimit(2)
                 Spacer(minLength: 8)
                 if notices.count > 1 {
                     Text("+\(notices.count - 1)")
@@ -633,7 +676,7 @@ struct NoticeList: View {
                     if notice.severity == .closed {
                         Text("Routes through it are listed last").font(.footnote).foregroundStyle(Theme.warning)
                     }
-                    if !notice.detail.isEmpty, expanded || !headlinesOnly {
+                    if !notice.detail.isEmpty, expanded {
                         Text(notice.detail)
                             .font(.footnote)
                             .foregroundStyle(.secondary)

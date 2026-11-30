@@ -23,8 +23,10 @@ struct GuidanceBanner: View {
                 primary(leg)
                     .font(.title2.weight(.bold))
                     .monospacedDigit()
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
+                    // Two lines, so a long station ("Get off at Farringdon Underground Station") is whole.
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.85)
+                    .fixedSize(horizontal: false, vertical: true)
                 Text(secondary(leg))
                     .font(.headline)
                     .lineLimit(router.isNarrow ? 3 : 2)
@@ -111,7 +113,7 @@ struct GuidanceBanner: View {
             let minutes = max(0, Int(arrival.timeIntervalSince(trip.now) / 60))
             let when = minutes == 0 ? "Next stop" : "In \(minutes) min, at \(arrival.clock)"
             // The train you're on, once Go knows which, not the one the plan had.
-            return trip.yourDeparture.map { "On the \($0.expected.clock): \(when.prefix(1).lowercased() + when.dropFirst())" } ?? when
+            return trip.yourDeparture.map { "On the \($0.expected.clock), \(when.prefix(1).lowercased() + when.dropFirst())" } ?? when
         }
         if let instruction = trip.guidance?.instruction { return instruction }
         if let ride = trip.nextRide { return "Walk to \(ride.fromName)" }
@@ -291,10 +293,11 @@ struct LiveGuideHeader: View {
                     .buttonBorderShape(.circle)
                     .controlSize(.large)
                     .tint(Theme.ink)
+                // Red, as Maps' End.
                 Button("End", role: .destructive, action: onEnd)
                     .fontWeight(.semibold)
-                    .foregroundStyle(Theme.warning)
-                    .buttonStyle(.glass(.regular.tint(Theme.warning.opacity(0.18))))
+                    .foregroundStyle(.red)
+                    .buttonStyle(.glass(.regular.tint(Color.red.opacity(0.18))))
                     .buttonBorderShape(.capsule)
                     .controlSize(.large)
                     .accessibilityHint("Stops following the journey")

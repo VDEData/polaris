@@ -106,7 +106,7 @@ struct SourceBadge: View {
     var provider: ProviderID
 
     var body: some View {
-        Text(provider.badge)
+        Text(provider.name)
             .font(.caption2.weight(.semibold))
             .foregroundStyle(.secondary)
             .padding(.horizontal, 6)
@@ -195,7 +195,7 @@ struct JourneyMetrics: View {
                 .accessibilityLabel("\(journey.departure.clock) to \(journey.arrival.clock)")
             }
             metric(Self.changesText(journey.changes), symbol: "arrow.triangle.swap")
-            metric(Self.walkText(journey.walkingTime), symbol: "figure.walk")
+            if let walk = Self.walkText(journey.walkingTime) { metric(walk, symbol: "figure.walk") }
         }
         .font(.subheadline)
         .monospacedDigit()
@@ -214,8 +214,10 @@ struct JourneyMetrics: View {
         changes == 0 ? "Direct" : changes == 1 ? "1 change" : "\(changes) changes"
     }
 
-    static func walkText(_ seconds: TimeInterval) -> String {
-        "\(Int((seconds / 60).rounded())) min walk"
+    /// "12 min walk"; nothing for a journey with no walking, as the list always said it.
+    static func walkText(_ seconds: TimeInterval) -> String? {
+        let minutes = Int((seconds / 60).rounded())
+        return minutes > 0 ? "\(minutes) min walk" : nil
     }
 }
 

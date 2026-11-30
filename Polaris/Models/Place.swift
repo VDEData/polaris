@@ -74,6 +74,11 @@ enum TimeMode: Codable, Hashable, Sendable {
     }
 }
 
+extension JourneyQuery {
+    /// The same from and to: only the time differs.
+    func hasSameTrip(as other: JourneyQuery) -> Bool { origin == other.origin && destination == other.destination }
+}
+
 struct JourneyQuery: Codable, Hashable, Sendable {
     var origin: Place
     var destination: Place

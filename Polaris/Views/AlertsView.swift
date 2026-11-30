@@ -38,6 +38,8 @@ struct AlertsView: View {
                     Button("Add a line", systemImage: "plus") { editing = RouteAlert() }
                         .formButton()
                         .disabled(!store.isConfigured)
+                        // Drawn off plainly: in a pane the disabled style alone can read as live.
+                        .opacity(store.isConfigured ? 1 : 0.45)
                 }
             } else {
                 Section {
@@ -52,6 +54,7 @@ struct AlertsView: View {
                     Button("Add a line", systemImage: "plus") { editing = RouteAlert() }
                         .formButton()
                         .disabled(!store.isConfigured)
+                        .opacity(store.isConfigured ? 1 : 0.45)
                 } header: {
                     Text("Your lines")
                 } footer: {
@@ -63,17 +66,22 @@ struct AlertsView: View {
                 }
             }
 
-            // With no server nothing can be watched: the way to set one up, in place of the
-            // paragraph that used to say where to find it.
-            if !store.isConfigured {
+            // The server, as a row with what's in use: the way to set one up, in place of the
+            // paragraph that used to say where to find it. Always there, so applying a server
+            // on its page doesn't take the page away before its note is read.
+            if isSheet {
                 Section {
                     NavigationLink {
                         AlertServerPage()
                     } label: {
-                        Label {
-                            Text("Connect alerts server")
-                        } icon: {
-                            SettingsIcon(symbol: "antenna.radiowaves.left.and.right", color: .gray)
+                        LabeledContent {
+                            Text(store.server.map { $0.isBuiltIn ? "Built in" : $0.label } ?? "Not set")
+                        } label: {
+                            Label {
+                                Text(store.isConfigured ? "Alerts server" : "Connect alerts server")
+                            } icon: {
+                                SettingsIcon(symbol: "antenna.radiowaves.left.and.right", color: .gray)
+                            }
                         }
                     }
                 }
@@ -230,8 +238,10 @@ struct AlertServerPage: View {
     @FocusState private var focus: String?
 
     var body: some View {
-        Form { AlertServerSection(draft: draft, focus: $focus) }
+        Form { AlertServerSection(draft: draft, focus: $focus, showsHeader: false) }
             .navigationTitle(SetupItem.alerts.title)
             .navigationBarTitleDisplayMode(.inline)
+            // Typing, it stays a sheet across a fold, as Settings does.
+            .keepsSheetWhenUnfolded(focus != nil)
     }
 }

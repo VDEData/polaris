@@ -50,7 +50,8 @@ struct ScreenTextTests {
         #expect(JourneyMetrics.changesText(1) == "1 change")
         #expect(JourneyMetrics.changesText(3) == "3 changes")
         #expect(JourneyMetrics.walkText(12 * 60 + 20) == "12 min walk")
-        #expect(JourneyMetrics.walkText(0) == "0 min walk")
+        #expect(JourneyMetrics.walkText(0) == nil, "no walking, no walk")
+        #expect(JourneyMetrics.walkText(20) == nil, "under half a minute rounds to none")
     }
 
     // MARK: Search and settings symbols

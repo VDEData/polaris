@@ -42,38 +42,61 @@ enum RouteOptions {
     }
 }
 
+extension RouteOptions {
+    /// What Options sets, as one value: the trip's time and the remembered order and rules. The
+    /// routes page holds it (the time in its query, the rest in AppSettings), so the sheet keeps
+    /// nothing of its own: a fold that rebuilds the sheet as a panel loses nothing, and every
+    /// change applies as it's made, as in Maps' Options. Done only closes.
+    struct Choices: Equatable {
+        var time: TimeMode
+        var sort: SortOrder
+        var filter: RouteFilter
+
+        static let usual = Choices(time: .leaveNow, sort: .best, filter: RouteFilter())
+
+        /// Nothing differs from the usual: Reset has nothing to do.
+        var isUsual: Bool { self == .usual }
+
+        var kind: TimeKind { TimeKind(time) }
+
+        /// Switching to Depart at or Arrive by keeps a time already on the wheel, or starts from now.
+        mutating func pick(_ kind: TimeKind, now: Date = .now) {
+            time = kind.time(at: time == .leaveNow ? now : time.date)
+        }
+
+        /// The wheel moved: the same kind, at the new time. Leave now has no wheel.
+        mutating func setDate(_ date: Date) {
+            guard time != .leaveNow else { return }
+            time = kind.time(at: date)
+        }
+
+        mutating func reset() { self = .usual }
+    }
+}
+
 /// Everything that shapes the list, in one sheet as Maps' Options: when (leave now, depart at or
 /// arrive by, with the wheel for the time), the order, and rules that take routes off the list.
-/// The time applies on Done; the order and the rules apply as they change, and are remembered,
-/// because they're usually about you ("I don't do buses") rather than the trip.
+/// Each change applies as it is made; Done closes; Reset puts all three back.
 struct RouteOptionsSheet: View {
-    var time: TimeMode
-    var onDone: (TimeMode) -> Void
-    @Environment(AppSettings.self) private var settings
+    @Binding var choices: RouteOptions.Choices
     @Environment(\.dismiss) private var dismiss
     @Environment(\.paneClose) private var paneClose
-    @State private var kind: RouteOptions.TimeKind
-    @State private var date: Date
-
-    init(time: TimeMode, onDone: @escaping (TimeMode) -> Void) {
-        self.time = time
-        self.onDone = onDone
-        _kind = State(initialValue: RouteOptions.TimeKind(time))
-        _date = State(initialValue: time == .leaveNow ? .now : time.date)
-    }
 
     var body: some View {
-        @Bindable var settings = settings
         NavigationStack {
             Form {
                 Section("Time") {
-                    Picker("Time", selection: $kind.animation(.snappy)) {
+                    Picker("Time", selection: Binding { choices.kind } set: { kind in
+                        withAnimation(.snappy) { choices.pick(kind) }
+                    }) {
                         ForEach(RouteOptions.TimeKind.allCases) { Text($0.rawValue).tag($0) }
                     }
                     .modifier(SegmentedUnlessLarge())
                     .labelsHidden()
-                    if kind != .now {
-                        DatePicker(kind == .depart ? "Depart at" : "Arrive by", selection: $date, in: Date.now.addingTimeInterval(-3600)...)
+                    if choices.kind != .now {
+                        DatePicker(choices.kind == .depart ? "Depart at" : "Arrive by",
+                                   selection: Binding { choices.time.date } set: { choices.setDate($0) },
+                                   in: Date.now.addingTimeInterval(-3600)...)
                             .datePickerStyle(.wheel)
                             .labelsHidden()
                             .frame(maxWidth: .infinity)
@@ -81,14 +104,14 @@ struct RouteOptionsSheet: View {
                 }
 
                 Section {
-                    Picker("Sort by", selection: $settings.sortOrder) {
+                    Picker("Sort by", selection: $choices.sort) {
                         ForEach(SortOrder.allCases) { Text($0.label).tag($0) }
                     }
                     .pickerStyle(.menu)
                 }
 
                 Section("Changes") {
-                    Picker("Changes", selection: $settings.routeFilter.maxChanges) {
+                    Picker("Changes", selection: $choices.filter.maxChanges) {
                         Text("Any").tag(Int?.none)
                         Text("Up to 1").tag(Int?.some(1))
                         Text("Direct only").tag(Int?.some(0))
@@ -98,7 +121,7 @@ struct RouteOptionsSheet: View {
                 }
 
                 Section("Walking") {
-                    Picker("Walking", selection: $settings.routeFilter.maxWalkMinutes) {
+                    Picker("Walking", selection: $choices.filter.maxWalkMinutes) {
                         Text("Any").tag(Int?.none)
                         Text("Up to 10 min").tag(Int?.some(10))
                         Text("Up to 5 min").tag(Int?.some(5))
@@ -110,9 +133,9 @@ struct RouteOptionsSheet: View {
                 Section("Avoid") {
                     ForEach(ModeGroup.allCases) { group in
                         Toggle(isOn: Binding(
-                            get: { settings.routeFilter.avoided.contains(group) },
+                            get: { choices.filter.avoided.contains(group) },
                             set: { avoid in
-                                if avoid { settings.routeFilter.avoided.insert(group) } else { settings.routeFilter.avoided.remove(group) }
+                                if avoid { choices.filter.avoided.insert(group) } else { choices.filter.avoided.remove(group) }
                             })) {
                             Label {
                                 Text(group.label)
@@ -127,19 +150,13 @@ struct RouteOptionsSheet: View {
             .navigationTitle("Options")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                // Not a cancel: it clears the rules and the time, and the sheet stays open.
+                // Not a cancel: it puts time, order and rules back, and the sheet stays open.
                 ToolbarItem(placement: .topBarLeading) {
-                    Button("Reset") {
-                        settings.routeFilter = RouteFilter()
-                        withAnimation(.snappy) { kind = .now }
-                    }
-                    .disabled(settings.routeFilter.activeCount == 0 && kind == .now)
+                    Button("Reset") { withAnimation(.snappy) { choices.reset() } }
+                        .disabled(choices.isUsual)
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done", systemImage: "checkmark", role: .confirm) {
-                        onDone(kind.time(at: date))
-                        dismiss(or: paneClose)
-                    }
+                    Button("Done", systemImage: "checkmark", role: .confirm) { dismiss(or: paneClose) }
                 }
             }
         }

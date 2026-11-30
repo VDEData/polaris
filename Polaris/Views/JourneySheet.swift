@@ -12,7 +12,6 @@ struct JourneySheet: View {
     @Environment(LocationService.self) private var location
     @Environment(LiveBusStore.self) private var buses
     @Environment(AppSettings.self) private var settings
-    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var alertDraft: RouteAlert?
     @State private var framedBusFor: UUID?
     @State private var makingAlert = false
@@ -67,7 +66,7 @@ struct JourneySheet: View {
         .toolbar {
             // Share and the bell as glass buttons in the bar, as Maps puts a page's share; Go has
             // the page's one wide button to itself. Where the Duo's column holds one, Share.
-            if trip == nil {
+            if trip == nil, !router.columnHoldsOneButton {
                 ToolbarItem(placement: .topBarTrailing) {
                     ShareLink(item: shareText) { Label("Share", systemImage: "square.and.arrow.up") }
                 }
@@ -130,9 +129,10 @@ struct JourneySheet: View {
         }
     }
 
+    /// The route as a card, as Maps' Directions shows the one you picked, with Go under it.
     private var header: some View {
         VStack(alignment: .leading, spacing: 12) {
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 8) {
                 HStack(alignment: router.foldY != nil ? .center : .firstTextBaseline, spacing: 10) {
                     Text(journey.duration.minutesText)
                         .font(.largeTitle.weight(.bold))
@@ -145,12 +145,17 @@ struct JourneySheet: View {
                     Spacer(minLength: 0)
                 }
                 JourneyMetrics(journey: journey)
+                if router.foldY == nil { LegStrip(legs: journey.legs) }
                 TimelineView(.periodic(from: .now, by: 20)) { context in
                     Label(leaveText(context.date), systemImage: "clock")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(leaveIsUrgent(context.date) ? Theme.warning : Theme.ink)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(14)
+            .surface()
             .accessibilityElement(children: .combine)
 
             // The page's one prominent button, the full width, as Maps' place card has its own.
@@ -352,7 +357,7 @@ private struct LegRow: View {
                 Text(departure.clock)
                     .font(.subheadline.weight(.semibold).monospacedDigit())
                     .frame(width: 46, alignment: .leading)
-                    .padding(.top, 1)
+                    .padding(.top, 4)
             }
             rail
             VStack(alignment: .leading, spacing: 8) {
@@ -367,6 +372,7 @@ private struct LegRow: View {
                         }
                         if leg.mode.isTransit { transitTitle } else { walkTitle }
                     }
+                    .padding(.top, 3)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(.rect)
                 }
@@ -396,12 +402,18 @@ private struct LegRow: View {
         return leg.fromName.isEmpty ? "Start" : leg.fromName
     }
 
+    /// Each step's mark, as Maps' steps have it: the mode's symbol on its line's colour (grey for
+    /// a walk), ringed in the tint while it's the step you're on; the line's colour runs down to
+    /// the next.
     private var rail: some View {
         VStack(spacing: 0) {
-            Circle()
-                .fill(state == .current ? Theme.tint : Theme.surface)
-                .stroke(leg.mode.isTransit ? color : Theme.ink.opacity(0.35), lineWidth: 2.5)
-                .frame(width: 13, height: 13)
+            Image(systemName: leg.mode.isTransit ? leg.mode.symbol : "figure.walk")
+                .font(.system(size: 12, weight: .bold))
+                .foregroundStyle(leg.mode.isTransit && (leg.lineColor?.luminance ?? 0) >= 0.6 ? Color.black : Color.white)
+                .frame(width: 26, height: 26)
+                .background(leg.mode.isTransit ? color : Color(uiColor: .systemGray2), in: .circle)
+                .overlay { if state == .current { Circle().strokeBorder(Theme.tint, lineWidth: 2.5).padding(-4) } }
+                .accessibilityHidden(true)
             if leg.mode.isTransit {
                 Rectangle().fill(color).frame(width: 5).frame(maxHeight: .infinity)
             } else {
@@ -411,7 +423,7 @@ private struct LegRow: View {
             }
             if isLast { FractalStar(size: 18) }
         }
-        .frame(width: 18)
+        .frame(width: 26)
     }
 
     // MARK: Walks
