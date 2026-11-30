@@ -31,6 +31,7 @@ struct SettingsView: View {
                         ForEach(Appearance.allCases) { Text($0.label).tag($0) }
                     }
                     .modifier(SegmentedUnlessLarge())
+                    .labelsHidden()
                 } header: { Text("Appearance") }
 
                 Section {
@@ -112,11 +113,22 @@ struct SettingsRow: View {
         self.value = value
     }
 
+    @Environment(\.dynamicTypeSize) private var typeSize
+
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
             SettingsIcon(symbol: symbol, color: color)
-            Text(title).frame(maxWidth: .infinity, alignment: .leading)
-            if let value { Text(value).foregroundStyle(Color.secondary).lineLimit(1) }
+            if typeSize.isAccessibilitySize {
+                // The value under the title, so neither is squeezed into breaking mid-word.
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                    if let value { Text(value).foregroundStyle(Color.secondary) }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                Text(title).frame(maxWidth: .infinity, alignment: .leading)
+                if let value { Text(value).foregroundStyle(Color.secondary).lineLimit(1) }
+            }
         }
     }
 }

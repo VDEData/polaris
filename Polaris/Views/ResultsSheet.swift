@@ -521,18 +521,23 @@ struct RouteRow: View {
             // duration rather than squeezing every part of the line.
             ViewThatFits(in: .horizontal) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    durationGroup
+                    durationGroup(withDelta: true)
                     Spacer(minLength: 8)
                     timesGroup
                     chevron
                 }
+                // Narrow: the duration and fare alone on the first line, the delta with the times
+                // under it, so no number breaks mid-value.
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        durationGroup
+                        durationGroup(withDelta: false)
                         Spacer(minLength: 8)
                         chevron
                     }
-                    timesGroup
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        if let delta { Text(delta).font(.subheadline).foregroundStyle(.secondary).fixedSize() }
+                        timesGroup
+                    }
                 }
             }
 
@@ -576,7 +581,7 @@ struct RouteRow: View {
         .accessibilityLabel(spoken)
     }
 
-    private var durationGroup: some View {
+    private func durationGroup(withDelta: Bool) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             if isLead {
                 FractalStar(size: 18)
@@ -586,7 +591,7 @@ struct RouteRow: View {
                 .font(.title2.weight(.bold))
                 .monospacedDigit()
             if let fare = journey.fare { FareTag(fare: fare) }
-            if let delta { Text(delta).font(.subheadline).foregroundStyle(.secondary) }
+            if withDelta, let delta { Text(delta).font(.subheadline).foregroundStyle(.secondary) }
         }
         .fixedSize()
     }
