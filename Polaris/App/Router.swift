@@ -88,6 +88,8 @@ final class Router {
     /// Pages laid over the pane, wide open, where a phone opens a second sheet: search,
     /// Settings, Alerts. Each sits over the one that opened it.
     private(set) var covers: [PaneItem] = []
+    /// Where the sheet's top edge is in the window, as drawn: what floats over the map stays above it.
+    var sheetTop: CGFloat?
     /// The system has moved the bars into a column at the side (the Duo's cover, and wide open).
     /// Go's rest depends on it, and a fold can report it after the new window size.
     var hasSideBar = false {

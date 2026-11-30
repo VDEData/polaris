@@ -191,14 +191,16 @@ struct AlertServerSection: View {
                 .submitLabel(.next)
                 .onSubmit { focus.wrappedValue = Self.tokenField }
         } header: {
-            Text(showsHeader ? SetupItem.alerts.title : "Address")
+            if showsHeader { Text(SetupItem.alerts.title) }
         } footer: {
             SetupItem.alerts.footer
         }
         // The token in a section of its own: a SecureField in the same group as an address is
         // taken for a login, and iOS offers to save the pair as a password.
         Section {
-            SecureField("Token", text: $draft.token)
+            // Its own name in the field: a "Token" header over it made iOS take address and token
+            // for a login and offer to save them as a password.
+            SecureField("Token", text: $draft.token, prompt: Text("Token from your server"))
                 .focused(focus, equals: Self.tokenField)
                 .textContentType(.oneTimeCode)
                 .textInputAutocapitalization(.never)
@@ -222,8 +224,6 @@ struct AlertServerSection: View {
                 .formButton(destructive: true)
                 .disabled(draft.working)
             }
-        } header: {
-            Text("Token")
         } footer: {
             VStack(alignment: .leading, spacing: 6) {
                 if let problem = draft.problem { Text(problem).foregroundStyle(Theme.warning) }

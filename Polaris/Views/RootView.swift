@@ -42,6 +42,7 @@ struct RootView: View {
                         }
                 }
                 .overlay { PaneCovers() }
+                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { router.sheetTop = $0 }
                 // Frosted enough that text reads over a busy map in either appearance, as Maps'
                 // sheet does; Reduce Transparency and Increase Contrast make it more solid still.
                 .presentationBackground(.regularMaterial)

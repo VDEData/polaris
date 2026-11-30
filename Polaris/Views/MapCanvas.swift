@@ -334,8 +334,11 @@ struct MapButtons: View {
     @Environment(Router.self) private var router
 
     var body: some View {
-        // One glass capsule: MapKit draws its buttons bare outside the map.
-        VStack(spacing: 0) {
+        // One glass capsule: MapKit draws its buttons bare outside the map. On the cover the
+        // column's status fills the lane down to the sheet's half rest, so there the two buttons
+        // sit side by side just above the sheet, beside the column rather than in it.
+        let layout = onCover ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
+        layout {
             MapUserLocationButton(scope: scope)
             divider
             if isTurned {
@@ -348,19 +351,15 @@ struct MapButtons: View {
                 wholeMapButton
             }
         }
-        .frame(width: 44)
+        .frame(width: onCover ? nil : 44, height: onCover ? 44 : nil)
         .glassEffect(.regular, in: .capsule)
-        .padding(.top, onCover ? 0 : top)
-        // On the cover the status column fills the top of the lane: the buttons sit at its foot
-        // instead, just above the sheet, wherever it rests.
-        .padding(.bottom, onCover ? 16 : 0)
-        .frame(maxHeight: onCover ? .infinity : nil, alignment: .bottom)
-        .padding(.trailing, trailing)
-        .ignoresSafeArea(edges: inColumn ? [.top, .trailing] : [])
+        .padding(.top, top)
+        .padding(.trailing, onCover ? 12 : trailing)
+        .ignoresSafeArea(edges: onCover ? [.top] : inColumn ? [.top, .trailing] : [])
     }
 
     private var divider: some View {
-        Rectangle().fill(Theme.hairline).frame(width: 26, height: 0.75)
+        Rectangle().fill(Theme.hairline).frame(width: onCover ? 0.75 : 26, height: onCover ? 26 : 0.75)
     }
 
     /// The system's column is down the trailing side.
@@ -372,6 +371,8 @@ struct MapButtons: View {
     /// axis sits 35 pt into the column, x 902).
     private var top: CGFloat {
         guard inColumn else { return 16 }
+        // On the cover, in a row just above the sheet's top edge as drawn, wherever it rests.
+        if onCover { return max(8, (router.sheetTop ?? 300) - 12 - 44) }
         return 124
     }
 
