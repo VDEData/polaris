@@ -226,6 +226,9 @@ struct MapHalf: View {
                     .overlay(RoundedRectangle(cornerRadius: 26).strokeBorder(Theme.hairline, lineWidth: 0.75))
                     .shadow(color: .black.opacity(0.18), radius: 14, y: 4)
                     .padding(8)
+                    // Over a map that keeps its framing, the panel docks above the map's foot,
+                    // where MapKit draws Apple's logo and Legal link, so they stay in view.
+                    .padding(.bottom, panel.reservesMap ? 0 : LowBar.attributionStrip)
                     .id(panel.id)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
@@ -283,4 +286,7 @@ enum LowBar {
     /// this far from its end sits in the middle of its rounded end, where the system's own column
     /// button sat.
     static let endInset: CGFloat = 22
+    /// MapKit's logo and Legal link at the map's foot, above the home indicator (measured on the
+    /// simulator wide open: about 40 pt from the bottom edge to the top of the logo).
+    static let attributionStrip: CGFloat = 30
 }
