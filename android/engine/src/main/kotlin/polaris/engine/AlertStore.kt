@@ -52,12 +52,6 @@ interface PushRegistrar {
      */
     suspend fun reset(): String = register()
 
-    /**
-     * The last alert is gone and the server has been told: this install has no more use for
-     * pushes until an alert is saved again (Firebase: it is no longer set up as the app starts).
-     */
-    fun release() {}
-
     /** A build with no push service. */
     object None : PushRegistrar {
         override val availability = PushAvailability.notSetUp
@@ -130,6 +124,12 @@ class AlertStore(
          * once, until [acknowledgeReRegistered].
          */
         val reRegistered: Boolean = false,
+        /**
+         * What is saved for the alerts can't be read. That is not "no alerts": the server keeps
+         * the phone and its alerts as they are, and notices are still shown. Saving an alert
+         * starts a new list.
+         */
+        val unreadable: Boolean = false,
     ) {
         /** No more alerts can be added: the server takes [RouteAlert.MAX_ALERTS] a phone. */
         val isFull: Boolean get() = alerts.size >= RouteAlert.MAX_ALERTS
@@ -143,7 +143,7 @@ class AlertStore(
     }
 
     private val _state = MutableStateFlow(
-        State(alerts = RouteAlert.decodeList(values.getString(ALERTS)), push = push.availability),
+        RouteAlert.decodeListOrNull(values.getString(ALERTS)).let { saved -> State(alerts = saved ?: emptyList(), unreadable = saved == null, push = push.availability) },
     )
     val state: StateFlow<State> = _state.asStateFlow()
 
@@ -182,7 +182,7 @@ class AlertStore(
 
     private fun setAlerts(alerts: List<RouteAlert>) {
         values.putString(ALERTS, RouteAlert.encode(alerts))
-        _state.update { it.copy(alerts = alerts) }
+        _state.update { it.copy(alerts = alerts, unreadable = false) }
     }
 
     /** For tests: until the pending sync has gone out. */
@@ -272,8 +272,10 @@ class AlertStore(
             while (syncWanted) {
                 // More edits within the wait are one send.
                 do { syncWanted = false; delay(syncDelayMillis) } while (syncWanted)
-                // A phone being registered afresh is sent once it has its new address.
+                // A phone being registered afresh is sent once it has its new address; and nothing is sent
+                // while the server is being changed for another (the switch sends what it must itself).
                 afresh?.join()
+                switching.withLock { }
                 sending = true
                 try {
                     withContext(kotlinx.coroutines.NonCancellable) { sendState() }
@@ -295,6 +297,8 @@ class AlertStore(
     }
 
     private suspend fun sendState() {
+        // Saved alerts that can't be read are not "no alerts": the server is left as it is.
+        if (_state.value.unreadable) return
         val id = pushId ?: return
         val server = readServer() ?: return
         try {
@@ -309,18 +313,18 @@ class AlertStore(
                 registered = null
             }
             if (alerts.isEmpty()) {
+                var lost = false
                 try {
                     send("DELETE", "devices/$id", server = server)
                 } catch (e: AlertError.Server) {
                     if (!e.notOwner) throw e
+                    lost = true
                 }
                 registered = null
+                // Not this install's to remove (its secret was lost): the address itself is given up, so the
+                // push service stops delivering to it and the server forgets it when told so.
+                if (lost) registerAfresh(id)
                 _state.update { it.copy(serverCanPush = null, syncTrouble = null) }
-                // Nothing is registered anywhere now: the address is let go until an alert is saved again.
-                if (alerts.isEmpty()) {
-                    pushId = null
-                    push.release()
-                }
                 return
             }
             val body = HTTP.json.encodeToString(RouteAlert.Registration.serializer(), RouteAlert.Registration(ENVIRONMENT, zone(), wire))
@@ -332,7 +336,9 @@ class AlertStore(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            _state.update { it.copy(syncTrouble = trouble(e)) }
+            // A server not set up for Android phones keeps none: said as that (the page's own words), and asked again later.
+            if (e is AlertError.Server && e.code == NO_ANDROID_PUSH) _state.update { it.copy(serverCanPush = false, syncTrouble = null) }
+            else _state.update { it.copy(syncTrouble = trouble(e)) }
             if (e is AlertError.Server && e.notOwner) registerAfresh(id)
         }
     }
@@ -362,7 +368,8 @@ class AlertStore(
                 }
                 if (id == null) {
                     // The old address may be gone and no new one had: the push service is asked again when the app is next in front.
-                    _state.update { it.copy(pushFailed = true) }
+                    // Unless it announced the new one itself meanwhile (didRegister): then there is nothing failed to say.
+                    if (pushId == refused) _state.update { it.copy(pushFailed = true) }
                     return@withContext false
                 }
                 if (id == refused) return@withContext false
@@ -395,6 +402,7 @@ class AlertStore(
     fun resume() {
         if (resumed) return
         resumed = true
+        if (_state.value.unreadable) return
         if (alerts.isEmpty()) {
             // The last alert was deleted while the server couldn't be told: it is told now, so it stops watching.
             if (registered != null) sync()
@@ -412,6 +420,7 @@ class AlertStore(
      */
     fun retryIfOwed() {
         val now = _state.value
+        if (now.unreadable) return
         val owed = now.syncTrouble != null || now.pushFailed || (alerts.isNotEmpty() && !now.registered && now.push == PushAvailability.ready) || (alerts.isEmpty() && registered != null)
         if (!owed) return
         val at = clock()
@@ -523,13 +532,18 @@ class AlertStore(
                 note = label(old)
             }
         }
-        registered = null
-        if (old?.url != now?.url) onServerChanged()
+        // Another server knows nothing of this phone. The same one (a new token) still has it, and is still owed a removal if the alerts are gone.
+        if (old?.url != now?.url) {
+            registered = null
+            onServerChanged()
+        }
         _state.update { it.copy(status = emptyMap(), checkedAt = null, statusFailed = false, syncTrouble = null, serverCanPush = null) }
         if (now != null && alerts.isNotEmpty()) {
             // Not waited for: a push service slow to answer mustn't hold Settings; its address registers when it comes.
             scope.launch { enablePush() }
             refreshStatus(force = true)
+        } else if (now != null && registered != null) {
+            sync()
         }
         return UseResult.Used(note)
     }
@@ -613,6 +627,8 @@ class AlertStore(
         const val RETRY_SECONDS = 30L
         /** The server's code, and its words before it had one, for a phone another install registered (`worker/src/index.ts`). */
         const val NOT_OWNER = "not_owner"
+        /** The server's code for "not set up to send to Android phones, so yours isn't kept". */
+        const val NO_ANDROID_PUSH = "no_android_push"
         const val NOT_OWNER_WORDS = "This phone is registered by another install of Polaris"
 
         /** The secret-store account of this install's device secret for a server: by its address alone. */
