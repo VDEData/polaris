@@ -137,7 +137,8 @@ struct RouteOptionsTests {
         }
     }
 
-    @Test func aSearchCutShortSearchesWhenAskedAgain() async {
+    // Waits on a gate: a regression fails here instead of hanging the run.
+    @Test(.timeLimit(.minutes(1))) func aSearchCutShortSearchesWhenAskedAgain() async {
         let run = RouteSearchRun()
         var starts: [JourneyQuery] = []
         let first = trip()
@@ -159,7 +160,8 @@ struct RouteOptionsTests {
         #expect(!run.isWaiting)
     }
 
-    @Test func aSlowSearchNeverStartsAfterANewerOne() async {
+    // Waits on a gate: a regression fails here instead of hanging the run.
+    @Test(.timeLimit(.minutes(1))) func aSlowSearchNeverStartsAfterANewerOne() async {
         let run = RouteSearchRun()
         var starts: [JourneyQuery] = []
         let before = trip(to: "B"), swapped = trip(to: "C")
@@ -174,7 +176,8 @@ struct RouteOptionsTests {
         #expect(run.searched == swapped)
     }
 
-    @Test func aSwapAndASwapBackInsideTheWaitLeavesNothingWaiting() async {
+    // Waits on a gate: a regression fails here instead of hanging the run.
+    @Test(.timeLimit(.minutes(1))) func aSwapAndASwapBackInsideTheWaitLeavesNothingWaiting() async {
         let run = RouteSearchRun()
         var starts: [JourneyQuery] = []
         let a = trip(to: "B"), b = trip(to: "C")
@@ -193,7 +196,8 @@ struct RouteOptionsTests {
         #expect(!run.isWaiting)
     }
 
-    @Test func aRefreshDuringTheFirstWaitJoinsIt() async {
+    // Waits on a gate: a regression fails here instead of hanging the run.
+    @Test(.timeLimit(.minutes(1))) func aRefreshDuringTheFirstWaitJoinsIt() async {
         let run = RouteSearchRun()
         var starts: [JourneyQuery] = []
         let a = trip()

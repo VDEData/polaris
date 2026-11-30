@@ -193,7 +193,8 @@ struct ResultsSheet: View {
                 ZStack(alignment: .trailing) {
                     VStack(spacing: 0) {
                         placeRow(label: "From", place: query.origin, isStart: true) { editing = .origin }
-                        Divider().padding(.leading, 44)
+                        // Stops short of the swap button rather than running under it.
+                        Divider().padding(.leading, 44).padding(.trailing, 64)
                         placeRow(label: "To", place: query.destination, isStart: false) { editing = .destination }
                     }
                     swapButton.padding(.trailing, 12)
@@ -597,7 +598,13 @@ struct RouteRow: View {
                     }
                 }
                 if !typeSize.isAccessibilitySize { Spacer(minLength: 8) }
-                HStack(spacing: 6) { ForEach(option.providers, id: \.self) { SourceBadge(provider: $0) } }
+                // Wrapping where they have a line of their own (the largest sizes); in a row beside
+                // the facts they keep their own width.
+                if typeSize.isAccessibilitySize {
+                    FlowLayout(spacing: 6) { ForEach(option.providers, id: \.self) { SourceBadge(provider: $0) } }
+                } else {
+                    HStack(spacing: 6) { ForEach(option.providers, id: \.self) { SourceBadge(provider: $0) } }.fixedSize()
+                }
             }
 
             if !option.otherDepartures.isEmpty {
@@ -667,7 +674,8 @@ struct RouteRow: View {
         guard let reference else { return nil }
         let minutes = Int(((arriveBy ? reference.timeIntervalSince(journey.departure) : journey.arrival.timeIntervalSince(reference)) / 60).rounded())
         guard minutes > 0 else { return nil }
-        return arriveBy ? "leave \(minutes) min earlier" : "+\(minutes) min"
+        // A non-breaking space keeps the number and "min" together when the line wraps.
+        return arriveBy ? "leave \(minutes)\u{00A0}min earlier" : "+\(minutes)\u{00A0}min"
     }
 
     private var details: String {
