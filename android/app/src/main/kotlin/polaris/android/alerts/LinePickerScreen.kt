@@ -106,13 +106,17 @@ private fun PickerHeader(title: String, back: String, onBack: () -> Unit) {
 private fun PickerTop(title: String, back: String, onBack: () -> Unit, under: String?, search: String, label: String, found: Int?, onChange: (String) -> Unit) {
     if (shortWindow()) {
         val c = polaris
+        // Short and narrow too (a small phone on its side, at large text): beside the field there is room for
+        // the step's name and nothing more, so what it follows from and the count go on a line of their own under it.
+        val narrow = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp < 480
+        val count = if (search.isNotEmpty() && found != null) pluralStringResource(R.plurals.picker_matches, found, found) else null
         Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Symbol(R.drawable.sym_arrow_back, back) }
             // The step stays named beside the field while something is typed in it.
             // With what the step follows from under it ("Getting on at Bond Street"), as the tall layout has.
-            Column(Modifier.padding(end = 10.dp).widthIn(max = 190.dp)) {
+            Column(Modifier.padding(end = 10.dp).widthIn(max = if (narrow) 120.dp else 190.dp)) {
                 Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall, color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                under?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = c.inkSoft, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                if (!narrow) under?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = c.inkSoft, maxLines = 1, overflow = TextOverflow.Ellipsis) }
             }
             // A field no taller than the back button: every line of height saved is a result that shows above the keyboard.
             val name = listOfNotNull(label, under).joinToString(", ")
@@ -134,11 +138,17 @@ private fun PickerTop(title: String, back: String, onBack: () -> Unit, under: St
                             field()
                         }
                         // How many the search found: the row under shows only the first few of them.
-                        if (search.isNotEmpty() && found != null) Text(pluralStringResource(R.plurals.picker_matches, found, found), style = MaterialTheme.typography.labelMedium, color = c.inkSoft, maxLines = 1)
+                        if (!narrow && count != null) Text(count, style = MaterialTheme.typography.labelMedium, color = c.inkSoft, maxLines = 1)
                         if (search.isNotEmpty()) IconButton(onClick = { onChange("") }, modifier = Modifier.size(40.dp)) { Symbol(R.drawable.sym_close, stringResource(R.string.common_remove), Modifier.size(20.dp)) }
                     }
                 },
             )
+        }
+        if (narrow && (under != null || count != null)) {
+            Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 2.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(under ?: "", Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, color = c.inkSoft, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                count?.let { Text(it, style = MaterialTheme.typography.labelMedium, color = c.inkSoft, maxLines = 1) }
+            }
         }
         return
     }
