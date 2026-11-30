@@ -423,17 +423,51 @@ test("an Android phone registers, is kept under its installation ID exactly, and
 test("registering says whether this server can push to this kind of phone", async () => {
   const body = { ...contract(), environment: "production" };
   const apnsOnly = { DB: sqliteD1(), APP_TOKEN: "app-token", APNS_KEY: "k", APNS_KEY_ID: "K", APNS_TEAM_ID: "T", APNS_TOPIC: "com.example.polaris" };
-  assert.equal(((await (await call(apnsOnly, "PUT", `/v1/devices/${ANDROID}`, mine, body)).json()) as any).pushes, false);
+  // An Android phone it can't push to isn't stored at all (see the next test); it is told why.
+  const android = await call(apnsOnly, "PUT", `/v1/devices/${ANDROID}`, mine, body);
+  assert.equal(android.status, 503);
+  assert.deepEqual(await android.json(), { error: "This alert server isn't set up to send to Android phones yet", code: "no_android_push", pushes: false });
   assert.equal(((await (await call(apnsOnly, "PUT", `/v1/devices/${IPHONE}`, mine, { ...body, environment: "sandbox" })).json()) as any).pushes, true);
   const health = await (await worker.fetch(new Request("https://alerts.example.com/health"), { DB: sqliteD1(), FCM_SERVICE_ACCOUNT: (await account()).file } as any, {} as ExecutionContext)).json();
   assert.deepEqual(health, { ok: true, pushes: false, android: true });
 });
 
+test("an Android phone the server can't push to takes no place: iPhones register, count and are answered as before", async () => {
+  const body = { ...contract(), environment: "sandbox" };
+  const iphone = (n: number) => n.toString(16).padStart(64, "0");
+  // A server for two phones, with APNs only, and one with nothing set at all.
+  for (const keys of [{ APNS_KEY: "k", APNS_KEY_ID: "K", APNS_TEAM_ID: "T", APNS_TOPIC: "com.example.polaris" }, {}]) {
+    const db = sqliteD1();
+    const env = { DB: db, APP_TOKEN: "app-token", MAX_DEVICES: "2", ...keys };
+    for (const fid of [ANDROID, "QW5vdGhlclBob25lXzAwMQ", "VGhpcmRQaG9uZV8wMDAwMg"]) {
+      assert.equal((await call(env, "PUT", `/v1/devices/${fid}`, mine, { ...body, environment: "production" })).status, 503);
+    }
+    assert.equal(db.rows.size, 0, "none stored");
+    // Both places are still there for iPhones, answered exactly as they always were.
+    const first = await call(env, "PUT", `/v1/devices/${iphone(1)}`, mine, body);
+    assert.equal(first.status, 200);
+    assert.deepEqual(await first.json(), { ok: true, alerts: 2, pushes: "APNS_KEY" in keys });
+    assert.equal((await call(env, "PUT", `/v1/devices/${iphone(2)}`, mine, body)).status, 200);
+    const third = await call(env, "PUT", `/v1/devices/${iphone(3)}`, mine, body);
+    assert.equal(third.status, 503);
+    assert.deepEqual(await third.json(), { error: "This alert server has no room for another phone" });
+    assert.equal(db.rows.size, 2);
+    // Nothing of the phone's own is needed to remove it, set up or not.
+    assert.equal((await call(env, "DELETE", `/v1/devices/${ANDROID}`, mine)).status, 200);
+  }
+  // With the service account set, an Android phone takes a place like any other.
+  const env = { DB: sqliteD1(), APP_TOKEN: "app-token", MAX_DEVICES: "2", FCM_SERVICE_ACCOUNT: (await account()).file };
+  assert.equal((await call(env, "PUT", `/v1/devices/${ANDROID}`, mine, { ...body, environment: "production" })).status, 200);
+  assert.equal((await call(env, "PUT", `/v1/devices/${iphone(1)}`, mine, body)).status, 200);
+  assert.equal((await call(env, "PUT", `/v1/devices/${iphone(2)}`, mine, body)).status, 503);
+});
+
 test("a test notification to an Android phone goes through FCM; without the service account it says so", async () => {
   const db = sqliteD1();
   const body = { ...contract(), environment: "production" };
+  // Registered while the server could push to it; the service account then taken away.
   const without = { DB: db, APP_TOKEN: "app-token" };
-  await call(without, "PUT", `/v1/devices/${ANDROID}`, mine, body);
+  await call({ ...without, FCM_SERVICE_ACCOUNT: (await account()).file }, "PUT", `/v1/devices/${ANDROID}`, mine, body);
   const sent: any[] = [];
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);

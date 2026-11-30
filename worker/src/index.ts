@@ -57,6 +57,13 @@ export function maxDevices(env: Pick<Env, "MAX_DEVICES">): number {
 app.put("/v1/devices/:token", async (c) => {
   const token = valid.deviceToken(c.req.param("token"));
   const { hash } = await owner(c, token);
+  // An Android phone this server can't push to (no Firebase service account) is not stored: its
+  // row would never be tried, so never be pruned, and would hold a place that a phone the server
+  // can reach might need. The app shows "can't send to Android yet" from this answer and asks
+  // again later. An iPhone's registration is as it always was, whatever is set.
+  if (platform(token) === "fcm" && !canPush(c.env, "fcm")) {
+    return c.json({ error: "This alert server isn't set up to send to Android phones yet", code: "no_android_push", pushes: false }, 503);
+  }
   const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
   const alerts = valid.alerts(body.alerts);
   // One statement: a phone already stored is updated; a new one only while there's room, so
