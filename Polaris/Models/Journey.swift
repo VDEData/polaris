@@ -12,16 +12,6 @@ enum ProviderID: String, CaseIterable, Codable, Hashable, Sendable {
         }
     }
 
-    /// Badge label on journey cards.
-    var badge: String {
-        switch self {
-        case .google: "G"
-        case .tfl: "TfL"
-        case .transitous: "Tr"
-        case .apple: "A"
-        }
-    }
-
     /// When two sources find the same journey, whose copy we keep (lower wins):
     /// TfL has London live running data, Google next, then the open timetable.
     var mergePriority: Int {

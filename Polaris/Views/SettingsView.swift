@@ -30,51 +30,30 @@ struct SettingsView: View {
                     Picker("Appearance", selection: $settings.appearance) {
                         ForEach(Appearance.allCases) { Text($0.label).tag($0) }
                     }
-                    .pickerStyle(.segmented)
-                    .listRowBackground(Color.clear)
-                    .listRowInsets(EdgeInsets())
+                    .modifier(SegmentedUnlessLarge())
+                    .labelsHidden()
                 } header: { Text("Appearance") }
 
                 Section {
                     NavigationLink {
                         AlertsView(isSheet: false)
                     } label: {
-                        Label("Alerts for your lines", systemImage: "bell.badge")
+                        SettingsRow("Alerts for your lines", symbol: "bell.fill", color: .orange)
                     }
-                } footer: {
-                    Text("A notification when a line you use regularly is closed or delayed.")
+                    NavigationLink {
+                        RouteSourcesView()
+                    } label: {
+                        SettingsRow("Route sources", symbol: "arrow.triangle.branch", color: .teal,
+                                    value: "\(ProviderID.allCases.filter(settings.isEnabled).count) on")
+                    }
                 }
-
-                Section {
-                    ForEach(ProviderID.allCases, id: \.self) { provider in
-                        Toggle(isOn: Binding(get: { settings.isEnabled(provider) }, set: { settings.setEnabled(provider, $0) })) {
-                            HStack(spacing: 10) {
-                                SourceBadge(provider: provider)
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text(provider.name)
-                                    Text(blurb(provider)).font(.caption).foregroundStyle(.secondary)
-                                }
-                            }
-                        }
-                    }
-                    Toggle(isOn: $settings.deepSearch) {
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text("Deep search")
-                            Text("Ask Google and TfL several ways (fewer changes, less walking, rail or bus only) to surface routes their default ranking hides.")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                } header: { Text("Sources") } footer: {
-                    // Quiet: what Google's free allowance has left this month, counted on this phone.
-                    Text("Google this month: \(GoogleUsage.shared.allowance.usedThisMonth(now: .now)) of \(GoogleAllowance.monthlyCap.formatted()) free requests. Deep search asks Google once past \(GoogleAllowance.deepUntil), and not at all past \(GoogleAllowance.monthlyCap - GoogleAllowance.reserve).")
-                }
-
-                ConnectionSections(draft: serverDraft, focus: $editingKey)
 
                 Section("Saved places") {
                     savedRow(.home, place: places.home)
                     savedRow(.work, place: places.work)
                 }
+
+                ConnectionSections(draft: serverDraft, focus: $editingKey)
 
                 Section("Data") {
                     // The credits each source's terms ask for. Markdown, so the links can be tapped.
@@ -86,6 +65,7 @@ struct SettingsView: View {
                         .foregroundStyle(.secondary)
                 }
             }
+            .listSectionSpacing(.compact)
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -99,22 +79,15 @@ struct SettingsView: View {
         }
     }
 
-    private func blurb(_ provider: ProviderID) -> String {
-        switch provider {
-        case .google: "Full routes. Needs an API key."
-        case .tfl: "London's official planner, incl. National Rail."
-        case .transitous: "Open timetables for all of Great Britain."
-        case .apple: "Travel-time estimate only (no routes)."
-        }
-    }
-
+    /// A saved place: its name, or "Add" in the tint while it isn't set; either way a tap picks it.
     private func savedRow(_ slot: SavedSlot, place: Place?) -> some View {
         Button { picking = slot } label: {
             HStack {
-                Label(slot.rawValue, systemImage: slot == .home ? "house.fill" : "briefcase.fill")
-                    .foregroundStyle(.primary)
-                Spacer()
-                Text(place?.name ?? "Set").foregroundStyle(.secondary).lineLimit(1)
+                SettingsRow(slot.rawValue, symbol: slot == .home ? "house.fill" : "briefcase.fill", color: slot == .home ? .blue : .brown,
+                            value: place?.name)
+                    .foregroundStyle(Color.primary)
+                if place == nil { Text("Add").foregroundStyle(Theme.tint) }
+                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
             }
         }
         .swipeActions {
@@ -122,5 +95,123 @@ struct SettingsView: View {
                 Button("Clear", role: .destructive) { if slot == .home { places.home = nil } else { places.work = nil } }
             }
         }
+    }
+}
+
+/// A settings row as Maps draws them: the symbol on a filled circle, the title beside it (wrapping
+/// beside it, not under it, at large sizes), and a value on the right.
+struct SettingsRow: View {
+    var title: String
+    var symbol: String
+    var color: Color
+    var value: String?
+
+    init(_ title: String, symbol: String, color: Color, value: String? = nil) {
+        self.title = title
+        self.symbol = symbol
+        self.color = color
+        self.value = value
+    }
+
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 12) {
+            SettingsIcon(symbol: symbol, color: color)
+            if typeSize.isAccessibilitySize {
+                // The value under the title, so neither is squeezed into breaking mid-word.
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                    if let value { Text(value).foregroundStyle(Color.secondary) }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                Text(title).frame(maxWidth: .infinity, alignment: .leading)
+                if let value { Text(value).foregroundStyle(Color.secondary).lineLimit(1) }
+            }
+        }
+    }
+}
+
+/// Which sources a search asks, and how hard: Google, TfL, Transitous and Apple's estimate, and
+/// Deep search. A page of its own, so Settings fits one screen.
+struct RouteSourcesView: View {
+    @Environment(AppSettings.self) private var settings
+
+    var body: some View {
+        @Bindable var settings = settings
+        Form {
+            Section {
+                ForEach(ProviderID.allCases, id: \.self) { provider in
+                    Toggle(isOn: Binding(get: { settings.isEnabled(provider) }, set: { settings.setEnabled(provider, $0) })) {
+                        Label {
+                            Text(provider.name)
+                            if let note = note(provider) {
+                                Text(note).foregroundStyle(provider == .google ? Theme.warning : .secondary)
+                            }
+                        } icon: {
+                            SettingsIcon(symbol: Self.symbol(provider), color: Theme.color(provider))
+                        }
+                    }
+                }
+            }
+            Section {
+                Toggle(isOn: $settings.deepSearch) {
+                    Label {
+                        Text("Deep search")
+                        Text("More route options; uses more Google requests")
+                    } icon: {
+                        SettingsIcon(symbol: "magnifyingglass", color: .indigo)
+                    }
+                }
+            } footer: {
+                // What Google's free allowance has used this month, counted on this phone.
+                Text("Google this month: \(GoogleUsage.shared.allowance.usedThisMonth(now: .now)) of \(GoogleAllowance.monthlyCap.formatted()) free requests.")
+            }
+        }
+        .navigationTitle("Route sources")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    /// Only what a person couldn't guess: Google needs a key until one is set; Apple gives a time,
+    /// not a route.
+    private func note(_ provider: ProviderID) -> String? {
+        switch provider {
+        case .google: settings.isEnabled(.google) && settings.googleKey == nil ? "No key set, so not asked" : nil
+        case .apple: "Estimate only"
+        case .tfl, .transitous: nil
+        }
+    }
+
+    /// What each source gives, as a symbol: routes, the Underground, timetables, a time.
+    static func symbol(_ provider: ProviderID) -> String {
+        switch provider {
+        case .google: "arrow.triangle.turn.up.right.diamond.fill"
+        case .tfl: "tram.fill.tunnel"
+        case .transitous: "calendar"
+        case .apple: "stopwatch.fill"
+        }
+    }
+}
+
+/// A row's symbol, as Maps draws them in settings and search: white on a filled circle of its colour.
+struct SettingsIcon: View {
+    var symbol: String
+    var color: Color
+    @ScaledMetric(relativeTo: .body) private var size: CGFloat = 29
+
+    init(symbol: String, color: Color, size: CGFloat = 29) {
+        self.symbol = symbol
+        self.color = color
+        _size = ScaledMetric(wrappedValue: size, relativeTo: .body)
+    }
+
+    var body: some View {
+        Image(systemName: symbol)
+            .font(.system(size: size * 0.5, weight: .semibold))
+            .foregroundStyle(.white)
+            .frame(width: size, height: size)
+            .background(color.gradient, in: .circle)
+            .accessibilityHidden(true)
     }
 }

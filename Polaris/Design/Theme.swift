@@ -1,36 +1,32 @@
 import SwiftUI
 
-/// A printed star atlas: cool chart paper, navy ink, chart-blue for anything you
-/// can tap, and one gold star (the mark, the best route, Go). Line colours are
-/// the only other colour on screen. At night the same atlas turns over: night-sky
-/// paper, pale ink, and the gold star unchanged.
+/// The system's own colours, as Apple Maps uses them: label ink, system blue for anything you
+/// can tap, green and orange for what they mean, a frosted material for the sheet. Line colours
+/// are the only other colour on screen, and one gold star marks where you're going and the best
+/// route: Polaris's mark, kept from the star atlas the app started as.
 enum Theme {
-    /// The sheet and every screen behind content.
-    static let paper = adaptive(light: rgb(0.961, 0.965, 0.980), dark: rgb(0.043, 0.059, 0.110))
-    /// Rows and grouped surfaces, a step up from the paper.
-    static let surface = adaptive(light: .white, dark: rgb(0.090, 0.110, 0.173))
-    /// Body text: a navy that reads as black, or a pale blue-white at night.
-    static let ink = adaptive(light: rgb(0.051, 0.082, 0.188), dark: rgb(0.914, 0.929, 0.965))
-    /// Navy in either appearance, for text on gold and on pale line colours.
-    static let navy = Color(red: 0.051, green: 0.082, blue: 0.188)
+    /// Behind a page that isn't on the glass sheet: a page covering the pane, a panel on the
+    /// open Duo's map half. The sheet itself is the system's thick material.
+    static let paper = Color(uiColor: .systemGroupedBackground)
+    /// An opaque step up from the paper, for the few marks drawn on the map.
+    static let surface = Color(uiColor: .secondarySystemGroupedBackground)
+    /// Body text.
+    static let ink = Color(uiColor: .label)
     /// Tint for controls and links.
-    static let tint = adaptive(light: rgb(0.145, 0.329, 0.780), dark: rgb(0.478, 0.635, 1.0))
-    /// The star. A fill under navy text; too light for text on paper.
-    static let gold = Color(red: 0.949, green: 0.722, blue: 0.180)
-    /// Gold that draws a mark or a word on the surface: darker by day, brighter by night.
+    static let tint = Color(uiColor: .systemBlue)
+    /// Gold that draws the star on the sheet or the map: darker by day, brighter by night.
     static let goldInk = adaptive(light: rgb(0.604, 0.416, 0.0), dark: rgb(0.949, 0.757, 0.306))
-    static let hairline = adaptive(light: rgb(0.051, 0.082, 0.188, 0.10), dark: rgb(1, 1, 1, 0.12))
+    static let hairline = Color(uiColor: .separator)
 
-    /// Semantic colours, used only for what they mean.
+    /// Semantic colours, used only for what they mean. Shades that read as text on the sheet in
+    /// either appearance (the system's orange and green are about 2:1 on a light sheet).
     static let live = adaptive(light: rgb(0.086, 0.478, 0.263), dark: rgb(0.310, 0.820, 0.545))
     static let warning = adaptive(light: rgb(0.761, 0.255, 0.047), dark: rgb(1.0, 0.561, 0.353))
-    /// You, and where a trip starts.
-    static let here = adaptive(light: rgb(0.184, 0.435, 0.922), dark: rgb(0.353, 0.576, 1.0))
+    /// You, and where a trip starts: the system's blue, as Maps draws your dot.
+    static let here = Color(uiColor: .systemBlue)
 
-    /// The Go banner and stop markers on the map: navy by day, a lifted night blue by night.
-    static let banner = adaptive(light: rgb(0.051, 0.082, 0.188), dark: rgb(0.137, 0.173, 0.290))
     /// Under route lines on the map, so they stand off the streets.
-    static let casing = adaptive(light: .white, dark: rgb(0.043, 0.059, 0.110))
+    static let casing = Color(uiColor: .systemBackground)
 
     /// Corner radius for grouped surfaces.
     static let radius: CGFloat = 18
@@ -60,8 +56,6 @@ enum Theme {
         Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? dark : light })
     }
 
-    /// Place names and the wordmark: New York, like an atlas's labels.
-    static func title(_ style: Font.TextStyle = .title2) -> Font { .system(style, design: .serif).weight(.semibold) }
 }
 
 extension Color {
@@ -76,12 +70,17 @@ extension View {
         modifier(FormButtonColour(destructive: destructive))
     }
 
-    /// A grouped surface: white on the paper with a hairline edge. Only around
-    /// a group of rows or one distinct object, never nested.
-    func surface(highlighted: Bool = false) -> some View {
-        background(Theme.surface, in: .rect(cornerRadius: Theme.radius))
-            .overlay(RoundedRectangle(cornerRadius: Theme.radius)
-                .strokeBorder(highlighted ? Theme.goldInk.opacity(0.55) : Theme.hairline, lineWidth: highlighted ? 1 : 0.75))
+    /// A group of rows or one distinct object on the sheet: the system's translucent fill, as
+    /// Maps draws its cards on its sheet, never nested. An outline marks one that needs a look
+    /// (a closure, a faster way on offer).
+    func surface(outline: Color? = nil) -> some View {
+        background(.fill.tertiary, in: .rect(cornerRadius: Theme.radius))
+            .overlay {
+                if let outline {
+                    RoundedRectangle(cornerRadius: Theme.radius).strokeBorder(outline.opacity(0.7), lineWidth: 1)
+                        .allowsHitTesting(false)
+                }
+            }
     }
 }
 

@@ -14,6 +14,7 @@ extension LiveTrip {
 struct GuidanceBanner: View {
     var trip: LiveTrip
     @Environment(Router.self) private var router
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         let leg = trip.leg
@@ -23,13 +24,16 @@ struct GuidanceBanner: View {
                 primary(leg)
                     .font(.title2.weight(.bold))
                     .monospacedDigit()
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
+                    // Two lines, so a long station ("Get off at Farringdon Underground Station") is
+                    // whole; more at the largest sizes.
+                    .lineLimit(typeSize.isAccessibilitySize ? 4 : 2)
+                    .minimumScaleFactor(0.85)
+                    .fixedSize(horizontal: false, vertical: true)
                 Text(secondary(leg))
                     .font(.headline)
                     .lineLimit(router.isNarrow ? 3 : 2)
                 if let offer = trip.offerMessage {
-                    // A faster way takes the last line, in gold: the whole line where it fits, the
+                    // A faster way takes the last line, in blue: the whole line where it fits, the
                     // gain and the time where the banner is narrow (beside the cover's clock).
                     ViewThatFits(in: .horizontal) {
                         Label(offer.short, systemImage: "sparkle").fixedSize()
@@ -37,10 +41,10 @@ struct GuidanceBanner: View {
                         Label(offer.compact, systemImage: "sparkle").lineLimit(1).minimumScaleFactor(0.8)
                     }
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Theme.gold)
+                    .foregroundStyle(Theme.tint)
                 } else if let then = then(leg) {
                     // Two lines on a narrow window, so the platform at its end isn't cut.
-                    Text(then).font(.subheadline).foregroundStyle(.white.opacity(0.75)).lineLimit(router.isNarrow ? 2 : 1)
+                    Text(then).font(.subheadline).foregroundStyle(.white.opacity(0.75)).lineLimit(router.isNarrow || typeSize.isAccessibilitySize ? 2 : 1)
                 }
             }
             Spacer(minLength: 0)
@@ -48,10 +52,13 @@ struct GuidanceBanner: View {
         .foregroundStyle(.white)
         .padding(.horizontal, 18)
         .padding(.vertical, 14)
-        .background(Theme.banner, in: .rect(cornerRadius: 24))
-        .overlay(RoundedRectangle(cornerRadius: 24).strokeBorder(Theme.hairline, lineWidth: 0.5))
-        .shadow(color: .black.opacity(0.2), radius: 10, y: 4)
+        // Dark glass in either appearance, as a sign over the map reads best: white text, and
+        // the tint in its night shade.
+        .glassEffect(.regular.tint(.black.opacity(0.55)), in: .rect(cornerRadius: 24))
+        .environment(\.colorScheme, .dark)
         .padding(.horizontal, 10)
+        // A sign over the map: past this size it would cover the map it describes.
+        .dynamicTypeSize(...DynamicTypeSize.accessibility2)
         // With no status bar above (the Duo's cover) the banner would touch the top edge.
         .padding(.top, router.hasNoTopInset ? 10 : 2)
         .accessibilityElement(children: .combine)
@@ -64,7 +71,7 @@ struct GuidanceBanner: View {
         Group {
             if leg.mode.isTransit {
                 Image(systemName: leg.mode.symbol)
-                    .foregroundStyle((leg.lineColor?.luminance ?? 0) < 0.6 ? Color.white : Theme.navy)
+                    .foregroundStyle((leg.lineColor?.luminance ?? 0) < 0.6 ? Color.white : Color.black)
                     .background(Circle().fill(leg.lineColor.map(Color.init) ?? .gray).frame(width: 50, height: 50))
                     .overlay(Circle().strokeBorder(.white.opacity(0.6), lineWidth: 1.5).frame(width: 50, height: 50))
             } else {
@@ -91,10 +98,13 @@ struct GuidanceBanner: View {
             } else {
                 Text("Get off at \(leg.toName)")
             }
-        } else if let guidance = trip.guidance {
-            Text(LiveTrip.distanceText(guidance.distance))
+        } else if let guidance = trip.guidance, let instruction = guidance.instruction {
+            // As Maps' banner: the turn in large type, how far under it.
+            Text(instruction)
+        } else if let ride = trip.nextRide {
+            Text("Walk to \(ride.fromName)")
         } else {
-            Text(leg.duration.minutesText)
+            Text("Walk to \(trip.query.destination.name)")
         }
     }
 
@@ -110,11 +120,10 @@ struct GuidanceBanner: View {
             let minutes = max(0, Int(arrival.timeIntervalSince(trip.now) / 60))
             let when = minutes == 0 ? "Next stop" : "In \(minutes) min, at \(arrival.clock)"
             // The train you're on, once Go knows which, not the one the plan had.
-            return trip.yourDeparture.map { "On the \($0.expected.clock): \(when.prefix(1).lowercased() + when.dropFirst())" } ?? when
+            return trip.yourDeparture.map { "On the \($0.expected.clock), \(when.prefix(1).lowercased() + when.dropFirst())" } ?? when
         }
-        if let instruction = trip.guidance?.instruction { return instruction }
-        if let ride = trip.nextRide { return "Walk to \(ride.fromName)" }
-        return "Walk to \(trip.query.destination.name)"
+        if let guidance = trip.guidance, guidance.instruction != nil { return "In \(LiveTrip.distanceText(guidance.distance))" }
+        return "\(leg.duration.minutesText) walk"
     }
 
     /// What comes after this step.
@@ -171,7 +180,7 @@ struct LiveGuide: View {
                 notice("Next \(LinePill.shortName(next.line)) at \(next.expected.clock)" + (next.arrivalThere.map { ", reaching \(trip.leg.toName) at \($0.clock)" } ?? ""),
                        symbol: "arrow.clockwise", tint: Theme.warning)
             } else if trip.position == nil {
-                notice("Waiting for your location. Steps still move on with the timetable.", symbol: "location.slash", tint: .secondary)
+                notice("Waiting for your location", symbol: "location.slash", tint: .secondary)
             }
 
             if let watch = trip.busWatch, trip.nextRide != nil || trip.isWaiting {
@@ -183,7 +192,8 @@ struct LiveGuide: View {
             if trip.canFindFaster {
                 Button("Find a faster way", systemImage: "arrow.triangle.branch") { trip.findFaster() }
                     .font(.subheadline.weight(.semibold))
-                    .buttonStyle(.borderless)
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
                     .tint(Theme.tint)
                     .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             }
@@ -223,7 +233,6 @@ struct LiveGuide: View {
 
     @ViewBuilder private var stepButton: some View {
             if let step = trip.manualStep {
-                VStack(alignment: .leading, spacing: 6) {
                     Button { trip.take(step) } label: {
                         Label(title(step), systemImage: symbol(step))
                             .font(.subheadline.weight(.semibold))
@@ -234,12 +243,6 @@ struct LiveGuide: View {
                     // On a table the flat half is the control surface: a bigger target.
                     .controlSize(router.inTablePose ? .large : .regular)
                     .accessibilityHint("Moves Go on to the next step")
-                    if !stepLeads {
-                        Text("Or tap any step below to jump to it.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
             }
     }
 
@@ -282,7 +285,7 @@ struct LiveGuideHeader: View {
                 Text("Arrive \(trip.eta.clock)")
                     .font(.title.weight(.semibold))
                     .monospacedDigit()
-                    .lineLimit(1)
+                    .lineLimit(2)
                     .minimumScaleFactor(0.8)
                     .contentTransition(.numericText())
                     .accessibilityAddTraits(.isHeader)
@@ -296,19 +299,24 @@ struct LiveGuideHeader: View {
                     .buttonBorderShape(.circle)
                     .controlSize(.large)
                     .tint(Theme.ink)
+                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                // Filled red with white text, as Maps' End.
                 Button("End", role: .destructive, action: onEnd)
                     .fontWeight(.semibold)
-                    .foregroundStyle(Theme.warning)
-                    .buttonStyle(.glass(.regular.tint(Theme.warning.opacity(0.18))))
+                    .foregroundStyle(.white)
+                    .buttonStyle(.glassProminent)
+                    .tint(.red)
                     .buttonBorderShape(.capsule)
                     .controlSize(.large)
                     .accessibilityHint("Stops following the journey")
+                    // Bar buttons, as the system sizes them: "End" whole at every text size.
+                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
             }
             Text(detail)
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .monospacedDigit()
-                .lineLimit(1)
+                .lineLimit(3)
                 .minimumScaleFactor(0.85)
         }
         // Keyed to the clock as shown: a walk moves the estimate by seconds every tick.
@@ -388,8 +396,8 @@ private struct ConnectionCard: View {
             return minutes > 0 ? "\(minutes) min later at \(destination)" : "\(-minutes) min sooner at \(destination)"
         }
         switch (change, missed.losesConnection, later) {
-        case let (change?, true, later?): return "\(next), but then you'd miss \(change): \(later)."
-        case let (change?, true, nil): return "\(next), but then you'd miss \(change)."
+        case let (change?, true, later?): return "\(next). It misses \(change), so you'd be \(later)."
+        case let (change?, true, nil): return "\(next). It misses \(change)."
         case let (change?, false, _) where (missed.cost ?? 0) == 0:
             return "\(next) and still makes \(change), so you'd arrive no later."
         case let (_, _, later?): return "\(next), \(later)."

@@ -23,8 +23,9 @@ struct DepartureStrip: View {
         case .loading, nil:
             HStack(spacing: 6) {
                 ProgressView().controlSize(.mini)
-                Text("Checking departures…").font(.caption).foregroundStyle(.secondary)
             }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Checking departures")
             .frame(minHeight: 44, alignment: .leading)
         }
     }
@@ -99,6 +100,8 @@ struct DepartureStrip: View {
     }
 }
 
+/// One departure in the strip: its time and what it means against yours. Plain text, as Maps
+/// lists departures; yours sits in a wash of the tint.
 private struct Tick: View {
     var departure: Departure
     var caption: String
@@ -106,10 +109,6 @@ private struct Tick: View {
     var isGone: Bool
     @ScaledMetric(relativeTo: .footnote) private var width = 44
     @ScaledMetric(relativeTo: .footnote) private var height = 40
-    @Environment(\.colorScheme) private var colorScheme
-
-    /// At night a wash of gold over navy turns olive, so yours is solid gold with navy text.
-    private var onGold: Bool { isPlanned && colorScheme == .dark }
 
     var body: some View {
         VStack(spacing: 1) {
@@ -117,16 +116,16 @@ private struct Tick: View {
                 .font(.footnote.weight(isPlanned ? .bold : .medium))
                 .monospacedDigit()
                 .strikethrough(departure.isCancelled)
-                .foregroundStyle(departure.isLate || departure.isCancelled
-                                 ? (onGold ? Color(red: 0.55, green: 0.12, blue: 0) : Theme.warning)
-                                 : (onGold ? Theme.navy : Theme.ink))
+                .foregroundStyle(departure.isLate || departure.isCancelled ? Theme.warning : isPlanned ? Theme.tint : Theme.ink)
             Text(caption)
                 .font(.caption2.weight(isPlanned ? .semibold : .regular))
-                .foregroundStyle(onGold ? AnyShapeStyle(Theme.navy) : isPlanned ? AnyShapeStyle(Theme.ink) : AnyShapeStyle(.secondary))
+                .foregroundStyle(isPlanned ? AnyShapeStyle(Theme.tint) : AnyShapeStyle(.secondary))
         }
-        .frame(width: width, height: height)
-        .background(isPlanned ? Theme.gold.opacity(onGold ? 1 : 0.32) : Theme.ink.opacity(0.045), in: .rect(cornerRadius: 9))
-        .opacity(isGone && !isPlanned ? 0.5 : 1)
+        .frame(minWidth: width, minHeight: height)
+        .background {
+            if isPlanned { RoundedRectangle(cornerRadius: 9).fill(Theme.tint.opacity(0.14)) }
+        }
+        .opacity(isGone && !isPlanned ? 0.7 : 1)
         .accessibilityElement(children: .combine)
     }
 }
@@ -157,10 +156,6 @@ struct BoardSheet: View {
                                 if let id = board.plannedID { reader.scrollTo(id, anchor: .center) }
                             }
                         }
-                        Text("Times from Transitous (open timetables), live where marked. Each row shows when it reaches \(leg.toName).")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 4)
                     case .failed(let reason):
                         note(reason)
                     case .loading, nil:
@@ -172,7 +167,6 @@ struct BoardSheet: View {
             }
         }
         .scrollIndicators(.hidden)
-        .background(Theme.paper)
         .navigationTitle("Departures")
         .lowRestBar()
         .navigationBarTitleDisplayMode(.inline)
@@ -184,7 +178,7 @@ struct BoardSheet: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(departures.board(leg)?.value?.stopName ?? leg.fromName)
-                .font(Theme.title(.title2))
+                .font(.title2.weight(.bold))
             HStack(spacing: 6) {
                 LinePill(leg: leg, compact: true)
                 Text("and anything else stopping at \(leg.toName)")
@@ -251,7 +245,6 @@ private struct BoardRow: View {
     var now: Date
     var difference: TimeInterval?
     var destination: String
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(Router.self) private var router
     @Environment(\.boardIsNarrow) private var boardIsNarrow
 
@@ -308,7 +301,7 @@ private struct BoardRow: View {
                         .foregroundStyle(departure.isCancelled ? Theme.warning : Theme.ink)
                 }
                 if isPlanned {
-                    Text("Yours").font(.caption.weight(.semibold)).foregroundStyle(Theme.goldInk)
+                    Text("Yours").font(.caption.weight(.semibold)).foregroundStyle(Theme.tint)
                 } else if let difference, !departure.isCancelled {
                     Text(difference.signedMinutesText).font(.caption).foregroundStyle(.secondary)
                 }
@@ -317,19 +310,9 @@ private struct BoardRow: View {
         .padding(.horizontal, 12)
         .frame(minHeight: 60)
         .background {
-            if isPlanned {
-                // A gold wash over navy turns olive, so at night yours gets a gold edge instead.
-                if colorScheme == .dark {
-                    RoundedRectangle(cornerRadius: 12)
-                        .fill(Theme.gold.opacity(0.07))
-                        .stroke(Theme.goldInk.opacity(0.7), lineWidth: 1)
-                        .padding(3)
-                } else {
-                    Theme.gold.opacity(0.18)
-                }
-            }
+            if isPlanned { RoundedRectangle(cornerRadius: 12).fill(Theme.tint.opacity(0.12)).padding(3) }
         }
-        .opacity(isGone && !isPlanned ? 0.5 : 1)
+        .opacity(isGone && !isPlanned ? 0.7 : 1)
         .accessibilityElement(children: .combine)
     }
 

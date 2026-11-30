@@ -18,7 +18,8 @@ struct RootView: View {
                     // Wide open on a Duo the next turn sits over the map it describes, on the
                     // half beside the pane, off the fold.
                     GuidanceBanner(trip: trip)
-                        .padding(.leading, router.foldX ?? 0)
+                        // Wide open, clear of the crease, as a panel on the map half is.
+                        .padding(.leading, router.foldX.map { $0 + 14 } ?? 0)
                         // On the Duo's cover it stops at the column: the camera, the clock and its pill sit
                         // there at this height, and the pill would cut into the banner's foot.
                         // With the sheet at full height over the map it would show only at its corners.
@@ -40,13 +41,15 @@ struct RootView: View {
                             }
                         }
                 }
-                .foregroundStyle(Theme.ink)
                 .overlay { PaneCovers() }
+                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { router.sheetTop = $0 }
+                // Frosted enough that text reads over a busy map in either appearance, as Maps'
+                // sheet does; Reduce Transparency and Increase Contrast make it more solid still.
+                .presentationBackground(.regularMaterial)
                 // A rest the person drags to is remembered; one a page asks for is not.
                 .presentationDetents(router.detents, selection: Binding { router.detent } set: { router.picked($0) })
                 // Wide open the sheet is a pane beside the map, which stays live at every height.
                 .presentationBackgroundInteraction(.enabled(upThrough: router.tallestOverMap))
-                .presentationBackground(Theme.paper)
                 .interactiveDismissDisabled()
                 // Wide open on a Duo: the sheet on the leading half, the map on the other.
                 .sheetBesideFold(.leading, foldX: router.foldX)

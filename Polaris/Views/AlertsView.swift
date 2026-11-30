@@ -31,13 +31,13 @@ struct AlertsView: View {
         Form {
             if store.alerts.isEmpty {
                 Section {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Hear about trouble before you leave").font(.headline)
-                        Text("Add the lines you take most days, from where you get on to where you get off, and when you travel. If TfL reports a closure or delays on that stretch, you'll get a notification that comes through a Focus.")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(.vertical, 4)
+                    ContentUnavailableView("No lines yet", systemImage: "bell.badge")
+                        .listRowBackground(Color.clear)
+                }
+                Section {
+                    Button("Add a line", systemImage: "plus") { editing = RouteAlert() }
+                        .formButton()
+                        .disabled(!store.isConfigured)
                 }
             } else {
                 Section {
@@ -49,6 +49,9 @@ struct AlertsView: View {
                         }
                     }
                     .onDelete { offsets in offsets.map { store.alerts[$0].id }.forEach(store.delete) }
+                    Button("Add a line", systemImage: "plus") { editing = RouteAlert() }
+                        .formButton()
+                        .disabled(!store.isConfigured)
                 } header: {
                     Text("Your lines")
                 } footer: {
@@ -60,25 +63,28 @@ struct AlertsView: View {
                 }
             }
 
-            Section {
-                Button("Add a line", systemImage: "plus") { editing = RouteAlert() }
-                    .formButton()
-                    .disabled(!store.isConfigured)
-                    // Drawn off plainly: in a pane the disabled style alone can read as live.
-                    .opacity(store.isConfigured ? 1 : 0.45)
-            } footer: {
-                if !store.isConfigured {
-                    Text("Alerts need a server to watch TfL while Polaris is closed, and this phone isn't set up with one. Enter its address and token in Settings, under Alerts server; the README says how to run your own.")
+            // The server, as a row with what's in use: the way to set one up, in place of the
+            // paragraph that used to say where to find it. Always there, so applying a server
+            // on its page doesn't take the page away before its note is read.
+            Group {
+                Section {
+                    NavigationLink {
+                        AlertServerPage()
+                    } label: {
+                        LabeledContent {
+                            Text(store.server.map { $0.isBuiltIn ? "Built in" : $0.label } ?? "Not set")
+                        } label: {
+                            Label {
+                                Text(store.isConfigured ? "Alerts server" : "Connect alerts server")
+                            } icon: {
+                                SettingsIcon(symbol: "antenna.radiowaves.left.and.right", color: .gray)
+                            }
+                        }
+                    }
                 }
             }
 
             if !store.alerts.isEmpty, store.isConfigured { notifications }
-
-            Section {
-                Text("Polaris checks TfL every two minutes during the times you set, and tells you once per disruption, again if it gets worse, and when good service is back. Closures and delays are Time Sensitive; minor delays and planned works are ordinary notifications. Planned works for the next day come the evening before, at 7 pm.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            }
         }
         .navigationTitle("Alerts")
         .navigationBarTitleDisplayMode(.inline)
@@ -219,5 +225,21 @@ struct AlertIssueRow: View {
             }
         }
         .padding(.vertical, 2)
+    }
+}
+
+/// The alerts server on a page of its own, reached from Alerts when none is set: the same
+/// fields as in Settings.
+struct AlertServerPage: View {
+    @State private var draft = AlertServerDraft()
+    @FocusState private var focus: String?
+
+    var body: some View {
+        Form { AlertServerSection(draft: draft, focus: $focus, showsHeader: false) }
+            .listSectionSpacing(.compact)
+            .navigationTitle(SetupItem.alerts.title)
+            .navigationBarTitleDisplayMode(.inline)
+            // Typing, it stays a sheet across a fold, as Settings does.
+            .keepsSheetWhenUnfolded(focus != nil)
     }
 }

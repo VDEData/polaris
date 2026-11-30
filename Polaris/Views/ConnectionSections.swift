@@ -15,33 +15,33 @@ enum SetupItem {
         }
     }
 
-    /// What it gives you.
-    var purpose: String {
+    /// What a person couldn't guess from the row: only where there is something. Google's says
+    /// how to keep a key from running up a bill on someone else's use.
+    var note: String? {
         switch self {
-        case .google: "Adds Google's routes and fares to every search."
-        case .tfl: "TfL answers without one; a key lifts its limit of 50 requests a minute."
-        case .alerts: "Needed for alerts on your lines: a small server of your own watches TfL while Polaris is closed and sends the notifications."
-        case .contact: "Transitous is run by volunteers and asks apps to say who to reach about their requests. Blank sends this build's contact, or Polaris's project page if it has none."
+        case .google: "Restrict it to iOS apps and the Routes API, with a daily cap."
+        case .tfl: "Optional. Lifts TfL's rate limit."
+        case .alerts: nil
+        case .contact: "Transitous asks who to contact about requests."
         }
     }
 
-    /// Where to get it.
-    var source: String {
+    /// Where to get it or how to set it up; the steps themselves are on that page.
+    var link: (title: String, url: URL)? {
         switch self {
-        case .google: "From console.cloud.google.com: enable the Routes API, then create a key limited to iOS apps and the Routes API, with a daily cap."
-        case .tfl: "Free from api-portal.tfl.gov.uk."
-        case .alerts: "Run polaris-alerts on Cloudflare's free plan; the README shows how. Enter its address and APP_TOKEN."
-        case .contact: "Your email address or a web page of yours."
+        case .google: ("Get a key", URL(string: "https://console.cloud.google.com/apis/library/routes.googleapis.com")!)
+        case .tfl: ("Get a key", URL(string: "https://api-portal.tfl.gov.uk")!)
+        case .alerts: ("Server setup guide", URL(string: Contact.project + "#run-your-own-alerts-server")!)
+        case .contact: nil
         }
     }
 
-    /// What it is for, that it's optional, and where to get it, as a section footer.
-    var caption: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(purpose)
-            Text("Optional. \(source)").foregroundStyle(.secondary)
-        }
+    /// The link as a row of its own section, so it's a row like any other.
+    @ViewBuilder var linkRow: some View {
+        if let link { Link(link.title, destination: link.url) }
     }
+
+    var footer: some View { Text(note ?? "") }
 }
 
 /// Google, TfL, the alerts server and the Transitous contact, as Form sections.
@@ -53,12 +53,14 @@ struct ConnectionSections: View {
     var body: some View {
         @Bindable var settings = settings
         Section {
-            KeyField(title: SetupItem.google.title, text: $settings.googleKeyOverride, hasBuiltIn: settings.hasBuiltInGoogleKey, focus: focus)
-        } footer: { SetupItem.google.caption }
+            KeyField(title: "Google key", text: $settings.googleKeyOverride, hasBuiltIn: settings.hasBuiltInGoogleKey, focus: focus)
+            SetupItem.google.linkRow
+        } footer: { SetupItem.google.footer }
 
         Section {
-            KeyField(title: SetupItem.tfl.title, text: $settings.tflKeyOverride, hasBuiltIn: settings.hasBuiltInTfLKey, focus: focus)
-        } footer: { SetupItem.tfl.caption }
+            KeyField(title: "TfL key", text: $settings.tflKeyOverride, hasBuiltIn: settings.hasBuiltInTfLKey, focus: focus)
+            SetupItem.tfl.linkRow
+        } footer: { SetupItem.tfl.footer }
 
         AlertServerSection(draft: draft, focus: focus)
 
@@ -76,11 +78,12 @@ struct ConnectionSections: View {
             }
         } header: {
             Text(SetupItem.contact.title)
-        } footer: { SetupItem.contact.caption }
+        } footer: { SetupItem.contact.footer }
     }
 }
 
-/// A key: kept in the Keychain as it is typed, beating any built into the app.
+/// A key as a standard row: its name, and the field on the right whose placeholder says what's in
+/// use ("Not set", or the one built into this app). Kept in the Keychain as it is typed.
 struct KeyField: View {
     var title: String
     @Binding var text: String
@@ -88,17 +91,13 @@ struct KeyField: View {
     var focus: FocusState<String?>.Binding
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            SecureField(title, text: $text)
+        LabeledContent(title) {
+            SecureField(title, text: $text, prompt: Text(hasBuiltIn ? "Built in" : "Not set"))
                 .focused(focus, equals: title)
                 .textContentType(.oneTimeCode)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
-            if text.isEmpty {
-                Text(hasBuiltIn ? "Using the key built into this app" : "Not set")
-                    .font(.caption)
-                    .foregroundStyle(hasBuiltIn ? Theme.live : .secondary)
-            }
+                .multilineTextAlignment(.trailing)
         }
     }
 }
@@ -165,6 +164,8 @@ struct AlertServerSection: View {
     @Environment(AlertStore.self) private var store
     @Bindable var draft: AlertServerDraft
     var focus: FocusState<String?>.Binding
+    /// Off on the server's own page, whose title already says it.
+    var showsHeader = true
 
     private static let urlField = "alerts-url", tokenField = "alerts-token"
 
@@ -173,6 +174,11 @@ struct AlertServerSection: View {
         .onChange(of: draft.url) { draft.problem = nil }
         .onChange(of: draft.token) { draft.problem = nil }
         .onAppear { draft.load(from: store) }
+        // Applied from another screen (Alerts' server page, Settings): this copy follows, rather
+        // than holding the old values and offering to put them back.
+        .onChange(of: [store.enteredURL, store.server?.label ?? "", store.server?.token ?? ""]) {
+            if !draft.working { draft.reset(to: store) }
+        }
     }
 
     @ViewBuilder private var sections: some View {
@@ -185,14 +191,16 @@ struct AlertServerSection: View {
                 .submitLabel(.next)
                 .onSubmit { focus.wrappedValue = Self.tokenField }
         } header: {
-            Text(SetupItem.alerts.title)
+            if showsHeader { Text(SetupItem.alerts.title) }
         } footer: {
-            SetupItem.alerts.caption
+            SetupItem.alerts.footer
         }
         // The token in a section of its own: a SecureField in the same group as an address is
         // taken for a login, and iOS offers to save the pair as a password.
         Section {
-            SecureField("Token", text: $draft.token)
+            // Its own name in the field: a "Token" header over it made iOS take address and token
+            // for a login and offer to save them as a password.
+            SecureField("Token", text: $draft.token, prompt: Text("Token from your server"))
                 .focused(focus, equals: Self.tokenField)
                 .textContentType(.oneTimeCode)
                 .textInputAutocapitalization(.never)
@@ -220,16 +228,18 @@ struct AlertServerSection: View {
             VStack(alignment: .leading, spacing: 6) {
                 if let problem = draft.problem { Text(problem).foregroundStyle(Theme.warning) }
                 if let note = draft.note { Text(note).foregroundStyle(Theme.warning) }
-                Text(summary)
+                if let summary { Text(summary) }
             }
         }
+        Section { SetupItem.alerts.linkRow }
     }
 
-    private var summary: String {
+    /// Which server is in use; nothing while none is (the section's note says it's needed).
+    private var summary: String? {
         switch store.server {
-        case let server? where server.isBuiltIn: "Using the server built into this app. Enter another to use your own instead."
-        case let server?: "Using \(server.label). Its token and this phone's secret for it are kept in the Keychain."
-        case nil: "Alerts are off until a server is set."
+        case let server? where server.isBuiltIn: "Using the server built into this app"
+        case let server?: "Using \(server.label)"
+        case nil: nil
         }
     }
 }

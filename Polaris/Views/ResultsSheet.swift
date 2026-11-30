@@ -3,7 +3,7 @@ import SwiftUI
 /// Every source's journeys, merged and ranked, filling in as each one answers.
 /// The trip itself (from, to, when) is edited in place at the top.
 struct ResultsSheet: View {
-    @State var query: JourneyQuery
+    @State private var query: JourneyQuery
 
     @Environment(AppSettings.self) private var settings
     @Environment(Router.self) private var router
@@ -12,15 +12,15 @@ struct ResultsSheet: View {
     @Environment(DepartureStore.self) private var departures
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var model = SearchModel()
-    /// The trip as last searched, before Current Location was resolved.
-    @State private var searched: JourneyQuery?
+    /// Which trip the routes are for, and whether a newer one is waiting to be searched.
+    @State private var run = RouteSearchRun()
+    /// The page as it was opened, to find it in the stack.
+    private let opened: JourneyQuery
     @State private var showMore = false
-    @State private var showFilters = false
+    /// Options' state: here, so a fold that rebuilds the sheet as a panel keeps it.
+    @State private var options: RouteOptionsModel?
     @State private var showSources = false
     @State private var editing: Edit?
-    @State private var timeSheet: TimeKind?
-    /// The time on the wheel, kept here so a fold moving it between sheet and panel doesn't reset it.
-    @State private var timeDraft = Date.now
     /// Pages under the top one stay alive; only the top one drives the map.
     @State private var isOnTop = false
     #if DEBUG
@@ -32,48 +32,52 @@ struct ResultsSheet: View {
         var id: Self { self }
     }
 
-    enum TimeKind: Identifiable {
-        case depart, arrive
-        var id: Self { self }
-    }
-
     /// A shallow sheet (the Duo's cover, wide open, or turned tall with the map above the fold):
-    /// the trip takes one row and notices keep to their headline, so the best route is in view.
+    /// the trip takes one row, so the best route is in view.
     private var isTight: Bool { router.sheetIsShallow && !typeSize.isAccessibilitySize }
 
-    /// On a shallow sheet below its full height (the Duo's cover, or tall with the map above),
-    /// notices fold into one row: three headlines pushed every route out of view.
-    private var summarisesNotices: Bool { isTight && router.foldX == nil && router.detent != .large }
-
     private var ranked: JourneyRanker.Ranked {
-        JourneyRanker.rank(model.journeys, arriveBy: query.time.isArriveBy, sort: settings.sortOrder, filter: settings.routeFilter)
+        var journeys = model.journeys
+        #if DEBUG
+        if Demo.addsFares { journeys = journeys.map { var journey = $0; journey.fare = journey.fare ?? "£3.10"; return journey } }
+        #endif
+        return JourneyRanker.rank(journeys, arriveBy: query.time.isArriveBy, sort: settings.sortOrder, filter: settings.routeFilter)
+    }
+
+    init(query: JourneyQuery) {
+        _query = State(initialValue: query)
+        opened = query
     }
 
     var body: some View {
         let ranked = ranked
         let reference = reference(ranked)
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                if isTight { compactTripEditor } else { tripEditor }
-                controls
-                statusLine(ranked)
+            VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 8) {
+                    if isTight { compactTripEditor } else { tripEditor }
+                    optionsRow
+                    // While routes fill in, or when a source failed, say so up here.
+                    if statusLeads { statusLine(ranked) }
+                }
+                // The best route first, then what's reported on these lines folded into one row
+                // (it opens on a tap), then the rest: the best way is always in the first screenful.
+                if let lead = ranked.top.first { routeCard(lead, isLead: true, reference: reference) }
                 let notices = notices(ranked)
-                if !notices.isEmpty { NoticeList(notices: notices, headlinesOnly: isTight, summarised: summarisesNotices) }
-                // On a shallow sheet Apple's estimate follows the routes it is compared with, so
-                // the best route stays in view.
-                if !isTight { appleHintIfQuicker(reference) }
-                if !ranked.top.isEmpty { routeGroup(ranked.top, reference: reference, leadFirst: true) }
-                if isTight { appleHintIfQuicker(reference) }
+                if !notices.isEmpty { NoticeList(notices: notices) }
+                ForEach(ranked.top.dropFirst()) { routeCard($0, isLead: false, reference: reference) }
+                appleHintIfQuicker(reference)
                 if !ranked.more.isEmpty { moreSection(ranked.more, reference: reference) }
                 if ranked.hidden > 0 { hiddenNote(ranked.hidden, all: ranked.top.isEmpty && ranked.more.isEmpty) }
-                if ranked.top.isEmpty && ranked.hidden == 0 && !model.isSearching { emptyState }
+                if ranked.top.isEmpty && ranked.hidden == 0 && !isAsking { emptyState }
+                // Settled: how many and from whom, at the foot, with the sources behind it.
+                if !statusLeads { statusLine(ranked) }
             }
             .padding(.horizontal, 16)
             .padding(.bottom, 30)
             .animation(.snappy, value: ranked)
         }
         .scrollIndicators(.hidden)
-        .background(Theme.paper)
         .navigationTitle("Routes")
         .lowRestBar()
         .navigationBarTitleDisplayMode(.inline)
@@ -93,24 +97,23 @@ struct ResultsSheet: View {
                 }
             }
         }
-        // Sheets on a phone. Wide open on a Duo, filters and the time dock on the map half,
-        // beside the list they change, and search is a page over the pane.
-        .mapPanel(isPresented: $showFilters, id: "filters", height: 400) {
-            FilterSheet().presentationDetents([.medium, .large])
+        // A sheet on a phone. Wide open on a Duo, Options docks on the map half, beside the list
+        // it changes, and search is a page over the pane.
+        .mapPanel(isPresented: optionsShown, id: "options", height: 520, reservesMap: false) {
+            if let options { RouteOptionsSheet(model: options).presentationDetents([.medium, .large]) }
         }
         .paneSheet(item: $editing, id: "results-place") { field in
             PlaceSearchView(title: field == .origin ? "From" : "To", allowsCurrentLocation: true, showsTravelTimes: field == .destination) { place in
                 if field == .origin { query.origin = place } else { query.destination = place }
             }
         }
-        .mapPanel(item: $timeSheet, id: "time", height: 310) { kind in
-            TimePickerSheet(kind: kind, date: $timeDraft) { date in
-                query.time = kind == .depart ? .departAt(date) : .arriveBy(date)
-            }
-            .presentationDetents([.medium])
+        .refreshable { await search(again: true) }
+        .task(id: query) { await search() }
+        // A route opened with Options up (the panel stays beside the list on the open Duo): the
+        // time chosen applies, as closing Options would.
+        .onChange(of: router.path.count) { old, new in
+            if new > old, isOnStack { options?.dismissed(pageStays: true, applyingTo: &query) }
         }
-        .refreshable { await search() }
-        .task(id: query) { if searched != query { await search() } }
         .onAppear {
             isOnTop = true
             scene.showResults(ranked.top.map(\.journey))
@@ -132,26 +135,70 @@ struct ResultsSheet: View {
 
     /// Searches from where you are now when the trip starts (or ends) at Current
     /// Location: the fix saved with the trip may be from before you moved.
-    private func search() async {
-        searched = query
-        var resolved = query
-        if query.origin.isCurrentLocation || query.destination.isCurrentLocation, let here = try? await location.current() {
-            if resolved.origin.isCurrentLocation { resolved.origin.coordinate = here }
-            if resolved.destination.isCurrentLocation { resolved.destination.coordinate = here }
+    private func search(again: Bool = false) async {
+        await run.run(query, again: again) { trip in
+            var resolved = trip
+            if trip.origin.isCurrentLocation || trip.destination.isCurrentLocation, let here = try? await location.current() {
+                if resolved.origin.isCurrentLocation { resolved.origin.coordinate = here }
+                if resolved.destination.isCurrentLocation { resolved.destination.coordinate = here }
+            }
+            return resolved
+        } start: { resolved in
+            model.search(resolved, settings: settings)
         }
-        model.search(resolved, settings: settings)
+    }
+
+    /// Asking: the trip changed and its search hasn't started, or sources are still answering.
+    private var isAsking: Bool { run.isWaiting || model.isSearching }
+
+    /// This page is still in the stack (not popped with Back).
+    private var isOnStack: Bool { router.path.contains(.results(opened)) }
+
+    /// Still asking, or a source didn't answer: worth seeing before the routes.
+    private var statusLeads: Bool {
+        isAsking || ProviderID.allCases.contains { provider in
+            if case .failed = model.statuses[provider] { true } else { false }
+        }
+    }
+
+    private func openOptions() {
+        let model = options ?? RouteOptionsModel(settings: settings)
+        model.show(current: query.time)
+        options = model
+    }
+
+    /// Up while the model says so; closed by Done, a swipe or the panel closing, which applies the time.
+    private var optionsShown: Binding<Bool> {
+        Binding { options?.isShowing ?? false } set: { shown in
+            guard !shown else { return }
+            options?.dismissed(pageStays: isOnStack, applyingTo: &query)
+        }
     }
 
     // MARK: Trip
 
     private var tripEditor: some View {
-        ZStack(alignment: .trailing) {
-            VStack(spacing: 0) {
-                placeRow(label: "From", place: query.origin, isStart: true) { editing = .origin }
-                Divider().padding(.leading, 44)
-                placeRow(label: "To", place: query.destination, isStart: false) { editing = .destination }
+        Group {
+            if typeSize.isAccessibilitySize {
+                // At the largest sizes the names wrap and the swap button gets its own line,
+                // rather than sitting over them.
+                VStack(alignment: .leading, spacing: 0) {
+                    placeRow(label: "From", place: query.origin, isStart: true) { editing = .origin }
+                    Divider().padding(.leading, 44)
+                    placeRow(label: "To", place: query.destination, isStart: false) { editing = .destination }
+                    Divider().padding(.leading, 44)
+                    swapButton.padding(12)
+                }
+            } else {
+                ZStack(alignment: .trailing) {
+                    VStack(spacing: 0) {
+                        placeRow(label: "From", place: query.origin, isStart: true) { editing = .origin }
+                        Divider().padding(.leading, 44)
+                        placeRow(label: "To", place: query.destination, isStart: false) { editing = .destination }
+                    }
+                    swapButton.padding(.trailing, 12)
+                }
             }
-            swapButton.padding(.trailing, 12)
         }
         .surface()
         .padding(.top, 4)
@@ -162,6 +209,7 @@ struct ResultsSheet: View {
             withAnimation(.snappy) { (query.origin, query.destination) = (query.destination, query.origin) }
         } label: {
             Image(systemName: "arrow.up.arrow.down").font(.subheadline.weight(.semibold))
+                .frame(width: 30, height: 30)
         }
         .buttonStyle(.bordered)
         .buttonBorderShape(.circle)
@@ -230,9 +278,9 @@ struct ResultsSheet: View {
                 .frame(width: 20)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(label).font(.caption).foregroundStyle(.secondary)
-                    Text(place.name).font(.body.weight(.medium)).lineLimit(1)
+                    Text(place.name).font(.body.weight(.medium)).lineLimit(typeSize.isAccessibilitySize ? 4 : 1)
                 }
-                Spacer(minLength: 56)
+                Spacer(minLength: typeSize.isAccessibilitySize ? 0 : 56)
             }
             .padding(.horizontal, 12)
             .frame(minHeight: 56)
@@ -243,98 +291,47 @@ struct ResultsSheet: View {
         .accessibilityHint("Change")
     }
 
-    private var controls: some View {
-        // In a row while the labels fit whole; stacked, full width, where they don't. Where there
-        // is room the row is measured with the widest time label under it, so changing the time
-        // doesn't flip the layout; in a column too narrow for that (the folded Duo) the row stays
-        // while the current label fits, rather than giving up a row of the first screenful.
-        ViewThatFits(in: .horizontal) {
-            ZStack(alignment: .leading) {
-                controlRow(timeLabel: "Arrive by 00:00").hidden().accessibilityHidden(true)
-                controlRow(timeLabel: timeLabel)
+    /// The choices that shape the list, in a line, and the one button that changes them, as Maps
+    /// keeps them behind Options. Side by side while they fit; the line above the button where
+    /// they don't (large text).
+    private var optionsRow: some View {
+        let summary = RouteOptions.summary(time: query.time, sort: settings.sortOrder, filters: settings.routeFilter.activeCount)
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                optionsSummary(summary).lineLimit(1)
+                Spacer(minLength: 8)
+                optionsButton
             }
-            controlRow(timeLabel: timeLabel)
-            VStack(spacing: 8) {
-                timeMenu(stacked: true)
-                sortMenu(stacked: true)
-                filtersButton(stacked: true)
+            VStack(alignment: .leading, spacing: 6) {
+                optionsSummary(summary)
+                optionsButton
             }
         }
-        .buttonStyle(.bordered)
-        .tint(Theme.tint)
+        .padding(.horizontal, 4)
     }
 
-    private func controlRow(timeLabel: String) -> some View {
-        HStack(spacing: 8) {
-            timeMenu(label: timeLabel)
-            sortMenu()
-            Spacer(minLength: 0)
-            filtersButton()
+    private func optionsSummary(_ summary: String) -> some View {
+        Button { openOptions() } label: {
+            Label(summary, systemImage: query.time == .leaveNow ? "clock" : "clock.badge")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .frame(minHeight: 44, alignment: .leading)
+                .contentShape(.rect)
         }
+        .buttonStyle(.plain)
+        .accessibilityHint("Opens Options")
     }
 
-    /// The current choice carries the menu's checkmark. Toggles rather than a picker, so
-    /// choosing Depart at or Arrive by again still opens the time to change it.
-    private func timeMenu(label: String? = nil, stacked: Bool = false) -> some View {
-        Menu {
-            Toggle("Leave now", systemImage: "clock", isOn: Binding {
-                query.time == .leaveNow
-            } set: { _ in
-                query.time = .leaveNow
-            })
-            Toggle("Depart at…", systemImage: "arrow.right.circle", isOn: Binding {
-                if case .departAt = query.time { true } else { false }
-            } set: { _ in
-                pickTime(.depart)
-            })
-            Toggle("Arrive by…", systemImage: "flag.checkered", isOn: Binding {
-                query.time.isArriveBy
-            } set: { _ in
-                pickTime(.arrive)
-            })
-        } label: {
-            controlLabel(label ?? timeLabel, systemImage: "clock", stacked: stacked)
+    private var optionsButton: some View {
+        Button { openOptions() } label: {
+            Label("Options", systemImage: "slider.horizontal.3")
+                .font(.subheadline.weight(.semibold))
+                .frame(minHeight: 30)
+                .contentShape(.capsule)
         }
-    }
-
-    private func sortMenu(stacked: Bool = false) -> some View {
-        @Bindable var settings = settings
-        return Menu {
-            Picker("Sort", selection: $settings.sortOrder) {
-                ForEach(SortOrder.allCases) { Text($0.label).tag($0) }
-            }
-        } label: {
-            controlLabel(settings.sortOrder.label, systemImage: "arrow.up.arrow.down", stacked: stacked)
-        }
-    }
-
-    private func filtersButton(stacked: Bool = false) -> some View {
-        let active = settings.routeFilter.activeCount
-        return Button { showFilters = true } label: {
-            controlLabel(active > 0 ? "Filters · \(active)" : "Filters", systemImage: "line.3.horizontal.decrease", stacked: stacked)
-        }
-    }
-
-    private func pickTime(_ kind: TimeKind) {
-        timeDraft = query.time == .leaveNow ? .now : query.time.date
-        timeSheet = kind
-    }
-
-    /// One line in the row; stacked, as wide as the column and free to wrap.
-    private func controlLabel(_ title: String, systemImage: String, stacked: Bool = false) -> some View {
-        Label(title, systemImage: systemImage)
-            .font(.subheadline.weight(.medium))
-            .lineLimit(stacked ? nil : 1)
-            .multilineTextAlignment(.leading)
-            .frame(maxWidth: stacked ? .infinity : nil, alignment: .leading)
-    }
-
-    private var timeLabel: String {
-        switch query.time {
-        case .leaveNow: "Leave now"
-        case .departAt(let d): "Depart \(d.clock)"
-        case .arriveBy(let d): "Arrive by \(d.clock)"
-        }
+            .buttonStyle(.bordered)
+            .buttonBorderShape(.capsule)
+            .tint(Theme.tint)
     }
 
     // MARK: Status
@@ -342,19 +339,22 @@ struct ResultsSheet: View {
     private func statusLine(_ ranked: JourneyRanker.Ranked) -> some View {
         Button { showSources = true } label: {
             HStack(spacing: 10) {
-                FractalStar(size: 22, lit: [ProviderID.google, .tfl, .transitous, .apple].map { provider in
-                    if case .done = model.statuses[provider] { true } else { false }
-                })
+                // While sources are still answering, the star fills in branch by branch.
+                if isAsking {
+                    FractalStar(size: 22, lit: [ProviderID.google, .tfl, .transitous, .apple].map { provider in
+                        if case .done = model.statuses[provider] { true } else { false }
+                    })
+                }
                 Text(summary(ranked))
                     .font(.footnote)
                     .foregroundStyle(.secondary)
-                    .lineLimit(2)
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                     .multilineTextAlignment(.leading)
                 Spacer(minLength: 0)
                 Image(systemName: "info.circle").font(.footnote).foregroundStyle(.tertiary)
             }
             .padding(.horizontal, 4)
-            .frame(minHeight: 36)
+            .frame(minHeight: 44)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
@@ -365,8 +365,11 @@ struct ResultsSheet: View {
     }
 
     private func summary(_ ranked: JourneyRanker.Ranked) -> String {
-        let routes = ranked.top.count + ranked.more.count
+        // Found, filtered or not: the note under the list says how many the filters hid.
+        let routes = ranked.top.count + ranked.more.count + ranked.hidden
         let found = "\(routes) route\(routes == 1 ? "" : "s")"
+        // The trip changed and is waiting for where you are: the routes below are the old trip's.
+        if run.isWaiting { return "Finding where you are…" }
         let asking = ProviderID.allCases.filter { model.statuses[$0] == .loading }.map(\.name)
         if !asking.isEmpty {
             return (routes > 0 ? "\(found) so far · " : "") + "asking \(asking.formatted(.list(type: .and)))"
@@ -413,22 +416,18 @@ struct ResultsSheet: View {
 
     // MARK: Routes
 
-    private func routeGroup(_ options: [RouteOption], reference: Date?, leadFirst: Bool) -> some View {
-        VStack(spacing: 0) {
-            ForEach(Array(options.enumerated()), id: \.element.id) { index, option in
-                if index > 0 { Divider().padding(.leading, 16) }
-                NavigationLink(value: Page.journey(option.journey, query)) {
-                    VStack(alignment: .leading, spacing: 0) {
-                        RouteRow(option: option, isLead: leadFirst && index == 0, reference: reference, arriveBy: query.time.isArriveBy)
-                        if leadFirst, index == 0, showsLeadBoard, let ride = option.journey.transitLegs.first {
-                            leadBoard(ride)
-                        }
-                    }
+    /// One route in its own card, as Maps lists them; the whole card opens the journey.
+    private func routeCard(_ option: RouteOption, isLead: Bool, reference: Date?) -> some View {
+        NavigationLink(value: Page.journey(option.journey, query)) {
+            VStack(alignment: .leading, spacing: 0) {
+                RouteRow(option: option, isLead: isLead, reference: reference, arriveBy: query.time.isArriveBy)
+                if isLead, showsLeadBoard, let ride = option.journey.transitLegs.first {
+                    leadBoard(ride)
                 }
-                .buttonStyle(.plain)
             }
+            .surface()
         }
-        .surface()
+        .buttonStyle(.plain)
     }
 
     @ViewBuilder private func appleHintIfQuicker(_ reference: Date?) -> some View {
@@ -446,7 +445,7 @@ struct ResultsSheet: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Apple Maps estimates \(estimate.travelTime.minutesText)")
                         .font(.subheadline.weight(.semibold))
-                    Text("Quicker than anything here. Open it to see Apple's route.")
+                    Text("There by \(estimate.arrival.clock), sooner than these")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -474,7 +473,9 @@ struct ResultsSheet: View {
             }
             .buttonStyle(.borderless)
             .tint(Theme.tint)
-            if showMore { routeGroup(more, reference: reference, leadFirst: false) }
+            if showMore {
+                ForEach(more) { routeCard($0, isLead: false, reference: reference) }
+            }
         }
     }
 
@@ -487,7 +488,7 @@ struct ResultsSheet: View {
 
     private func hiddenNote(_ count: Int, all: Bool) -> some View {
         HStack {
-            Text(all ? "Every route is hidden by your filters" : "\(count) route\(count == 1 ? "" : "s") hidden by your filters")
+            Text(all ? "All \(count) route\(count == 1 ? " is" : "s are") hidden by your filters" : "\(count) route\(count == 1 ? "" : "s") hidden by your filters")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
             Spacer(minLength: 8)
@@ -499,16 +500,12 @@ struct ResultsSheet: View {
     }
 
     private var emptyState: some View {
-        VStack(spacing: 10) {
-            FractalStar(size: 44, lit: [false, false, false, false])
-            Text("No routes found").font(.headline)
-            Text("None of the sources came back with a journey. Try another app from the menu above, or check Settings.")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
+        ContentUnavailableView {
+            Label("No routes found", systemImage: "point.topleft.down.to.point.bottomright.curvepath")
+        } description: {
+            Text("Try another app or check Settings.")
         }
-        .frame(maxWidth: .infinity)
-        .padding(.top, 24)
+        .padding(.top, 8)
     }
 }
 
@@ -519,26 +516,56 @@ struct RouteRow: View {
     /// Earliest arrival on the list (or, arriving by a time, latest departure).
     var reference: Date?
     var arriveBy: Bool
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private var journey: Journey { option.journey }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                if isLead {
-                    FractalStar(size: 18)
-                        .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 2 }
+        VStack(alignment: .leading, spacing: 8) {
+            if typeSize.isAccessibilitySize {
+                // The largest sizes: duration, fare, delta and times each on a line of their own.
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        durationGroup(withDelta: false, withFare: false)
+                        Spacer(minLength: 8)
+                        chevron
+                    }
+                    if let fare = journey.fare { FareTag(fare: fare) }
+                    if let delta { Text(delta).font(.subheadline).foregroundStyle(.secondary) }
+                    timesGroup
                 }
-                Text(journey.duration.minutesText)
-                    .font(.title3.weight(.semibold))
-                    .monospacedDigit()
-                if let delta { Text(delta).font(.subheadline).foregroundStyle(.secondary) }
-                Spacer(minLength: 8)
-                if journey.isRealtime { LiveDot() }
-                Text("\(journey.departure.clock) – \(journey.arrival.clock)")
-                    .font(.subheadline)
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
+            } else {
+                // One line where it fits; narrower, the delta goes with the times under the
+                // duration; narrower still, the delta and the times get a line each. Values never
+                // break mid-value.
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        durationGroup(withDelta: true)
+                        Spacer(minLength: 8)
+                        timesGroup
+                        chevron
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            durationGroup(withDelta: false)
+                            Spacer(minLength: 8)
+                            chevron
+                        }
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            if let delta { Text(delta).font(.subheadline).foregroundStyle(.secondary).fixedSize() }
+                            timesGroup
+                        }
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            durationGroup(withDelta: false)
+                            Spacer(minLength: 8)
+                            chevron
+                        }
+                        if let delta { Text(delta).font(.subheadline).foregroundStyle(.secondary).fixedSize() }
+                        timesGroup
+                    }
+                }
             }
 
             LegStrip(legs: journey.legs)
@@ -551,26 +578,32 @@ struct RouteRow: View {
             }
 
             if let boarding {
-                Text(boarding).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
-            }
-
-            HStack(spacing: 6) {
-                Text(details)
+                Label(boarding, systemImage: "figure.walk.departure")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
-                if journey.hasDisruption && journey.notices.isEmpty {
-                    Image(systemName: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(Theme.warning)
-                        .accessibilityLabel("Disruption")
+            }
+
+            // The facts and the sources on one line; at the largest sizes the sources get their own.
+            let factsLayout = typeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6)) : AnyLayout(HStackLayout(spacing: 6))
+            factsLayout {
+                HStack(spacing: 6) {
+                    JourneyMetrics(journey: journey, showsTimes: false)
+                        .font(.footnote)
+                    if journey.hasDisruption && journey.notices.isEmpty {
+                        Image(systemName: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(Theme.warning)
+                            .accessibilityLabel("Disruption")
+                    }
                 }
-                Spacer(minLength: 8)
-                ForEach(option.providers, id: \.self) { SourceBadge(provider: $0) }
+                if !typeSize.isAccessibilitySize { Spacer(minLength: 8) }
+                HStack(spacing: 6) { ForEach(option.providers, id: \.self) { SourceBadge(provider: $0) } }
             }
 
             if !option.otherDepartures.isEmpty {
                 Text("Or leave at \(option.otherDepartures.prefix(3).map(\.clock).formatted(.list(type: .or)))")
                     .font(.footnote)
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.secondary)
             }
         }
         .padding(.horizontal, 16)
@@ -578,6 +611,48 @@ struct RouteRow: View {
         .contentShape(.rect)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(spoken)
+    }
+
+    private func durationGroup(withDelta: Bool, withFare: Bool = true) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            if isLead {
+                FractalStar(size: 18)
+                    .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 2 }
+            }
+            Text(journey.duration.minutesText)
+                .font(.title2.weight(.bold))
+                .monospacedDigit()
+            if withFare, let fare = journey.fare { FareTag(fare: fare) }
+            if withDelta, let delta { Text(delta).font(.subheadline).foregroundStyle(.secondary) }
+        }
+        .fixedSize()
+    }
+
+    /// "10:31 → 11:05". At the largest sizes it may break between the two times, never inside one.
+    @ViewBuilder private var timesGroup: some View {
+        let departure = HStack(alignment: .firstTextBaseline, spacing: 3) {
+            if journey.isRealtime { LiveDot().padding(.trailing, 2) }
+            Text(journey.departure.clock)
+        }.fixedSize()
+        let arrival = HStack(alignment: .firstTextBaseline, spacing: 3) {
+            Image(systemName: "arrow.right").imageScale(.small)
+            Text(journey.arrival.clock)
+        }.fixedSize()
+        Group {
+            if typeSize.isAccessibilitySize {
+                FlowLayout(spacing: 4) { departure; arrival }
+            } else {
+                HStack(alignment: .firstTextBaseline, spacing: 3) { departure; arrival }.fixedSize()
+            }
+        }
+        .font(.subheadline)
+        .monospacedDigit()
+        .foregroundStyle(.secondary)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var chevron: some View {
+        Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
     }
 
     /// When and where the first ride leaves.
@@ -611,20 +686,17 @@ struct RouteRow: View {
     }
 }
 
-/// What TfL reports wrong on the lines and stations these routes use. A closure
-/// says where the routes through it went; the operator's words open on a tap.
+/// What TfL reports wrong on the lines and stations these routes use: one row, the worst
+/// notice's headline (in the warning colour for a closure or delays) and how many more, until it
+/// is tapped; then each notice, whose operator's words open on a tap. A closure says where the
+/// routes through it went.
 struct NoticeList: View {
     var notices: [ServiceNotice]
-    /// Where height is short: the headline alone until a notice is tapped.
-    var headlinesOnly = false
-    /// Where every line counts (a shallow sheet below its full height): one row, the worst
-    /// notice and how many more, until it is tapped, so the best route stays in view.
-    var summarised = false
     @State private var open: Set<String> = []
     @State private var showAll = false
 
     var body: some View {
-        if summarised, !showAll, let worst = notices.first {
+        if !showAll, let worst = notices.first {
             summary(worst)
         } else {
             list
@@ -632,29 +704,29 @@ struct NoticeList: View {
     }
 
     private var list: some View {
-        let shown = showAll ? notices : Array(notices.prefix(3))
-        return VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(shown.enumerated()), id: \.element.title) { index, notice in
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(notices.enumerated()), id: \.element.title) { index, notice in
                 if index > 0 { Divider().padding(.leading, 40) }
                 row(notice)
             }
-            if notices.count > 3 || (summarised && showAll) {
-                Divider().padding(.leading, 40)
-                Button(showAll ? "Show fewer" : "\(notices.count - 3) more reported") { withAnimation(.snappy) { showAll.toggle() } }
-                    .font(.footnote.weight(.semibold))
-                    .padding(.leading, 40)
-                    .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
-            }
+            Divider().padding(.leading, 40)
+            Button("Show fewer") { withAnimation(.snappy) { showAll = false } }
+                .font(.footnote.weight(.semibold))
+                .padding(.leading, 40)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
         }
         .padding(.vertical, 4)
-        .surface(highlighted: notices.contains { $0.severity == .closed })
+        .surface()
     }
 
     private func summary(_ worst: ServiceNotice) -> some View {
         Button { withAnimation(.snappy) { showAll = true } } label: {
             HStack(spacing: 12) {
                 icon(worst)
-                Text(worst.title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                Text(worst.title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(worst.severity == .minor ? AnyShapeStyle(.primary) : AnyShapeStyle(Theme.warning))
+                    .lineLimit(2)
                 Spacer(minLength: 8)
                 if notices.count > 1 {
                     Text("+\(notices.count - 1)")
@@ -672,7 +744,7 @@ struct NoticeList: View {
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .surface(highlighted: notices.contains { $0.severity == .closed })
+        .surface()
         .accessibilityLabel(notices.count > 1 ? "\(worst.title), and \(notices.count - 1) more reported" : worst.title)
         .accessibilityHint("Shows the notices")
     }
@@ -698,9 +770,9 @@ struct NoticeList: View {
                         SourceBadge(provider: notice.source)
                     }
                     if notice.severity == .closed {
-                        Text("Routes through it are under the others, below.").font(.footnote).foregroundStyle(Theme.warning)
+                        Text("Routes through it are listed last").font(.footnote).foregroundStyle(Theme.warning)
                     }
-                    if !notice.detail.isEmpty, expanded || !headlinesOnly {
+                    if !notice.detail.isEmpty, expanded {
                         Text(notice.detail)
                             .font(.footnote)
                             .foregroundStyle(.secondary)
@@ -715,36 +787,6 @@ struct NoticeList: View {
         }
         .buttonStyle(.plain)
         .accessibilityHint(expanded ? "Shows less" : "Shows TfL's full notice")
-    }
-}
-
-/// Pick a time to leave at or arrive by.
-private struct TimePickerSheet: View {
-    var kind: ResultsSheet.TimeKind
-    @Binding var date: Date
-    var onDone: (Date) -> Void
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.paneClose) private var paneClose
-
-    var body: some View {
-        NavigationStack {
-            DatePicker(kind == .depart ? "Depart at" : "Arrive by", selection: $date, in: Date.now.addingTimeInterval(-3600)...)
-                .datePickerStyle(.wheel)
-                .labelsHidden()
-                .frame(maxWidth: .infinity)
-                .padding()
-                .navigationTitle(kind == .depart ? "Depart at" : "Arrive by")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) { Button("Cancel", systemImage: "xmark", role: .cancel) { dismiss(or: paneClose) } }
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("Done", systemImage: "checkmark", role: .confirm) {
-                            onDone(date)
-                            dismiss(or: paneClose)
-                        }
-                    }
-                }
-        }
     }
 }
 
@@ -768,14 +810,13 @@ struct SourcesPanel: View {
                     }
                 }
             }
-            Text("A route several sources found shows once, with each one's badge. The star's points fill in as Google, TfL, Transitous and Apple answer.")
+            Text("A route several sources found shows once, with each one's badge.")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .padding(20)
         .frame(width: 300)
-        .foregroundStyle(Theme.ink)
     }
 
     private func describe(_ provider: ProviderID, _ status: ProviderStatus) -> String {

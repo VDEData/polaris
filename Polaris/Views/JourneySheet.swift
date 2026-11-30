@@ -12,7 +12,6 @@ struct JourneySheet: View {
     @Environment(LocationService.self) private var location
     @Environment(LiveBusStore.self) private var buses
     @Environment(AppSettings.self) private var settings
-    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var alertDraft: RouteAlert?
     @State private var framedBusFor: UUID?
     @State private var makingAlert = false
@@ -50,7 +49,6 @@ struct JourneySheet: View {
         // On the Duo's cover during Go the column beside the sheet holds nothing (Go has no bar),
         // so below the clock the sheet's content runs the whole width.
         .ignoresSafeArea(.container, edges: usesColumn ? .trailing : [])
-        .background(Theme.paper)
         .navigationTitle(query.destination.name)
         .lowRestBar {
             // Wide open, put away: Go's own top row is the bar, as the navigation bar is otherwise.
@@ -66,10 +64,17 @@ struct JourneySheet: View {
         // a navigation bar above it cost a row the 210 pt rest doesn't have.
         .toolbar(trip != nil ? .hidden : .automatic, for: .navigationBar)
         .toolbar {
-            if trip == nil, AlertStore.shared.isConfigured, hasTfLLines, !router.columnHoldsOneButton {
+            // Share and the bell as glass buttons in the bar, as Maps puts a page's share; Go has
+            // the page's one wide button to itself. Neither where the Duo's column holds only Back.
+            if trip == nil, !router.columnHoldsOneButton {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("Alert me about these lines", systemImage: makingAlert ? "ellipsis" : "bell.badge") { makeAlert() }
-                        .disabled(makingAlert)
+                    ShareLink(item: shareText) { Label("Share", systemImage: "square.and.arrow.up") }
+                }
+                if AlertStore.shared.isConfigured, hasTfLLines {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Alert me about these lines", systemImage: makingAlert ? "ellipsis" : "bell.badge") { makeAlert() }
+                            .disabled(makingAlert)
+                    }
                 }
             }
         }
@@ -124,61 +129,45 @@ struct JourneySheet: View {
         }
     }
 
+    /// The route as a card, as Maps' Directions shows the one you picked, with Go under it.
     private var header: some View {
         VStack(alignment: .leading, spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(alignment: router.foldY != nil ? .center : .firstTextBaseline, spacing: 12) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: router.foldY != nil ? .center : .firstTextBaseline, spacing: 10) {
                     Text(journey.duration.minutesText)
-                        .font(.largeTitle.weight(.semibold))
+                        .font(.largeTitle.weight(.bold))
                         .monospacedDigit()
+                    if let fare = journey.fare { FareTag(fare: fare) }
                     // Turned tall on a Duo the sheet rests at 210 pt under a tall map: the whole
                     // trip at a glance beside its time, in room the phone doesn't have, with Go
                     // still in view below.
                     if router.foldY != nil { LegStrip(legs: journey.legs) }
                     Spacer(minLength: 0)
-                    if let fare = journey.fare { Text(fare).font(.title3).foregroundStyle(.secondary) }
                 }
-                Text(summary)
-                    .font(.subheadline)
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
+                JourneyMetrics(journey: journey)
+                if router.foldY == nil { LegStrip(legs: journey.legs) }
                 TimelineView(.periodic(from: .now, by: 20)) { context in
                     Label(leaveText(context.date), systemImage: "clock")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(leaveIsUrgent(context.date) ? Theme.warning : Theme.ink)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                .padding(.top, 2)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(14)
+            .surface()
             .accessibilityElement(children: .combine)
 
-            // Side by side until the text is too big for it.
-            let actions = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))
-            actions {
-                Button(action: start) {
-                    Label("Go", systemImage: "location.north.fill")
-                        .font(.headline)
-                        .foregroundStyle(Theme.navy)
-                        .frame(maxWidth: .infinity, minHeight: 36)
-                }
-                .buttonStyle(.glassProminent)
-                .tint(Theme.gold)
-                .accessibilityHint("Follows you along the journey with live walking directions")
-
-                ShareLink(item: shareText) {
-                    Label("Share", systemImage: "square.and.arrow.up")
-                        .font(.headline)
-                        .lineLimit(1)
-                        .frame(maxWidth: typeSize.isAccessibilitySize ? .infinity : nil, minHeight: 36)
-                }
-                .buttonStyle(.bordered)
-                .tint(Theme.tint)
+            // The page's one prominent button, the full width, as Maps' place card has its own.
+            Button(action: start) {
+                Label("Go", systemImage: "location.north.fill")
+                    .font(.headline)
+                    .frame(maxWidth: .infinity, minHeight: 40)
             }
+            .buttonStyle(.glassProminent)
+            .tint(Theme.tint)
+            .accessibilityHint("Follows you along the journey with live walking directions")
         }
-    }
-
-    private var summary: String {
-        let changes = journey.changes == 0 ? "Direct" : "\(journey.changes) change\(journey.changes == 1 ? "" : "s")"
-        return "\(journey.departure.clock) – \(journey.arrival.clock) · \(changes) · \(Int((journey.walkingTime / 60).rounded())) min walk"
     }
 
     private func leaveText(_ now: Date) -> String {
@@ -200,21 +189,32 @@ struct JourneySheet: View {
         return "On my way to \(query.destination.name), \(how). Arriving about \(journey.arrival.clock)."
     }
 
+    /// Which sources found this journey: one row, opened for how each found it.
     private var foundBy: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Found by").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
-            ForEach(journey.providers, id: \.self) { provider in
-                HStack(spacing: 8) {
-                    Circle().fill(Theme.color(provider)).frame(width: 7, height: 7)
-                    Text(provider.name).font(.subheadline.weight(.medium))
-                    Text(journey.sources.filter { $0.provider == provider }.map(\.variant).joined(separator: ", "))
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+        DisclosureGroup {
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(journey.providers, id: \.self) { provider in
+                    HStack(spacing: 8) {
+                        Circle().fill(Theme.color(provider)).frame(width: 7, height: 7)
+                        Text(provider.name).font(.subheadline.weight(.medium))
+                        Text(journey.sources.filter { $0.provider == provider }.map(\.variant).joined(separator: ", "))
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.top, 6)
+        } label: {
+            FlowLayout(spacing: 6) {
+                Text("Found by").font(.subheadline.weight(.semibold)).foregroundStyle(Theme.ink)
+                ForEach(journey.providers, id: \.self) { SourceBadge(provider: $0) }
+            }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 4)
+        .tint(.secondary)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .surface()
     }
 
     private func start() {
@@ -282,7 +282,7 @@ struct Itinerary: View {
                        isAboard: trip.map { $0.legIndex == index && leg.mode.isTransit && !$0.isWaiting && !$0.missedRide } ?? false,
                        atStop: index > 0 ? timed.legs[index - 1].arrival : timed.legs[index].departure,
                        notices: journey.notices.filter { $0.leg == leg.id },
-                       onBoard: { boardLeg = leg }) {
+                       onBoard: { boardLeg = leg }, inTrip: trip != nil) {
                     if let trip { trip.select(index) } else {
                         scene.focus(leg)
                         router.settle(.medium)
@@ -333,6 +333,8 @@ private struct LegRow: View {
     var notices: [ServiceNotice]
     /// Wide open on a Duo: show this ride's departures on the map half.
     var onBoard: () -> Void
+    /// During Go: a tap moves Go to this step.
+    var inTrip = false
     var onSelect: () -> Void
 
     @Environment(DepartureStore.self) private var departures
@@ -357,7 +359,7 @@ private struct LegRow: View {
                 Text(departure.clock)
                     .font(.subheadline.weight(.semibold).monospacedDigit())
                     .frame(width: 46, alignment: .leading)
-                    .padding(.top, 1)
+                    .padding(.top, 4)
             }
             rail
             VStack(alignment: .leading, spacing: 8) {
@@ -367,16 +369,17 @@ private struct LegRow: View {
                             Text(typeSize.isAccessibilitySize ? "\(departure.clock) \(fromName)" : fromName)
                                 .font(.subheadline.weight(.semibold))
                             if state == .current {
-                                Text("Now").font(.caption.weight(.bold)).foregroundStyle(Theme.goldInk)
+                                Text("Now").font(.caption.weight(.bold)).foregroundStyle(Theme.tint)
                             }
                         }
                         if leg.mode.isTransit { transitTitle } else { walkTitle }
                     }
+                    .padding(.top, 3)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
-                .accessibilityHint(state == .planned ? "Shows this part on the map" : "")
+                .accessibilityHint(inTrip ? "Moves Go to this step" : state == .planned ? "Shows this part on the map" : "")
 
                 if leg.mode.isTransit { transitDetail } else { walkDetail }
 
@@ -396,17 +399,31 @@ private struct LegRow: View {
         .fixedSize(horizontal: false, vertical: true)
     }
 
+    /// Readable on the circle as drawn: near-black lines are drawn grey at night (Theme.line),
+    /// so the symbol follows the appearance there; pale lines take black, the rest white.
+    private var symbolColour: Color {
+        guard leg.mode.isTransit, let line = leg.lineColor else { return .white }
+        if line.luminance < 0.2 { return Color(uiColor: .systemBackground) }
+        return line.luminance >= 0.6 ? .black : .white
+    }
+
     private var fromName: String {
         if index == 0, !leg.mode.isTransit { return origin }
         return leg.fromName.isEmpty ? "Start" : leg.fromName
     }
 
+    /// Each step's mark, as Maps' steps have it: the mode's symbol on its line's colour (grey for
+    /// a walk), ringed in the tint while it's the step you're on; the line's colour runs down to
+    /// the next.
     private var rail: some View {
         VStack(spacing: 0) {
-            Circle()
-                .fill(state == .current ? Theme.gold : Theme.surface)
-                .stroke(leg.mode.isTransit ? color : Theme.ink.opacity(0.35), lineWidth: 2.5)
-                .frame(width: 13, height: 13)
+            Image(systemName: leg.mode.isTransit ? leg.mode.symbol : "figure.walk")
+                .font(.system(size: 12, weight: .bold))
+                .foregroundStyle(symbolColour)
+                .frame(width: 26, height: 26)
+                .background(leg.mode.isTransit ? color : Color(uiColor: .systemGray2), in: .circle)
+                .overlay { if state == .current { Circle().strokeBorder(Theme.tint, lineWidth: 2.5).padding(-4) } }
+                .accessibilityHidden(true)
             if leg.mode.isTransit {
                 Rectangle().fill(color).frame(width: 5).frame(maxHeight: .infinity)
             } else {
@@ -416,7 +433,7 @@ private struct LegRow: View {
             }
             if isLast { FractalStar(size: 18) }
         }
-        .frame(width: 18)
+        .frame(width: 26)
     }
 
     // MARK: Walks

@@ -58,14 +58,13 @@ struct MapCanvas: View {
                 JourneyLines(journey: journey, dimmed: false, walkOverride: router.trip?.walk?.path,
                              activeLeg: router.trip.map { $0.leg.id } ?? scene.focusedLeg)
                 JourneyStops(journey: journey, destination: destination)
-                // A faster way on offer, edged in gold over the current one, to see where it goes.
+                // A faster way on offer, edged in blue over the current one, to see where it goes.
                 if let offer = router.trip?.offer {
-                    JourneyLines(journey: offer.journey, dimmed: false, casing: Theme.gold)
+                    JourneyLines(journey: offer.journey, dimmed: false, casing: Theme.tint)
                 }
             }
         }
-        .mapStyle(.standard(elevation: .realistic, emphasis: .muted,
-                            pointsOfInterest: .including([.publicTransport]), showsTraffic: false))
+        .mapStyle(mapStyle)
         .mapControls { MapScaleView() }
         // Frame routes in the part of the map the sheet leaves showing: above it, or,
         // wide open on a Duo, the half beside it.
@@ -95,9 +94,10 @@ struct MapCanvas: View {
         // once the sheet and its insets have settled. MapKit keeps its old centre otherwise, and
         // after a rest change the route could end up a town away.
         .onChange(of: visibleArea) { scene.windowChangedShape() }
-        .onChange(of: mapWidth, initial: true) { _, width in
-            // The location, compass and 3D buttons run down the trailing side, about 56 pt.
-            scene.setButtonLane(width < 400 && width > 0 ? 56 / width : 0)
+        .onChange(of: ButtonLane(width: mapWidth, onCover: router.barIsBeside), initial: true) { _, lane in
+            // On a narrow phone the location and 3D buttons run down the trailing side, about
+            // 56 pt, kept clear when framing; on the cover they sit in a row above the sheet.
+            scene.setButtonLane(lane.width < 400 && lane.width > 0 && !lane.onCover ? 56 / lane.width : 0)
         }
         .task(id: visibleArea) {
             try? await Task.sleep(for: .milliseconds(700))
@@ -123,6 +123,17 @@ struct MapCanvas: View {
         }
     }
 
+    /// Home and a stop near you get the full-colour map with its places, as Maps opens; routes
+    /// and Go get it muted to the transport, so the lines stand out.
+    private var mapStyle: MapStyle {
+        switch scene.content {
+        case .results, .journey:
+            .standard(elevation: .realistic, emphasis: .muted, pointsOfInterest: .including([.publicTransport]), showsTraffic: false)
+        case .home, .stop:
+            .standard(elevation: .realistic, showsTraffic: false)
+        }
+    }
+
     /// The window and the part of it the sheet, pane or panel leaves for the map.
     private struct VisibleArea: Equatable {
         var window: CGSize
@@ -142,6 +153,11 @@ struct MapCanvas: View {
         return min(heading, 360 - heading) > 1
     }
 
+    private struct ButtonLane: Equatable {
+        var width: CGFloat
+        var onCover: Bool
+    }
+
     private struct BusTask: Equatable {
         var watch: BusWatch?
         var active: Bool
@@ -157,7 +173,7 @@ struct MapCanvas: View {
         if router.inTablePose, let foldY = router.foldY { return router.windowSize.height - foldY - router.safeArea.bottom }
         guard router.foldX != nil else { return sheetInset }
         // Wide open: clear of a panel docked on the map half, or of the sheet at its low rest.
-        if router.isPane { return router.panel.map { $0.height + 16 } ?? 0 }
+        if router.isPane { return router.panel.flatMap { $0.reservesMap ? $0.height + 16 : nil } ?? 0 }
         return Router.lowHeight
     }
 
@@ -173,7 +189,7 @@ struct MapCanvas: View {
                         .font(.system(size: 9, weight: .bold))
                         .foregroundStyle(.white)
                         .frame(width: 18, height: 18)
-                        .background(Theme.banner.opacity(0.85), in: .circle)
+                        .background(Theme.tint, in: .circle)
                         .overlay(Circle().strokeBorder(.white, lineWidth: 1.5))
                         .padding(8)
                         .contentShape(.circle)
@@ -324,8 +340,11 @@ struct MapButtons: View {
     @Environment(Router.self) private var router
 
     var body: some View {
-        // One glass capsule: MapKit draws its buttons bare outside the map.
-        VStack(spacing: 0) {
+        // One glass capsule: MapKit draws its buttons bare outside the map. On the cover the
+        // column's status fills the lane down to the sheet's half rest, so there the two buttons
+        // sit side by side just above the sheet, beside the column rather than in it.
+        let layout = onCover ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
+        layout {
             MapUserLocationButton(scope: scope)
             divider
             if isTurned {
@@ -338,25 +357,29 @@ struct MapButtons: View {
                 wholeMapButton
             }
         }
-        .frame(width: 44)
+        .frame(width: onCover ? nil : 44, height: onCover ? 44 : nil)
         .glassEffect(.regular, in: .capsule)
         .padding(.top, top)
-        .padding(.trailing, trailing)
-        .ignoresSafeArea(edges: inColumn ? [.top, .trailing] : [])
+        .padding(.trailing, onCover ? 12 : trailing)
+        .ignoresSafeArea(edges: onCover ? [.top] : inColumn ? [.top, .trailing] : [])
     }
 
     private var divider: some View {
-        Rectangle().fill(Theme.hairline).frame(width: 26, height: 0.75)
+        Rectangle().fill(Theme.hairline).frame(width: onCover ? 0.75 : 26, height: onCover ? 26 : 0.75)
     }
 
     /// The system's column is down the trailing side.
     private var inColumn: Bool { router.hasSideBar && (router.foldX != nil || router.barIsBeside) }
+    /// The Duo's cover: the column runs the window's height, its status at the top.
+    private var onCover: Bool { inColumn && router.foldX == nil }
 
-    /// Measured on the simulator: the clock's axis sits 35 pt into the column (x 417 on the
-    /// cover, 902 wide open), and the lane starts under the clock and its status ring.
+    /// Wide open, under the clock and its status ring (measured on the simulator: the clock's
+    /// axis sits 35 pt into the column, x 902).
     private var top: CGFloat {
         guard inColumn else { return 16 }
-        return router.foldX != nil ? 124 : 174
+        // On the cover, in a row just above the sheet's top edge as drawn, wherever it rests.
+        if onCover { return max(8, (router.sheetTop ?? 300) - 12 - 44) }
+        return 124
     }
 
     private var trailing: CGFloat {

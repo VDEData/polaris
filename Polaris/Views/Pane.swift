@@ -5,6 +5,9 @@ import SwiftUI
 struct PaneItem: Identifiable {
     let id: String
     var height: CGFloat = 380
+    /// The map frames what it shows above the panel. Off for a short-lived editor (Options),
+    /// which sits over the map's foot rather than squeezing the route into a strip.
+    var reservesMap = true
     let content: AnyView
     let onClose: () -> Void
 }
@@ -80,9 +83,10 @@ extension View {
         modifier(PaneSheetModifier(item: isPresented.shown, id: id, sheet: { _ in content() }))
     }
 
-    func mapPanel<Panel: View>(isPresented: Binding<Bool>, id: String, height: CGFloat = 380,
+    func mapPanel<Panel: View>(isPresented: Binding<Bool>, id: String, height: CGFloat = 380, reservesMap: Bool = true,
                                @ViewBuilder content: @escaping () -> Panel) -> some View {
-        modifier(MapPanelModifier(item: isPresented.shown, id: id, height: height, sheetWhenFolded: true, panel: { _ in content() }))
+        modifier(MapPanelModifier(item: isPresented.shown, id: id, height: height, sheetWhenFolded: true,
+                                  reservesMap: reservesMap, panel: { _ in content() }))
     }
 }
 
@@ -173,6 +177,7 @@ private struct MapPanelModifier<Item: Identifiable, Panel: View>: ViewModifier {
     var id: String
     var height: CGFloat
     var sheetWhenFolded: Bool
+    var reservesMap = true
     @ViewBuilder var panel: (Item) -> Panel
     @Environment(Router.self) private var router
 
@@ -190,7 +195,7 @@ private struct MapPanelModifier<Item: Identifiable, Panel: View>: ViewModifier {
             }
             .onChange(of: Showing(item: item.map { AnyHashable($0.id) }, inPane: router.isPane), initial: true) { _, now in
                 if let item, now.inPane {
-                    router.show(panel: PaneItem(id: id, height: height, content: AnyView(panel(item)), onClose: { self.item = nil }))
+                    router.show(panel: PaneItem(id: id, height: height, reservesMap: reservesMap, content: AnyView(panel(item)), onClose: { self.item = nil }))
                 } else {
                     router.hidePanel(id)
                 }
@@ -215,11 +220,11 @@ struct MapHalf: View {
                     .environment(\.paneClose, PaneClose { [router, id = panel.id] in router.close(id) })
                     // Its leading edge 24 pt past the fold, clear of the crease.
                     .frame(width: max(280, router.windowSize.width - foldX - router.safeArea.trailing - 40), height: panel.height)
-                    .background(Theme.paper)
+                    // The same material as the sheet beside it.
+                    .background(.regularMaterial)
                     .clipShape(.rect(cornerRadius: 26))
                     .overlay(RoundedRectangle(cornerRadius: 26).strokeBorder(Theme.hairline, lineWidth: 0.75))
                     .shadow(color: .black.opacity(0.18), radius: 14, y: 4)
-                    .foregroundStyle(Theme.ink)
                     .padding(8)
                     .id(panel.id)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -249,9 +254,6 @@ private struct LowRestBar<Bar: View>: ViewModifier {
             // Faded rather than covered: at this height a list draws on past the sheet's foot.
             .opacity(isLow ? 0 : 1)
             .accessibilityHidden(isLow)
-            // The page's paper fades with it, which left a pushed page's bar the system's white or
-            // grey-black rather than the paper Home's bar keeps.
-            .background { if isLow { Theme.paper.ignoresSafeArea() } }
             .overlay {
                 if isLow {
                     // The whole card, not the room under a navigation bar that draws nothing here:

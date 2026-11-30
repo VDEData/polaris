@@ -45,7 +45,7 @@ struct PlaceSearchView: View {
                     venueSection(venues)
                 } else if search.text.isEmpty {
                     if allowsCurrentLocation {
-                        row(icon: "location.fill", tint: Theme.here, title: "Current Location", subtitle: nil) {
+                        row(icon: "location.fill", tint: .blue, title: "Current Location", subtitle: nil) {
                             // A fresh fix: the last one the app heard may be where the trip started.
                             Task {
                                 resolving = true
@@ -55,19 +55,19 @@ struct PlaceSearchView: View {
                             }
                         }
                     }
-                    if let home = places.home { row(icon: "house.fill", tint: Theme.tint, title: "Home", subtitle: home.name) { pick(home) } }
-                    if let work = places.work { row(icon: "briefcase.fill", tint: Theme.tint, title: "Work", subtitle: work.name) { pick(work) } }
+                    if let home = places.home { row(icon: "house.fill", tint: .blue, title: "Home", subtitle: home.name) { pick(home) } }
+                    if let work = places.work { row(icon: "briefcase.fill", tint: .brown, title: "Work", subtitle: work.name) { pick(work) } }
                     if !places.recents.isEmpty {
-                        Section("Recent") {
+                        Section("Recents") {
                             ForEach(places.recents) { place in
-                                row(icon: "clock", tint: .secondary, title: place.name, subtitle: place.subtitle) { pick(place) }
+                                row(icon: "clock.fill", tint: .gray, title: place.name, subtitle: place.subtitle) { pick(place) }
                             }
                         }
                     }
                 } else {
                     ForEach(search.results, id: \.self) { result in
                         let isQuery = result.subtitle.isEmpty || result.subtitle == "Search Nearby"
-                        row(icon: isQuery ? "magnifyingglass" : "mappin.circle.fill", tint: .secondary, title: result.title,
+                        row(icon: isQuery ? "magnifyingglass" : "mappin", tint: isQuery ? .gray : .red, title: result.title,
                             subtitle: result.subtitle.isEmpty ? nil : result.subtitle) {
                             Task { await open(result) }
                         }
@@ -108,23 +108,23 @@ struct PlaceSearchView: View {
                 HStack(spacing: 12) {
                     Button { pick(PlaceSearch.place(venue.item)) } label: {
                         HStack(spacing: 12) {
-                            Image(systemName: Self.symbol(venue.item.pointOfInterestCategory))
-                                .foregroundStyle(Theme.tint)
-                                .frame(width: 26)
+                            SettingsIcon(symbol: Self.symbol(venue.item.pointOfInterestCategory),
+                                         color: Self.color(venue.item.pointOfInterestCategory), size: 32)
                             VStack(alignment: .leading, spacing: 3) {
-                                Text(venue.item.name ?? "Unnamed place").foregroundStyle(.primary).lineLimit(1)
+                                Text(venue.item.name ?? "Unnamed place").foregroundStyle(Color.primary).lineLimit(1)
                                 // Distance first: long addresses get cut off.
                                 let address = [venue.distance.map(LiveTrip.distanceText),
                                                venue.item.address?.shortAddress ?? venue.item.addressRepresentations?.cityWithContext].compactMap { $0 }
                                 if !address.isEmpty {
-                                    Text(address.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                    Text(address.joined(separator: " · ")).font(.caption).foregroundStyle(Color.secondary).lineLimit(1)
                                 }
                                 if let time = venue.travelTime {
-                                    Text("\(Image(systemName: "tram.fill")) \(time.minutesText) by public transport")
+                                    Text("\(Image(systemName: "tram.fill")) \(time.minutesText)")
                                         .font(.caption.weight(.medium))
-                                        .foregroundStyle(Theme.ink)
+                                        .foregroundStyle(Color.primary)
+                                        .accessibilityLabel("\(time.minutesText) by public transport")
                                 } else if list.timing {
-                                    Text("Working out how long…").font(.caption).foregroundStyle(.tertiary)
+                                    ProgressView().controlSize(.mini).accessibilityLabel("Working out how long")
                                 }
                             }
                             Spacer(minLength: 0)
@@ -140,11 +140,6 @@ struct PlaceSearchView: View {
                     .accessibilityLabel("Opening hours and details for \(venue.item.name ?? "this place")")
                 }
             }
-        } header: {
-            Text("\(list.venues.count) for “\(list.query)”")
-        } footer: {
-            let times = showsTravelTimes ? "Times are Apple's public transport estimates from where you are. " : ""
-            Text("\(times)Tap \(Image(systemName: "info.circle")) for opening hours, photos and reviews.")
         }
     }
 
@@ -204,7 +199,23 @@ struct PlaceSearchView: View {
         case .fitnessCenter: "figure.run"
         case .library: "books.vertical.fill"
         case .publicTransport: "tram.fill"
-        default: "mappin.circle.fill"
+        default: "mappin"
+        }
+    }
+
+    /// Each kind of place in its colour, as Maps colours its pins.
+    static func color(_ category: MKPointOfInterestCategory?) -> Color {
+        switch category {
+        case .store: .yellow
+        case .restaurant, .cafe, .bakery: .orange
+        case .nightlife, .brewery, .winery, .hotel: .purple
+        case .pharmacy, .hospital: .red
+        case .museum, .theater, .movieTheater: .pink
+        case .park, .nationalPark: .green
+        case .fitnessCenter: .teal
+        case .library: .brown
+        case .publicTransport: .blue
+        default: .red
         }
     }
 
@@ -213,10 +224,10 @@ struct PlaceSearchView: View {
     private func row(icon: String, tint: Color, title: String, subtitle: String?, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 12) {
-                Image(systemName: icon).foregroundStyle(tint).frame(width: 26)
+                SettingsIcon(symbol: icon, color: tint, size: 32)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(title).foregroundStyle(.primary).lineLimit(1)
-                    if let subtitle { Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+                    Text(title).foregroundStyle(Color.primary).lineLimit(1)
+                    if let subtitle { Text(subtitle).font(.caption).foregroundStyle(Color.secondary).lineLimit(1) }
                 }
             }
         }
@@ -237,7 +248,7 @@ private struct SearchField: ViewModifier {
     var focused: FocusState<Bool>.Binding
     var onSubmit: () -> Void
 
-    private static let prompt = "Places, addresses or shops"
+    private static let prompt = "Search places"
 
     func body(content: Content) -> some View {
         if own {
@@ -258,7 +269,7 @@ private struct SearchField: ViewModifier {
                 }
                 .padding(.horizontal, 14)
                 .frame(minHeight: 44)
-                .background(Theme.ink.opacity(0.07), in: .capsule)
+                .background(.fill.tertiary, in: .capsule)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 8)
             }

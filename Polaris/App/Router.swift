@@ -88,8 +88,13 @@ final class Router {
     /// Pages laid over the pane, wide open, where a phone opens a second sheet: search,
     /// Settings, Alerts. Each sits over the one that opened it.
     private(set) var covers: [PaneItem] = []
+    /// Where the sheet's top edge is in the window, as drawn: what floats over the map stays above it.
+    var sheetTop: CGFloat?
     /// The system has moved the bars into a column at the side (the Duo's cover, and wide open).
-    var hasSideBar = false
+    /// Go's rest depends on it, and a fold can report it after the new window size.
+    var hasSideBar = false {
+        didSet { if hasSideBar != oldValue { normalise() } }
+    }
 
     /// The bars are in a column beside a phone-width window (the Duo's cover), so a bar
     /// this app hides leaves that column empty.
@@ -122,16 +127,25 @@ final class Router {
     /// As tall as the sheet goes here.
     var fullRest: PresentationDetent { foldX != nil ? Self.paneFull : .large }
 
-    /// Go's own rest, where arrival, the step's button and the next ride show over the map: 210 pt,
-    /// or turned tall on a Duo about a third of the window, which has the room.
-    var goRest: PresentationDetent { foldY != nil ? .height(goTallHeight) : Self.compact }
+    /// Go's own rest, where arrival, the step's button, the next ride and "Find a faster way" show
+    /// whole over the map: on a phone 330 pt, or 40% of a short phone (267 pt on an SE, where 330
+    /// would sit on the half rest and leave two rests the same height); on the Duo's cover, where
+    /// the bars take a column and the map needs what height is left, 210 pt; turned tall on a Duo
+    /// about a third of the window.
+    var goRest: PresentationDetent {
+        if foldY != nil { return .height(goTallHeight) }
+        return barIsBeside ? Self.compact : .height(goPhoneHeight)
+    }
+    var goPhoneHeight: CGFloat { min(Self.goPhoneMax, (windowSize.height * 0.4).rounded()) }
     private var goTallHeight: CGFloat { (windowSize.height / 3 - safeArea.bottom).rounded() }
+    static let goPhoneMax: CGFloat = 330
 
     /// How tall the sheet stands over the map at a rest drawn to a height; nil for half and full.
     var restHeight: CGFloat? {
         switch detent {
         case Self.low: Self.lowHeight
         case Self.compact: Self.compactHeight
+        case .height(goPhoneHeight): goPhoneHeight
         case goRest: goTallHeight
         default: nil
         }

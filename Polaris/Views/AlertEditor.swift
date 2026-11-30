@@ -42,8 +42,6 @@ struct AlertEditor: View {
                     .formButton()
             } header: {
                 Text("Lines")
-            } footer: {
-                Text("Closures and delays anywhere between your stations count, and station closures where you get on or off.")
             }
 
             Section {
@@ -119,22 +117,10 @@ struct AlertEditor: View {
                 .formButton()
             } header: {
                 Text("When you travel")
-            } footer: {
-                if let ends = alert.ends {
-                    if alert.waysDiffer {
-                        Text("Each time follows Which way unless you set its own. Trouble TfL reports one way only counts at times going that way.")
-                    } else if alert.way != .both {
-                        Text("Each time follows Which way unless you set its own. Trouble TfL reports one way only counts when it's towards \(alert.way == .out ? ends.to : ends.from).")
-                    } else {
-                        Text("Each time follows Which way unless you set its own.")
-                    }
-                }
             }
 
             Section {
                 Toggle("Minor delays too", isOn: $alert.minorDelays)
-            } footer: {
-                Text("Polaris checks during these times only. Planned works for the next day come the evening before.")
             }
 
             Section("Name") {
@@ -341,8 +327,6 @@ struct StationPicker: View {
                             Label("The whole line", systemImage: "point.topleft.down.to.point.bottomright.curvepath")
                         }
                         .formButton()
-                    } footer: {
-                        Text("Or choose where you get on.")
                     }
                 }
                 Section {
