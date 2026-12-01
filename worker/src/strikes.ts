@@ -17,20 +17,30 @@ export const STRIKE_DAYS_AHEAD = 28;
 /** With a strike told starting this soon, or one TfL has stopped listing, the look is hourly. */
 export const STRIKE_SOON = 48 * 60 * MINUTE;
 export const STRIKE_RECHECK = 60 * MINUTE;
-/** A strike is told as no longer listed once a later look, this long after the first, agrees. */
-const CONFIRM_AFTER = 50 * MINUTE;
+/** A strike is told as no longer listed once a later look, this long after the first, agrees:
+ * the next hourly look. When every strike told has gone at once, which is also what a fault
+ * in TfL's feed looks like, one look more. */
+const CONFIRM_AFTER = 55 * MINUTE;
+const CONFIRM_ALL_AFTER = 115 * MINUTE;
+/** After a look TfL failed to answer, how long before the next try. */
+export const STRIKE_RETRY = 15 * MINUTE;
 /** "No longer listed" waits for the day: not between 10 pm and 6 am. */
 export const DAY_FROM = 6 * 60, DAY_TO = 22 * 60;
 
 // "strike action", "industrial action", or a heading in capitals ("TUBE STRIKE:"). Not the word
 // alone: a lorry's bridge strike and a lightning strike are delays, told as they happen.
 const WORDS = /\b(?:strike|industrial) action\b/i;
-const HEADING = /^\s*(?:[A-Z][A-Z&'-]*\s+)*STRIKES?\s*:/;
+const HEADING = /^\s*((?:[A-Z][A-Z&'-]*\s+)*)STRIKES?\s*:/;
+const headed = (reason: string) => {
+  const heading = HEADING.exec(reason);
+  return !!heading && !/\b(?:BRIDGE|LIGHTNING)\b/.test(heading[1]);
+};
 
-/** A notice of a strike to come: not live trouble (on the day TfL writes "no service due to
- * strike action", which is today's news), and with dates still ahead. */
+/** A notice of a strike to come: one of TfL's information notices, which is how it announces a
+ * strike (not live trouble, which on the day reads "no service due to strike action" and is
+ * today's news; not planned works that mention someone else's strike), with dates still ahead. */
 export function isStrikeAhead(status: LineStatus, now: number): boolean {
-  return status.category !== "RealTime" && (WORDS.test(status.reason) || HEADING.test(status.reason)) && status.periods.some((p) => p.from > now);
+  return status.category === "Information" && (WORDS.test(status.reason) || headed(status.reason)) && status.periods.some((p) => p.from > now);
 }
 
 /** The lines with live trouble TfL puts down to a strike ("no service due to strike action"):
@@ -166,9 +176,12 @@ export interface StrikeLook {
  * - `fresh`: strikes not told yet, on a travel day within four weeks. Evenings only.
  * - `reminders`: strikes told, on a travel day tomorrow. Evenings only, and from memory: by
  *   the evening of a strike's first day TfL has taken its notice down.
- * - `gone`: strikes told that TfL no longer lists, before their start, on a second look. A line
- *   missing from TfL's answer says nothing; nor does a notice taken down once a strike began,
- *   or while TfL reports live strike trouble on its lines. */
+ * - `gone`: strikes told that TfL no longer lists, before their start, on a second look (a
+ *   third when every strike told has gone at once). A line missing from TfL's answer says
+ *   nothing; nor does a notice taken down once a strike began, or while TfL reports live strike
+ *   trouble on its lines.
+ * A strike whose times TfL has edited (listed now with other dates that overlap the ones told,
+ * on a line of its own) is the same strike: remembered under its new dates, and not told again. */
 export function strikeStep(memory: Strikes, look: StrikeLook, now: number): { memory: Strikes; fresh: Telling[]; reminders: Telling[]; gone: Telling[] } {
   const local = localTime(now, look.timeZone);
   const evening = local.minutes >= EVENING, daytime = local.minutes >= DAY_FROM && local.minutes < DAY_TO;
@@ -177,18 +190,28 @@ export function strikeStep(memory: Strikes, look: StrikeLook, now: number): { me
   const fresh: Telling[] = [], reminders: Telling[] = [], gone: Telling[] = [];
   const telling = (key: string, memo: StrikeMemo, alerts: Alert[]): Telling => ({ key, memo, names: [...new Set(alerts.map((a) => a.name))] });
 
-  for (const [key, old] of Object.entries(memory)) {
+  // The strike as TfL lists it now: under the dates told, or under edited ones that overlap them.
+  const listedAs = (key: string, old: StrikeMemo) =>
+    look.listed.find((l) => l.key === key)
+    ?? look.listed.find((l) => !(l.key in memory) && l.from < old.to && l.to > old.from && l.lines.some((id) => old.lines.includes(id)));
+  const ahead = Object.entries(memory).filter(([, old]) => old.from > now);
+  const confirmAfter = ahead.length > 0 && ahead.every(([key, old]) => !listedAs(key, old)) ? CONFIRM_ALL_AFTER : CONFIRM_AFTER;
+
+  for (const [told, old] of Object.entries(memory)) {
     if (old.to <= now) continue;
-    const listed = look.listed.find((l) => l.key === key);
+    const listed = listedAs(told, old);
+    const key = listed?.key ?? told;
+    if (key in next) continue;
+    const period = listed ? { from: listed.from, to: listed.to } : { from: old.from, to: old.to };
     // TfL's lines for it now, and any of ours its answer left out.
     const lines = listed ? [...new Set([...listed.lines, ...old.lines.filter((id) => !look.answered.has(id))])].sort() : old.lines;
-    const on = touched(look.alerts, { from: old.from, to: old.to, lines }, now, look.timeZone);
+    const on = touched(look.alerts, { ...period, lines }, now, look.timeZone);
     if (!on.days.length) continue;
     const { missing: _, ...kept } = old;
-    const memo: StrikeMemo = { ...kept, lines, days: on.days, alert: on.alerts[0].id, what: named(on.alerts, lines), ...(listed ? { text: listed.text } : {}) };
+    const memo: StrikeMemo = { ...kept, ...period, lines, days: on.days, alert: on.alerts[0].id, what: named(on.alerts, lines), ...(listed ? { text: listed.text } : {}) };
     if (!listed && old.from > now && old.lines.every((id) => look.answered.has(id)) && !old.lines.some((id) => look.live?.has(id))) {
       memo.missing = old.missing ?? now;
-      if (now - memo.missing >= CONFIRM_AFTER && daytime) gone.push(telling(key, memo, on.alerts));
+      if (now - memo.missing >= confirmAfter && daytime) gone.push(telling(key, memo, on.alerts));
     } else if (!listed && old.missing !== undefined && old.from > now) {
       // Not known either way this time (a line left out of the answer): the first miss stands.
       // Once the strike has started a miss means nothing: its notice comes down then anyway.

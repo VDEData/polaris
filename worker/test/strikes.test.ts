@@ -60,6 +60,11 @@ test("TfL's strike notice is read as a strike to come; other notices are not", (
   assert.ok(!isStrikeAhead(status("https://www.nationalrail.co.uk/service-disruptions/example-20261201/"), now));
   // On the day, the live status is today's news, told by the live checks.
   assert.ok(!isStrikeAhead(status("Jubilee Line: No service on the entire line due to strike action.", { severity: 2, summary: "Suspended", category: "RealTime" }), now));
+  // Planned works that mention someone else's strike, and a notice with no category, are not
+  // how TfL announces one; nor is a heading about a bridge.
+  assert.ok(!isStrikeAhead(status("No service between A and B. Tickets are accepted on local buses, which may be busier owing to strike action on other operators.", { severity: 5, summary: "Part Closure", planned: true, category: "PlannedWork" }), now));
+  assert.ok(!isStrikeAhead(status("TUBE STRIKE: strike action is planned.", { category: undefined }), now));
+  assert.ok(!isStrikeAhead(status("BRIDGE STRIKE: trains will run at reduced speed near Kilburn while repairs are made."), now));
   // Once it has started it is no longer ahead.
   assert.ok(!isStrikeAhead(status("TUBE STRIKE: strike action from 12:00 Thursday 17."), at("2026-12-17T12:30:00Z")));
 });
@@ -142,7 +147,7 @@ test("a strike first seen the evening before is told once, not twice", () => {
   assert.deepEqual(strikeStep(memory, look([commute], wednesday + HOUR, DECEMBER), wednesday + HOUR).reminders, []);
 });
 
-test("no longer listed: told on a second look, before the start, and never on a failed or partial answer", () => {
+test("no longer listed: told on a later look, before the start, and never on a failed or partial answer", () => {
   const told = withTold({}, strikeStep({}, look([commute], at("2026-12-01T19:04:00Z")), at("2026-12-01T19:04:00Z")).fresh, "2026-12-02");
   const noon = at("2026-12-10T12:00:00Z");
   // First look without it: noted, not told.
@@ -151,8 +156,10 @@ test("no longer listed: told on a second look, before the start, and never on a 
   assert.equal(first.memory[DEC_17].missing, noon);
   // Two minutes later (a retry of the same look): still not told.
   assert.deepEqual(strikeStep(first.memory, look([commute], noon + 120_000, withoutStrikes()), noon + 120_000).gone, []);
-  // An hour later it is still not listed: told, then forgotten.
-  const second = strikeStep(first.memory, look([commute], noon + HOUR, withoutStrikes()), noon + HOUR);
+  // An hour later it is still not listed. It was the only strike told, and everything going
+  // at once is also what a fault in the feed looks like: one look more.
+  assert.deepEqual(strikeStep(first.memory, look([commute], noon + HOUR, withoutStrikes()), noon + HOUR).gone, []);
+  const second = strikeStep(first.memory, look([commute], noon + 2 * HOUR, withoutStrikes()), noon + 2 * HOUR);
   assert.deepEqual(second.gone.map((g) => g.key), [DEC_17]);
   assert.deepEqual(without(second.memory, second.gone), {});
   // Back in the answer an hour later instead: the miss is forgotten.
@@ -168,9 +175,16 @@ test("no longer listed: told on a second look, before the start, and never on a 
   const stands = strikeStep(first.memory, look([commute], noon + HOUR, partialAfter), noon + HOUR);
   assert.deepEqual([stands.gone, stands.memory[DEC_17].missing], [[], noon], "a miss already noted stands, and is not told on a partial answer");
 
+  // One strike of two gone, the other still listed: the feed is answering, so the next look is enough.
+  const both = withTold({}, strikeStep({}, look([commute, weekend], at("2026-12-01T19:04:00Z")), at("2026-12-01T19:04:00Z")).fresh, "2026-12-02");
+  assert.deepEqual(Object.keys(both), [DEC_17, DEC_19]);
+  const weekendOnly = withoutStrikes((reason) => /Saturday 19/.test(reason));
+  const one = strikeStep(both, look([commute, weekend], noon, weekendOnly), noon);
+  assert.deepEqual(strikeStep(one.memory, look([commute, weekend], noon + HOUR, weekendOnly), noon + HOUR).gone.map((g) => g.key), [DEC_17]);
+
   // At night it waits for the morning.
   const night = at("2026-12-10T23:30:00Z");
-  const noted = strikeStep(told, look([commute], night - HOUR, withoutStrikes()), night - HOUR);
+  const noted = strikeStep(told, look([commute], night - 3 * HOUR, withoutStrikes()), night - 3 * HOUR);
   assert.deepEqual(strikeStep(noted.memory, look([commute], night, withoutStrikes()), night).gone, []);
   assert.equal(strikeStep(noted.memory, look([commute], at("2026-12-11T06:30:00Z"), withoutStrikes()), at("2026-12-11T06:30:00Z")).gone.length, 1);
 });
@@ -193,6 +207,24 @@ test("a notice taken down as the strike begins is not a call-off, and Friday's r
   assert.deepEqual([started.gone, started.memory[DEC_17].missing], [[], undefined]);
   const evening = strikeStep(started.memory, look([commute], at("2026-12-17T19:04:00Z"), live), at("2026-12-17T19:04:00Z"));
   assert.deepEqual([evening.reminders.map((r) => r.key), evening.fresh, evening.gone], [[DEC_17], [], []]);
+});
+
+test("times edited on the same days: the same strike, said nothing about", () => {
+  let memory = withTold({}, strikeStep({}, look([commute], at("2026-12-01T19:04:00Z")), at("2026-12-01T19:04:00Z")).fresh, "2026-12-02");
+  // "until 11:59 Friday" becomes 13:00, and the start moves an hour.
+  const edited = DECEMBER.map((l: any) => ({ ...l, lineStatuses: l.lineStatuses.map((s: any) => /Thursday 17/.test(s.reason ?? "") ? { ...s, reason: s.reason.replace("12:00 Thursday 17 until 11:59", "13:00 Thursday 17 until 13:00"), validityPeriods: [{ fromDate: "2026-12-17T13:00:00Z", toDate: "2026-12-18T13:00:00Z" }] } : s) }));
+  const key = strikeKey(at("2026-12-17T13:00:00Z"), at("2026-12-18T13:00:00Z"));
+  for (const when of ["2026-12-10T12:00:00Z", "2026-12-10T13:00:00Z", "2026-12-10T19:04:00Z", "2026-12-11T19:04:00Z"]) {
+    const step = strikeStep(memory, look([commute], at(when), edited), at(when));
+    assert.deepEqual([step.fresh, step.reminders, step.gone], [[], [], []], when);
+    memory = step.memory;
+  }
+  assert.deepEqual(Object.keys(memory), [key], "remembered under its new dates");
+  assert.deepEqual([memory[key].told, memory[key].from, memory[key].missing], [at("2026-12-01T19:04:00Z"), at("2026-12-17T13:00:00Z"), undefined]);
+  assert.match(memory[key].text, /13:00 Thursday 17 until 13:00/);
+  // The reminder goes as before.
+  const eve = strikeStep(memory, look([commute], at("2026-12-16T19:04:00Z"), edited), at("2026-12-16T19:04:00Z"));
+  assert.deepEqual(eve.reminders.map((r) => r.key), [key]);
 });
 
 test("new dates are a new strike; one a changed alert no longer travels on is dropped quietly", () => {
@@ -242,7 +274,7 @@ test("what the notices say, on iPhone and Android", () => {
   assert.equal(reminder.collapseId, "commute-strike-eve");
 
   const off = strikeOffPush([fresh[0]], evening);
-  assert.deepEqual((off.payload.aps as any).alert, { title: "Commute", subtitle: "Tube strike no longer listed: Thu 17 and Fri 18 Dec", body: "TfL no longer lists this strike. It may have been called off: check before you travel." });
+  assert.deepEqual((off.payload.aps as any).alert, { title: "Commute", subtitle: "Tube strike no longer listed: Thu 17 and Fri 18 Dec", body: "TfL's feed no longer lists this strike. It may have been called off or changed: check before you travel." });
 
   // Android draws the same words, on its ordinary channel.
   const android = message("fid", push, evening).data as Record<string, string>;
@@ -257,10 +289,11 @@ test("what the notices say, on iPhone and Android", () => {
 
 // The cron, end to end: D1 and TfL made up, APNs answering 200.
 
-async function server(alerts: Alert[], state: Record<string, unknown> = {}) {
+async function server(alerts: Alert[], timeZone = "Europe/London") {
+  const state = {};
   const pair = (await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign"])) as CryptoKeyPair;
   const key = Buffer.from(await crypto.subtle.exportKey("pkcs8", pair.privateKey)).toString("base64");
-  const row = { token: "cd".repeat(32), environment: "sandbox", time_zone: "Europe/London", alerts: JSON.stringify(alerts), state: JSON.stringify({ alerts: {}, planned: {}, ...state }) };
+  const row = { token: "cd".repeat(32), environment: "sandbox", time_zone: timeZone, alerts: JSON.stringify(alerts), state: JSON.stringify({ alerts: {}, planned: {}, ...state }) };
   const db = {
     prepare(sql: string) {
       let args: unknown[] = [];
@@ -278,11 +311,15 @@ async function server(alerts: Alert[], state: Record<string, unknown> = {}) {
   };
   const env = { DB: db, APNS_KEY: key, APNS_KEY_ID: "KEY123", APNS_TEAM_ID: "TEAM123456", APNS_TOPIC: "com.example.polaris" } as unknown as Env;
   const tfl = { ahead: RECORDED as unknown, fails: false };
+  /** What APNs answers, and how many pushes it has been asked to take. */
+  const apns = { status: 200, asked: 0 };
   const asked: string[] = [];
   const pushes: any[] = [];
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     if (url.includes("push.apple.com")) {
+      apns.asked++;
+      if (apns.status !== 200) return new Response(JSON.stringify({ reason: "ServiceUnavailable" }), { status: apns.status });
       pushes.push(JSON.parse(String(init?.body)));
       return new Response("", { status: 200 });
     }
@@ -293,7 +330,7 @@ async function server(alerts: Alert[], state: Record<string, unknown> = {}) {
     if (url.includes("/Line/")) return Response.json([]);
     throw new Error(`unexpected fetch ${url}`);
   }) as typeof fetch;
-  return { env, tfl, asked, pushes, state: () => JSON.parse(row.state) };
+  return { env, tfl, apns, asked, pushes, state: () => JSON.parse(row.state) };
 }
 
 const strikeAsks = (asked: string[]) => asked.filter((u) => u.includes("/to/") && !u.includes("detail=true"));
@@ -328,9 +365,18 @@ test("cron: TfL failing leaves the look owed and takes nothing as called off", a
   await runChecks(s.env, evening);
   assert.equal(s.pushes.length, 0);
   assert.equal(s.state().strikesOn, undefined);
-  s.tfl.fails = false;
+  // Not asked again every two minutes while TfL is down: a quarter of an hour apart.
   await runChecks(s.env, evening + 120_000);
+  await runChecks(s.env, evening + 10 * 60_000);
+  assert.equal(strikeAsks(s.asked).length, 1);
+  await runChecks(s.env, evening + 15 * 60_000);
+  assert.equal(strikeAsks(s.asked).length, 2);
+  s.tfl.fails = false;
+  await runChecks(s.env, evening + 20 * 60_000);
+  assert.equal(strikeAsks(s.asked).length, 2, "still waiting");
+  await runChecks(s.env, evening + 30 * 60_000);
   assert.equal(s.pushes.length, 1);
+  assert.deepEqual([s.state().strikesOn, s.state().strikesTried], ["2026-12-01", undefined]);
   // Told; then TfL fails on a later look: nothing changes.
   s.tfl.fails = true;
   await runChecks(s.env, at("2026-12-02T19:04:00Z"));
@@ -359,11 +405,13 @@ test("cron: hourly within two days of a strike told, the reminder, and a late ca
   await runChecks(s.env, at("2026-12-16T19:04:00Z"));
   assert.deepEqual([s.pushes.length, s.pushes[1].aps.alert.title, s.pushes[1].aps.alert.subtitle], [2, "Commute", "Tube strike tomorrow, Thu 17 Dec"]);
 
-  // Called off overnight: TfL stops listing it. Noted at the first look, told at the next.
+  // Called off overnight: TfL stops listing it. Noted at the first look; the only strike told,
+  // so told at the third.
   s.tfl.ahead = withoutStrikes();
   await runChecks(s.env, at("2026-12-17T07:00:00Z"));
-  assert.equal(s.pushes.length, 2);
   await runChecks(s.env, at("2026-12-17T08:00:00Z"));
+  assert.equal(s.pushes.length, 2);
+  await runChecks(s.env, at("2026-12-17T09:00:00Z"));
   assert.deepEqual([s.pushes.length, s.pushes[2].aps.alert.title, s.pushes[2].aps.alert.subtitle], [3, "Commute", "Tube strike no longer listed: Thu 17 and Fri 18 Dec"]);
   assert.equal(s.state().strikes, undefined);
 });
@@ -373,4 +421,95 @@ test("cron: a train operator's line alone is never asked about", async () => {
   await runChecks(s.env, at("2026-12-01T19:04:00Z"));
   assert.deepEqual(strikeAsks(s.asked), []);
   assert.equal(s.pushes.length, 0);
+});
+
+test("cron: a push that fails is tried again, sent once, and remembered once", async () => {
+  const s = await server([commute]);
+  s.tfl.ahead = DECEMBER;
+  const evening = at("2026-12-01T19:04:00Z");
+  s.apns.status = 503;
+  assert.equal((await runChecks(s.env, evening)).sent, 0);
+  assert.deepEqual([s.apns.asked, s.pushes.length, s.state().strikes, s.state().strikesOn], [1, 0, undefined, undefined], "nothing is remembered as told while the push is owed");
+  assert.equal(s.state().retries["strike:new"], 1);
+  s.apns.status = 200;
+  assert.equal((await runChecks(s.env, evening + 120_000)).sent, 1);
+  assert.deepEqual([s.apns.asked, s.pushes.length, Object.keys(s.state().strikes), s.state().strikesOn, s.state().retries], [2, 1, [DEC_17], "2026-12-01", undefined]);
+  // Settled: no more that evening or the next.
+  await runChecks(s.env, evening + 240_000);
+  await runChecks(s.env, at("2026-12-02T19:04:00Z"));
+  assert.deepEqual([s.apns.asked, s.pushes.length], [2, 1]);
+});
+
+test("cron: TfL down on the evening before: the reminder still goes, from memory", async () => {
+  const s = await server([commute]);
+  s.tfl.ahead = DECEMBER;
+  await runChecks(s.env, at("2026-12-01T19:04:00Z"));
+  await runChecks(s.env, at("2026-12-15T19:04:00Z"));
+  assert.equal(s.pushes.length, 1);
+  s.tfl.fails = true;
+  const wednesday = at("2026-12-16T19:04:00Z");
+  await runChecks(s.env, wednesday);
+  assert.deepEqual([s.pushes.length, s.pushes[1].aps.alert.subtitle], [2, "Tube strike tomorrow, Thu 17 Dec"]);
+  assert.deepEqual([s.state().strikesOn, s.state().strikes[DEC_17].missing], ["2026-12-15", undefined], "the look itself is still owed, and nothing is taken as called off");
+  // Still down a quarter of an hour on: asked again, the reminder not repeated.
+  await runChecks(s.env, wednesday + 16 * 60_000);
+  assert.equal(s.pushes.length, 2);
+});
+
+test("cron: TfL edits a strike's times: nothing is said, and the reminder goes as before", async () => {
+  const s = await server([commute]);
+  s.tfl.ahead = DECEMBER;
+  await runChecks(s.env, at("2026-12-01T19:04:00Z"));
+  s.tfl.ahead = DECEMBER.map((l: any) => ({ ...l, lineStatuses: l.lineStatuses.map((x: any) => /Thursday 17/.test(x.reason ?? "") ? { ...x, validityPeriods: [{ fromDate: "2026-12-17T12:00:00Z", toDate: "2026-12-18T13:00:00Z" }] } : x) }));
+  // Hourly through the day before, as the strike is within two days.
+  for (let hour = 8; hour <= 18; hour++) await runChecks(s.env, at(`2026-12-16T${String(hour).padStart(2, "0")}:00:00Z`));
+  assert.equal(s.pushes.length, 1, "no call-off, no second first notice");
+  assert.deepEqual(Object.keys(s.state().strikes), [strikeKey(at("2026-12-17T12:00:00Z"), at("2026-12-18T13:00:00Z"))]);
+  await runChecks(s.env, at("2026-12-16T19:04:00Z"));
+  assert.deepEqual([s.pushes.length, s.pushes[1].aps.alert.subtitle], [2, "Tube strike tomorrow, Thu 17 Dec"]);
+});
+
+test("cron: a phone in another time zone is told at its own 7 pm, for its own days", async () => {
+  // Auckland is 13 hours ahead in December: the strike runs from 01:00 Friday 18 to 00:59
+  // Saturday 19 there, so for Tuesday to Friday it is Friday alone.
+  const s = await server([commute], "Pacific/Auckland");
+  s.tfl.ahead = DECEMBER;
+  await runChecks(s.env, at("2026-12-01T05:00:00Z")); // 6 pm there
+  assert.equal(strikeAsks(s.asked).length, 0);
+  await runChecks(s.env, at("2026-12-01T06:04:00Z")); // 7:04 pm
+  assert.deepEqual([s.pushes.length, s.pushes[0].aps.alert.subtitle, s.state().strikesOn], [1, "Tube strike planned: Fri 18 Dec", "2026-12-01"]);
+  // The reminder on Thursday evening there, which is Thursday morning in London.
+  await runChecks(s.env, at("2026-12-16T06:04:00Z"));
+  assert.equal(s.pushes.length, 1);
+  await runChecks(s.env, at("2026-12-17T06:04:00Z"));
+  assert.deepEqual([s.pushes.length, s.pushes[1].aps.alert.subtitle], [2, "Tube strike tomorrow, Fri 18 Dec"]);
+});
+
+test("cron: days either side of midnight and of the clocks going forward", async () => {
+  // The clocks go forward in London on Sunday 28 March 2027. A made-up strike from 12:00
+  // Saturday 27 to 23:30 UTC on Sunday 28, which is 00:30 on Monday 29 in London.
+  const strike = (to: string) => [{ id: "jubilee", name: "Jubilee", lineStatuses: [{ statusSeverity: 0, statusSeverityDescription: "Special Service", reason: "TUBE STRIKE: strike action is planned this weekend.", validityPeriods: [{ fromDate: "2027-03-27T12:00:00Z", toDate: to }], disruption: { category: "Information" } }] }];
+  const mondays = { ...commute, id: "mondays", name: "Mondays", days: [1] };
+  const evening = at("2027-03-20T19:04:00Z");
+
+  const late = await server([mondays]);
+  late.tfl.ahead = strike("2027-03-28T23:30:00Z");
+  await runChecks(late.env, evening);
+  assert.deepEqual([late.pushes.length, late.pushes[0]?.aps.alert.subtitle], [1, "Tube strike planned: Mon 29 Mar"]);
+  // Sunday evening, summer time now: 19:04 in London is 18:04 UTC. The reminder goes then, not an hour late.
+  await runChecks(late.env, at("2027-03-28T17:30:00Z"));
+  assert.equal(late.pushes.length, 1, "6:30 pm in London");
+  await runChecks(late.env, at("2027-03-28T18:04:00Z"));
+  assert.deepEqual([late.pushes.length, late.pushes[1].aps.alert.subtitle], [2, "Tube strike tomorrow, Mon 29 Mar"]);
+
+  // Ending at 23:00 UTC, which is midnight in London exactly: Monday isn't touched.
+  const midnight = await server([mondays]);
+  midnight.tfl.ahead = strike("2027-03-28T23:00:00Z");
+  await runChecks(midnight.env, evening);
+  assert.equal(midnight.pushes.length, 0);
+  // Sundays are: Saturday night's hour that never happens costs nothing.
+  const sundays = await server([{ ...commute, id: "sundays", name: "Sundays", days: [7] }]);
+  sundays.tfl.ahead = strike("2027-03-28T23:00:00Z");
+  await runChecks(sundays.env, evening);
+  assert.equal(sundays.pushes[0]?.aps.alert.subtitle, "Tube strike planned: Sun 28 Mar");
 });

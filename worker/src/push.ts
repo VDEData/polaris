@@ -181,7 +181,7 @@ export function strikePush(kind: "planned" | "tomorrow", strikes: Telling[], day
 
 /** A strike told that TfL no longer lists, before it started. */
 export function strikeOffPush(strikes: Telling[], now: number): Push {
-  const body = `TfL no longer lists ${strikes.length > 1 ? "these strikes" : "this strike"}. It may have been called off: check before you travel.`;
+  const body = `TfL's feed no longer lists ${strikes.length > 1 ? "these strikes" : "this strike"}. It may have been called off or changed: check before you travel.`;
   return strikeNotice(strikes, `${strikeName(strikes)} no longer listed: ${dayWords(strikes.flatMap((s) => s.memo.days))}`, body, "-strike-off", now);
 }
 

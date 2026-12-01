@@ -79,6 +79,8 @@ export interface DeviceState {
   /** Local date of the last evening look ahead for strikes, and when the last look was. */
   strikesOn?: string;
   strikesAt?: number;
+  /** When TfL last failed to answer a look for strikes: the next try waits a while. */
+  strikesTried?: number;
   /** Pushes APNs couldn't take for a passing reason (busy, rate limited, network), by what they
    * were for (an alert id, or "planned:" and one): tried again next run, up to `MAX_RETRIES`. */
   retries?: Record<string, number>;
