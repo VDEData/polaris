@@ -7,9 +7,9 @@ import { canPush, platform, send, type PushEnv } from "./deliver.ts";
 import { loadLineMaps } from "./linemap.ts";
 import { hash, issuesFor, issuesInRanges, linesToPlace, troubled, type LineMaps } from "./match.ts";
 import { follow, following, forget, MAX_RETRIES, place, plannedStep, step, type AlertState, type Context, type DeviceState, type Ways } from "./policy.ts";
-import { clearPush, endsQuietly, issuesPush, plannedPush, strikeChangedPush, strikeOffPush, strikePush, type Push } from "./push.ts";
+import { clearPush, endsQuietly, issuesPush, plannedPush, strikePush, type Push } from "./push.ts";
 import { activeWindows, dateKey, during, eachWay, localTime, PLANNED_CHECK_AT, travelRanges } from "./schedule.ts";
-import { dayAhead, listedStrikes, STRIKE_DAYS_AHEAD, STRIKE_RECHECK, STRIKE_RETRY, strikeLines, strikeLive, strikeReminders, strikeSoon, strikeStep, withChanged, withReminded, withTold, without } from "./strikes.ts";
+import { listedStrikes, STRIKE_DAYS_AHEAD, STRIKE_RECHECK, STRIKE_RETRY, strikeLines, strikeLive, strikeLook, strikeReminder, strikeSoon, strikeTidy } from "./strikes.ts";
 import { answeredLines, fetchTfL, lineStatusURL, parseLineStatuses, parseStationDisruptions, stationDisruptionsURL, type LineStatus, type StationDisruption } from "./tfl.ts";
 import type { Alert, Device, Direction } from "./types.ts";
 
@@ -71,6 +71,11 @@ export async function runChecks(env: Env, now = Date.now()): Promise<{ devices: 
       return [];
     }
   });
+  function remindable(device: Device & { state: DeviceState }): boolean {
+    const told = device.state.strikes;
+    if (!told) return false;
+    return !!strikeReminder(told, device.alerts, device.timeZone, now) || Object.keys(strikeTidy(told, device.alerts, device.timeZone, now)).length < Object.keys(told).length;
+  }
   function plan(device: Device & { state: DeviceState }) {
     const local = localTime(now, device.timeZone);
     return {
@@ -88,15 +93,16 @@ export async function runChecks(env: Env, now = Date.now()): Promise<{ devices: 
         .filter((a) => !activeWindows(a, now, device.timeZone).length && (following(device.state.alerts[a.id], now) || !!device.state.retries?.[`${a.id}:ended`]))
         .map((a) => ({ alert: during(a), base: a })),
       planned: local.minutes >= PLANNED_CHECK_AT && device.state.plannedOn !== dateKey(local),
-      // Strikes: once an evening, and hourly while one told starts within two days or TfL has
-      // stopped listing one. A minute's grace, as cron runs come a few seconds off their mark.
-      // After a look TfL failed to answer, the next waits a quarter of an hour.
+      // Strikes: once an evening, and hourly while one told starts within two days, TfL has
+      // stopped listing one, or a notice is held for the morning. A minute's grace, as cron runs
+      // come a few seconds off their mark. After a look TfL failed to answer, a quarter of an hour's wait.
       strikes: strikeLines(device.alerts).length > 0
         && now - (device.state.strikesTried ?? 0) >= STRIKE_RETRY - 60_000
         && ((local.minutes >= PLANNED_CHECK_AT && device.state.strikesOn !== dateKey(local))
-          || (strikeSoon(device.state.strikes, now) && now - (device.state.strikesAt ?? 0) >= STRIKE_RECHECK - 60_000)),
-      // Tomorrow's strike reminder comes from memory: owed whatever TfL does this run.
-      remind: strikeReminders(device.state.strikes ?? {}, device.alerts, device.timeZone, now).length > 0,
+          || ((strikeSoon(device.state.strikes, now) || !!device.state.strikesOwed) && now - (device.state.strikesAt ?? 0) >= STRIKE_RECHECK - 60_000)),
+      // From the days told alone, whatever TfL does this run: tomorrow's reminder, and
+      // forgetting days that are over or that no alert travels on any more.
+      remind: remindable(device),
       today: dateKey(local),
     };
   }
@@ -266,57 +272,44 @@ export async function runChecks(env: Env, now = Date.now()): Promise<{ devices: 
 
     /** The look ahead for strikes: one small request (no stations or routes) for every TfL line
      * on the phone's alerts, over whole days so phones with the same lines share the answer.
-     * TfL failing leaves the look owed, to be tried again in a quarter of an hour, and nothing is
-     * taken as called off. */
+     * At most one notice comes of it, and the days told change only once that has gone. TfL
+     * failing changes nothing: the look is owed, to be tried again in a quarter of an hour. */
     async function checkStrikes(): Promise<void> {
       const DAY = 24 * 3600_000;
       const from = Math.floor(now / DAY) * DAY;
-      let answer: unknown, answered = true;
+      let answer: unknown;
       try {
-        // Two days over: a phone's own days start and end either side of these.
-        answer = await fetchTfL(lineStatusURL(strikeLines(device.alerts), { from, to: from + (STRIKE_DAYS_AHEAD + 2) * DAY }, false), 900, env.TFL_APP_KEY);
+        // Nine days over the four weeks: a strike's later days, and a phone's own days starting and ending either side of these.
+        answer = await fetchTfL(lineStatusURL(strikeLines(device.alerts), { from, to: from + (STRIKE_DAYS_AHEAD + 9) * DAY }, false), 900, env.TFL_APP_KEY);
       } catch (error) {
         console.error("TfL unavailable for strikes", String(error));
-        answered = false;
         state.strikesTried = now;
+        return;
       }
-      // Unanswered: no lines answered and nothing listed, so nothing is new and nothing is missed.
-      const statuses = answered ? parseLineStatuses(answer) : [];
-      const result = strikeStep(state.strikes ?? {}, { alerts: device.alerts, timeZone: device.timeZone, listed: listedStrikes(statuses, now), answered: answered ? answeredLines(answer) : new Set(), live: strikeLive(statuses) }, now);
-      state.strikes = result.memory;
-      const tomorrow = dayAhead(now, device.timeZone, 1).key;
-      let done = true;
-      if (result.fresh.length) {
-        // All of it tomorrow: said as the reminder would say it.
-        const days = [...new Set(result.fresh.flatMap((s) => s.memo.days))];
-        const kind = days.length === 1 && days[0] === tomorrow ? "tomorrow" : "planned";
-        done = (await deliver("strike:new", strikePush(kind, result.fresh, days, now), () => void (state.strikes = withTold(state.strikes ?? {}, result.fresh, tomorrow)))) && done;
-      }
-      if (result.changed.length && !gone) {
-        done = (await deliver("strike:changed", strikeChangedPush(result.changed, now), () => void (state.strikes = withChanged(state.strikes ?? {}, result.changed)))) && done;
-      }
-      if (result.gone.length && !gone) {
-        done = (await deliver("strike:off", strikeOffPush(result.gone, now), () => void (state.strikes = without(state.strikes ?? {}, result.gone)))) && done;
-      }
-      // Settled only when TfL answered and every notice went out (or was given up on): until
-      // then the look is owed, and so is any push still to retry.
-      if (!answered) return;
-      for (const key of ["strike:new", "strike:changed", "strike:off"]) if (!attempted.has(key)) delete retries[key];
+      const statuses = parseLineStatuses(answer);
+      const result = strikeLook(state.strikes ?? {}, { alerts: device.alerts, timeZone: device.timeZone, listed: listedStrikes(statuses, now), answered: answeredLines(answer), live: strikeLive(statuses) }, now);
+      state.strikes = result.told;
+      const { notice } = result;
+      const done = !notice || (await deliver("strike", strikePush(notice, now), () => void (state.strikes = notice.told)));
+      if (!attempted.has("strike")) delete retries.strike;
+      // Settled only when the notice went out (or was given up on): until then, next run looks again.
       if (!done || gone) return;
       delete state.strikesTried;
       state.strikesAt = now;
       if (localTime(now, device.timeZone).minutes >= PLANNED_CHECK_AT) state.strikesOn = today;
+      if (result.held) state.strikesOwed = true;
+      else delete state.strikesOwed;
     }
 
-    /** Tomorrow's strike reminder, from what the phone was told: no request to TfL. */
+    /** From the days told, with no request to TfL: days over or no longer travelled are
+     * forgotten, and tomorrow's reminder goes, unless a strike notice was sent this run (one a
+     * run; the reminder then goes on the next, if that notice didn't name tomorrow itself). */
     async function remindStrikes(): Promise<void> {
-      const due = strikeReminders(state.strikes ?? {}, device.alerts, device.timeZone, now);
-      if (!due.length) {
-        if (!attempted.has("strike:eve")) delete retries["strike:eve"];
-        return;
-      }
-      const tomorrow = dayAhead(now, device.timeZone, 1).key;
-      await deliver("strike:eve", strikePush("tomorrow", due, [tomorrow], now), () => void (state.strikes = withReminded(state.strikes ?? {}, due, tomorrow)));
+      state.strikes = strikeTidy(state.strikes ?? {}, device.alerts, device.timeZone, now);
+      if (attempted.has("strike")) return;
+      const notice = strikeReminder(state.strikes, device.alerts, device.timeZone, now);
+      if (notice) await deliver("strike:eve", strikePush(notice, now), () => void (state.strikes = notice.told));
+      else if (!attempted.has("strike:eve")) delete retries["strike:eve"];
     }
   }
 }

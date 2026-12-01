@@ -2,7 +2,7 @@
 // through a Focus; minor delays, planned works and "it has ended" are ordinary, with a sound.
 
 import type { Decision } from "./policy.ts";
-import { dayWords, type Telling } from "./strikes.ts";
+import { dayWords, type StrikeNotice } from "./strikes.ts";
 import type { Alert, Issue, Segment } from "./types.ts";
 
 export interface Push {
@@ -167,39 +167,30 @@ export function plannedPush(alert: Alert, issues: Issue[], now: number): Push {
 }
 
 /** A strike to come, for the whole phone: one notice however many lines, dates and alerts it is
- * on. "planned" when first seen, listing every travel day it falls on; "tomorrow" the evening
- * before, for `days` (tomorrow). Laid out as every notice is, which is how both apps read one:
- * headed by the alerts it is for, then what and when, then TfL's words. Ordinary, with a sound:
- * weeks or hours ahead, never urgent to the minute. Filed under one of those alerts, as the apps
- * show a notice only for an alert they have, with a collapse ID of its own so it never replaces
- * that alert's live notice. */
-export function strikePush(kind: "planned" | "tomorrow", strikes: Telling[], days: string[], now: number): Push {
-  const text = [...new Set(strikes.map((s) => s.memo.text))].join("\n\n");
-  const what = kind === "planned" ? `${strikeName(strikes)} planned: ${dayWords(days)}` : `${strikeName(strikes)} tomorrow, ${dayWords(days)}`;
-  return strikeNotice(strikes, what, text, kind === "planned" ? "-strike" : "-strike-eve", now);
-}
-
-/** A strike told whose dates TfL has edited onto other travel days: the days it is on now, in
- * place of the first notice. */
-export function strikeChangedPush(strikes: Telling[], now: number): Push {
-  const days = strikes.flatMap((s) => s.memo.days);
-  const text = [...new Set(strikes.map((s) => s.memo.text))].join("\n\n");
-  return strikeNotice(strikes, `${strikeName(strikes)} dates changed: ${days.length ? dayWords(days) : "not on your travel days now"}`, text, "-strike", now);
-}
-
-/** A strike told that TfL no longer lists, before it started. */
-export function strikeOffPush(strikes: Telling[], now: number): Push {
-  const body = `TfL's feed no longer lists ${strikes.length > 1 ? "these strikes" : "this strike"}. It may have been called off or changed: check before you travel.`;
-  return strikeNotice(strikes, `${strikeName(strikes)} no longer listed: ${dayWords(strikes.flatMap((s) => s.memo.days))}`, body, "-strike-off", now);
-}
-
-function strikeNotice(strikes: Telling[], subtitle: string, body: string, suffix: string, now: number): Push {
-  const alert = strikes[0].memo.alert;
-  const title = wordList([...new Set(strikes.flatMap((s) => s.names))]);
+ * on. Laid out as every notice is, which is how both apps read one: headed by the alerts it is
+ * for, then what and when, then TfL's words. Ordinary, with a sound: weeks or hours ahead, never
+ * urgent to the minute. Filed under one of those alerts, as the apps show a notice only for an
+ * alert they have, with a collapse ID of its own so it never replaces that alert's live notice.
+ * - "planned": every travel day a strike falls on now; "changed": the same, when days told
+ *   have gone as others came (the notice it replaces named the old ones).
+ * - "tomorrow": the evening before.
+ * - "off": days told that TfL no longer lists, and the days told that stand. */
+export function strikePush(notice: StrikeNotice, now: number): Push {
+  const days = dayWords(notice.days);
+  const [subtitle, body, suffix] =
+    notice.kind === "planned" ? [`${notice.what} planned: ${days}`, notice.text, "-strike"]
+    : notice.kind === "changed" ? [`${notice.what} dates changed: ${days}`, notice.text, "-strike"]
+    : notice.kind === "tomorrow" ? [`${notice.what} tomorrow, ${days}`, notice.text, "-strike-eve"]
+    : [
+        `${notice.what} no longer listed: ${days}`,
+        `TfL's feed no longer lists a strike on ${notice.days.length > 1 ? "these days" : "this day"}. It may have been called off or changed: check before you travel.${notice.still.length ? ` Still listed: ${dayWords(notice.still)}.` : ""}`,
+        "-strike-off",
+      ];
+  const alert = notice.alerts[0]?.id ?? "";
   return {
     payload: {
       aps: {
-        alert: { title, subtitle, body: trim(body, MAX_BODY) },
+        alert: { title: wordList([...new Set(notice.alerts.map((a) => a.name))]), subtitle, body: trim(body, MAX_BODY) },
         sound: "default",
         "interruption-level": "active",
         "relevance-score": 0.6,
@@ -211,12 +202,6 @@ function strikeNotice(strikes: Telling[], subtitle: string, body: string, suffix
     collapseId: collapse(alert, suffix),
     expiration: Math.floor(now / 1000) + 12 * 3600,
   };
-}
-
-/** "Tube strike" when they all are, else "Strike". */
-function strikeName(strikes: Telling[]): string {
-  const names = new Set(strikes.map((s) => s.memo.what));
-  return names.size === 1 ? [...names][0] : "Strike";
 }
 
 const wordList = (items: string[]) => (items.length > 1 ? `${items.slice(0, -1).join(", ")} and ${items.at(-1)}` : items[0] ?? "your alerts");
