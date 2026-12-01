@@ -32,6 +32,8 @@ struct SettingsView: View {
                     }
                     .modifier(SegmentedUnlessLarge())
                     .labelsHidden()
+                    // The map's look, also on the map's own button.
+                    MapLookRow(selection: $settings.mapStyle)
                 } header: { Text("Appearance") }
 
                 Section {
@@ -129,6 +131,29 @@ struct SettingsRow: View {
                 Text(title).frame(maxWidth: .infinity, alignment: .leading)
                 if let value { Text(value).foregroundStyle(Color.secondary).lineLimit(1) }
             }
+        }
+    }
+}
+
+/// Standard or satellite, named "Map": "Standard" alone doesn't say what it's the standard of.
+/// Segmented beside the name; a menu at accessibility sizes, where two segments won't fit beside it.
+private struct MapLookRow: View {
+    @Binding var selection: MapLook
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        if typeSize.isAccessibilitySize {
+            picker.pickerStyle(.menu)
+        } else {
+            LabeledContent("Map") {
+                picker.pickerStyle(.segmented).labelsHidden().fixedSize()
+            }
+        }
+    }
+
+    private var picker: some View {
+        Picker("Map", selection: $selection) {
+            ForEach(MapLook.allCases) { Text($0.label).tag($0) }
         }
     }
 }

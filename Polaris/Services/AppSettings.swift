@@ -30,6 +30,11 @@ final class AppSettings {
         didSet { defaults.set(appearance.rawValue, forKey: "appearance") }
     }
 
+    /// The map's look: Apple's standard map, or satellite imagery with roads and labels on it.
+    var mapStyle: MapLook {
+        didSet { defaults.set(mapStyle.rawValue, forKey: "mapStyle") }
+    }
+
     /// Keys pasted in Settings live in the Keychain and beat the build-time ones.
     /// Written only when changed here, never while being read in (`loading`).
     var googleKeyOverride: String { didSet { if !loading { Keychain.set(googleKeyOverride, for: "google") } } }
@@ -44,6 +49,7 @@ final class AppSettings {
         sortOrder = defaults.string(forKey: "sortOrder").flatMap(SortOrder.init) ?? .best
         routeFilter = defaults.data(forKey: "routeFilter").flatMap { try? JSONDecoder().decode(RouteFilter.self, from: $0) } ?? RouteFilter()
         appearance = defaults.string(forKey: "appearance").flatMap(Appearance.init) ?? .system
+        mapStyle = defaults.string(forKey: "mapStyle").flatMap(MapLook.init) ?? .standard
         googleKeyOverride = ""
         tflKeyOverride = ""
         contactOverride = ""
@@ -111,6 +117,28 @@ enum Contact {
         if let parts = URLComponents(string: text), ["https", "http"].contains(parts.scheme?.lowercased() ?? ""),
            let host = parts.host, host.contains(".") { return text }
         return nil
+    }
+}
+
+/// The map's look, as Maps offers it: the standard map, or satellite (MapKit's hybrid, so roads,
+/// names and stations stay on the imagery). iOS only: Android's map is vector tiles.
+enum MapLook: String, CaseIterable, Identifiable {
+    case standard, satellite
+
+    var id: Self { self }
+
+    var label: String {
+        switch self {
+        case .standard: "Standard"
+        case .satellite: "Satellite"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .standard: "map"
+        case .satellite: "globe.europe.africa"
+        }
     }
 }
 

@@ -49,18 +49,18 @@ struct MapCanvas: View {
             }
             if case .results(let journeys) = scene.content {
                 ForEach(Array(journeys.enumerated().reversed()), id: \.element.id) { index, journey in
-                    JourneyLines(journey: journey, dimmed: index > 0)
+                    JourneyLines(journey: journey, dimmed: index > 0, onImagery: onImagery)
                 }
             }
             if case .journey(let shown, let destination) = scene.content {
                 // During Go, the trip's own journey: after a switch, the new way.
                 let journey = router.trip?.journey.id == shown.id ? router.trip!.journey : shown
                 JourneyLines(journey: journey, dimmed: false, walkOverride: router.trip?.walk?.path,
-                             activeLeg: router.trip.map { $0.leg.id } ?? scene.focusedLeg)
+                             activeLeg: router.trip.map { $0.leg.id } ?? scene.focusedLeg, onImagery: onImagery)
                 JourneyStops(journey: journey, destination: destination)
                 // A faster way on offer, edged in blue over the current one, to see where it goes.
                 if let offer = router.trip?.offer {
-                    JourneyLines(journey: offer.journey, dimmed: false, casing: Theme.tint)
+                    JourneyLines(journey: offer.journey, dimmed: false, casing: Theme.tint, onImagery: onImagery)
                 }
             }
         }
@@ -95,9 +95,9 @@ struct MapCanvas: View {
         // after a rest change the route could end up a town away.
         .onChange(of: visibleArea) { scene.windowChangedShape() }
         .onChange(of: ButtonLane(width: mapWidth, onCover: router.barIsBeside), initial: true) { _, lane in
-            // On a narrow phone the location and 3D buttons run down the trailing side, about
-            // 56 pt, kept clear when framing; on the cover they sit in a row above the sheet.
-            scene.setButtonLane(lane.width < 400 && lane.width > 0 && !lane.onCover ? 56 / lane.width : 0)
+            // On a narrow phone, and on the cover, the map's buttons run down the trailing side,
+            // about 56 pt, kept clear when framing.
+            scene.setButtonLane(lane.width < 400 && lane.width > 0 ? 56 / lane.width : 0)
         }
         .task(id: visibleArea) {
             try? await Task.sleep(for: .milliseconds(700))
@@ -123,14 +123,25 @@ struct MapCanvas: View {
         }
     }
 
+    private var onImagery: Bool { settings.mapStyle == .satellite }
+
     /// Home and a stop near you get the full-colour map with its places, as Maps opens; routes
-    /// and Go get it muted to the transport, so the lines stand out.
+    /// and Go get it muted to the transport, so the lines stand out. On satellite the imagery
+    /// can't be muted, so the places are the part that thins: only transport with a route up.
     private var mapStyle: MapStyle {
-        switch scene.content {
-        case .results, .journey:
-            .standard(elevation: .realistic, emphasis: .muted, pointsOfInterest: .including([.publicTransport]), showsTraffic: false)
-        case .home, .stop:
-            .standard(elevation: .realistic, showsTraffic: false)
+        let showingRoutes: Bool = switch scene.content {
+        case .results, .journey: true
+        case .home, .stop: false
+        }
+        switch (settings.mapStyle, showingRoutes) {
+        case (.standard, true):
+            return .standard(elevation: .realistic, emphasis: .muted, pointsOfInterest: .including([.publicTransport]), showsTraffic: false)
+        case (.standard, false):
+            return .standard(elevation: .realistic, showsTraffic: false)
+        case (.satellite, true):
+            return .hybrid(elevation: .realistic, pointsOfInterest: .including([.publicTransport]), showsTraffic: false)
+        case (.satellite, false):
+            return .hybrid(elevation: .realistic, showsTraffic: false)
         }
     }
 
@@ -268,6 +279,9 @@ struct JourneyLines: MapContent {
     var activeLeg: UUID?
     /// The edge under each line: the paper's colour, or gold for a faster way on offer.
     var casing: Color = Theme.casing
+    /// Drawn over satellite imagery, which is dark whatever the appearance: walks get white
+    /// dots ringed in black, as the ink-coloured dots sink into it in light mode.
+    var onImagery = false
 
     var body: some MapContent {
         ForEach(journey.legs) { leg in
@@ -281,13 +295,27 @@ struct JourneyLines: MapContent {
                                 style: StrokeStyle(lineWidth: dimmed ? 3 : 5.5, lineCap: .round, lineJoin: .round))
                 } else {
                     let live = leg.id == activeLeg && walkOverride != nil
-                    MapPolyline(coordinates: path.map(\.clLocation))
-                        .stroke(live ? Theme.here : Theme.ink.opacity(dimmed ? 0.3 : 0.65),
-                                style: StrokeStyle(lineWidth: live ? 5 : 3.5, lineCap: .round, lineJoin: .round,
-                                                   dash: live ? [] : [0.5, 7]))
+                    if live {
+                        MapPolyline(coordinates: path.map(\.clLocation))
+                            .stroke(Theme.here, style: StrokeStyle(lineWidth: 5, lineCap: .round, lineJoin: .round))
+                    } else if onImagery {
+                        // The same dash at both widths puts each white dot in the middle of a black one.
+                        MapPolyline(coordinates: path.map(\.clLocation))
+                            .stroke(Color.black.opacity(dimmed ? 0.3 : 0.6), style: Self.walkDots(width: 6))
+                        MapPolyline(coordinates: path.map(\.clLocation))
+                            .stroke(Color.white.opacity(dimmed ? 0.5 : 0.95), style: Self.walkDots(width: 3.5))
+                    } else {
+                        MapPolyline(coordinates: path.map(\.clLocation))
+                            .stroke(Theme.ink.opacity(dimmed ? 0.3 : 0.65), style: Self.walkDots(width: 3.5))
+                    }
                 }
             }
         }
+    }
+
+    /// Round dots along a walk: a dash too short to see, capped round to a dot the line's width.
+    private static func walkDots(width: CGFloat) -> StrokeStyle {
+        StrokeStyle(lineWidth: width, lineCap: .round, lineJoin: .round, dash: [0.5, 7])
     }
 }
 
@@ -328,23 +356,24 @@ private struct StopDot: View {
     }
 }
 
-/// The map's floating buttons in one lane, the same in every shape. Where the system's bars are
-/// down the side (the Duo's cover, and wide open) that is under the clock, on its axis, as Apple's
-/// Find My and Maps place theirs; MapKit's default put them 16 pt inside the content edge, lined
-/// up with nothing. Elsewhere it is the phone's top trailing corner, which is under the clock too.
-/// Locate, then 3D, or the compass while the map is turned so the lane stays two buttons tall and
-/// clear of the cover's half-height sheet; wide open, the whole-map button at its foot.
+/// The map's floating buttons in one stack. Wide open it sits in the system's column under the
+/// clock, on its axis, as Apple's Find My and Maps place theirs; on a phone and open tall, the top
+/// trailing corner. On the cover it keeps to the map's top trailing corner, beside the column.
+/// Locate, then 3D (or the compass while the map is turned), then the map's look; wide open, the
+/// whole-map button at its foot.
 struct MapButtons: View {
     let scope: Namespace.ID
     var isTurned: Bool
     @Environment(Router.self) private var router
+    @Environment(AppSettings.self) private var settings
+
+    /// Where the stack ends, in the window, to keep it off the sheet on the cover.
+    @State private var stackBottom: CGFloat?
 
     var body: some View {
-        // One glass capsule: MapKit draws its buttons bare outside the map. On the cover the
-        // column's status fills the lane down to the sheet's half rest, so there the two buttons
-        // sit side by side just above the sheet, beside the column rather than in it.
-        let layout = onCover ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
-        layout {
+        // One glass capsule: MapKit draws its buttons bare outside the map. Locate, then 3D (or
+        // the compass while the map is turned), then the map's look, as Maps stacks them.
+        VStack(spacing: 0) {
             MapUserLocationButton(scope: scope)
             divider
             if isTurned {
@@ -352,20 +381,48 @@ struct MapButtons: View {
             } else {
                 MapPitchToggle(scope: scope)
             }
+            divider
+            mapStyleMenu
             if showsWholeMap {
                 divider
                 wholeMapButton
             }
         }
-        .frame(width: onCover ? nil : 44, height: onCover ? 44 : nil)
+        .frame(width: 44)
         .glassEffect(.regular, in: .capsule)
+        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { stackBottom = $0 }
+        // Hidden rather than removed, so it keeps a frame to measure against the sheet.
+        .opacity(fits ? 1 : 0)
+        .allowsHitTesting(fits)
+        .accessibilityHidden(!fits)
+        .animation(.easeOut(duration: 0.15), value: fits)
         .padding(.top, top)
-        .padding(.trailing, onCover ? 12 : trailing)
-        .ignoresSafeArea(edges: onCover ? [.top] : inColumn ? [.top, .trailing] : [])
+        .padding(.trailing, trailing)
+        // On the cover the stack keeps to the map: below Go's banner (the top safe area) and
+        // left of the system's column (the trailing one). Elsewhere it sits in the column's lane.
+        .ignoresSafeArea(edges: onCover ? [] : inColumn ? [.top, .trailing] : [])
+    }
+
+    /// Standard or satellite, as Maps' map button offers its looks: the current one checked.
+    private var mapStyleMenu: some View {
+        @Bindable var settings = settings
+        return Menu {
+            Picker("Map", selection: $settings.mapStyle) {
+                ForEach(MapLook.allCases) { Label($0.label, systemImage: $0.symbol).tag($0) }
+            }
+        } label: {
+            Image(systemName: "map")
+                .font(.system(size: 17, weight: .semibold))
+                .frame(width: 44, height: 44)
+                .contentShape(.circle)
+        }
+        .foregroundStyle(Theme.tint)
+        .accessibilityLabel("Map style")
+        .accessibilityValue(settings.mapStyle.label)
     }
 
     private var divider: some View {
-        Rectangle().fill(Theme.hairline).frame(width: onCover ? 0.75 : 26, height: onCover ? 26 : 0.75)
+        Rectangle().fill(Theme.hairline).frame(width: 26, height: 0.75)
     }
 
     /// The system's column is down the trailing side.
@@ -373,18 +430,29 @@ struct MapButtons: View {
     /// The Duo's cover: the column runs the window's height, its status at the top.
     private var onCover: Bool { inColumn && router.foldX == nil }
 
+    /// On the cover the stack needs map above the sheet, wherever the stack starts (under Go's
+    /// banner it starts lower). When the sheet rises past it (at full height there is no map),
+    /// the buttons go; Settings keeps its place in the column.
+    private var fits: Bool {
+        guard onCover, let sheetTop = router.sheetTop, let stackBottom else { return true }
+        return stackBottom + 12 <= sheetTop
+    }
+
+    /// On the cover, near the top of the map just left of the column. The column's status has no
+    /// size the app can read and differs between devices (about 163 pt on the device, 197 on the
+    /// simulator), so the stack keeps out of the column rather than guessing where it ends.
+    private static let coverTop: CGFloat = 12
+
     /// Wide open, under the clock and its status ring (measured on the simulator: the clock's
     /// axis sits 35 pt into the column, x 902).
     private var top: CGFloat {
         guard inColumn else { return 16 }
-        // On the cover, in a row just above the sheet's top edge as drawn, wherever it rests.
-        if onCover { return max(8, (router.sheetTop ?? 300) - 12 - 44) }
-        return 124
+        return onCover ? Self.coverTop : 124
     }
 
     private var trailing: CGFloat {
         guard inColumn else { return 16 }
-        return router.safeArea.trailing - 35 - 22
+        return onCover ? 8 : router.safeArea.trailing - 35 - 22
     }
 
     /// Wide open with no panel docked on the map half and no page over the pane.
