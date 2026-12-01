@@ -43,6 +43,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.graphics.RectangleShape
 import polaris.android.R
 
 /** The sizes every screen shares, so a row of controls lines up wherever it is. */
@@ -147,10 +149,14 @@ fun QuietButton(
     contentPadding: PaddingValues = ButtonDefaults.TextButtonContentPadding,
     content: @Composable RowScope.() -> Unit,
 ) {
+    // With no padding at its ends (a link in running text) the round ends would cut into the words
+    // once they wrap, so such a button is square.
+    val flush = contentPadding.calculateLeftPadding(LayoutDirection.Ltr) == 0.dp
     TextButton(
         onClick = onClick,
         modifier = modifier.heightIn(min = Dimens.control),
         enabled = enabled,
+        shape = if (flush) RectangleShape else ButtonDefaults.textShape,
         colors = ButtonDefaults.textButtonColors(contentColor = tone),
         contentPadding = contentPadding,
         content = Label(content),
@@ -225,8 +231,10 @@ fun PageBar(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
     @DrawableRes backIcon: Int = R.drawable.sym_arrow_back,
-    /** A long title of the person's own, shown whole rather than cut. */
+    /** A long title, set a size smaller so it takes fewer lines. */
     long: Boolean = false,
+    /** A title of the person's own (an alert's name): every line of it shows, never an ellipsis. */
+    whole: Boolean = false,
     actions: @Composable RowScope.() -> Unit = {},
 ) {
     Row(modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = 4.dp, end = 4.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -236,7 +244,7 @@ fun PageBar(
             Modifier.weight(1f).padding(end = 12.dp).semantics { heading() },
             style = if (long) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
             color = polaris.ink,
-            maxLines = if (long) 4 else 2,
+            maxLines = if (whole) Int.MAX_VALUE else 2,
             overflow = TextOverflow.Ellipsis,
         )
         actions()

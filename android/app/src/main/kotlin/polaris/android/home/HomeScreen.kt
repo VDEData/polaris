@@ -336,7 +336,7 @@ private fun TripRow(trip: polaris.engine.LiveTrip, openGo: () -> Unit) {
 
 /**
  * "Your lines": each alert's lines and name with what TfL says now, opening Alerts. Shown once
- * there is an alert; edged in gold while one of them has a closure. What TfL says is asked when
+ * there is an alert; a closure shows on its own row, in the warning colour. What TfL says is asked when
  * Home shows them and when Polaris comes back, at most once a minute.
  */
 private fun androidx.compose.foundation.lazy.LazyListScope.yourLines(graph: polaris.android.app.AppGraph, openAlerts: () -> Unit) {

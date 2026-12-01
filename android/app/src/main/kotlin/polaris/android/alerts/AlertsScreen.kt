@@ -2,6 +2,8 @@ package polaris.android.alerts
 
 import polaris.android.ui.HalfDialog
 import polaris.android.ui.PageBar
+import polaris.android.ui.Dimens
+import androidx.compose.foundation.layout.requiredHeight
 import polaris.android.ui.ButtonIcon
 import polaris.android.ui.TonalButton
 import androidx.compose.ui.res.pluralStringResource
@@ -232,7 +234,7 @@ private fun NotificationsCard(graph: AppGraph, state: AlertStore.State) {
                     // Up under its note (whose own foot is padded), so the two read as one.
                     Box(Modifier.padding(start = 32.dp).height(36.dp), contentAlignment = Alignment.BottomStart) {
                         // A full-height target that reaches up into the note's own foot, rather than a gap between the two.
-                        QuietButton(onClick = { scope.launch { graph.alerts.enablePush() } }) { Text(stringResource(R.string.alerts_try_again)) }
+                        QuietButton(onClick = { scope.launch { graph.alerts.enablePush() } }, modifier = Modifier.requiredHeight(Dimens.control)) { Text(stringResource(R.string.alerts_try_again)) }
                     }
                     HorizontalDivider(color = c.hairline)
                 }

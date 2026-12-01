@@ -397,7 +397,7 @@ private fun shareAction(journey: Journey, query: JourneyQuery): () -> Unit {
 }
 
 /**
- * When to leave, ticking, in the warning colour inside two minutes; then Go, the one filled gold
+ * When to leave, ticking, in the warning colour inside two minutes; then Go, the one filled
  * button, beside Share (as the mock-up places them). Stacked at large text. On a short window when
  * to leave is in the subtitle and Share in the overflow, so only Go is here.
  */

@@ -149,8 +149,7 @@
     <string name="item_server_title">Alerts server address</string>
     <string name="item_server_token">Server token</string>
     <string name="item_server_hint">https://alerts.example.com</string>
-    <string name="item_server_purpose">Watches TfL while Polaris is closed and sends notifications for your lines.</string>
-    <string name="item_server_source">Whoever runs the server gives you both; to run your own, see the README (the token is its APP_TOKEN).</string>
+    <string name="item_server_note">Watches TfL while Polaris is closed and sends notifications for your lines. Whoever runs the server gives you both; to run your own, see the README (the token is its APP_TOKEN).</string>
     <string name="item_server_use">Use this server</string>
     <string name="item_server_use_built_in">Use the built-in server</string>
     <string name="item_server_remove">Remove this server</string>

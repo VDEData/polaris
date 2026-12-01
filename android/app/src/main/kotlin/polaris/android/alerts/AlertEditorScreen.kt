@@ -127,12 +127,14 @@ fun AlertEditorScreen(
 
     CoverPage(night) {
         PageBar(
-            if (model.isNew) stringResource(R.string.alert_new) else alert.displayName,
+            // The arrow stays with the station before it, so a wrapped title never starts a line with it.
+            if (model.isNew) stringResource(R.string.alert_new) else alert.displayName.replace(" ⇄", "\u00A0⇄"),
             back = stringResource(if (model.isNew) R.string.alert_cancel else R.string.alert_back),
             onBack = leave,
             backIcon = if (model.isNew) R.drawable.sym_close else R.drawable.sym_arrow_back,
-            // A long name of the person's own is shown whole, smaller, rather than cut.
+            // A name of the person's own is shown whole, however long: smaller once it is long, and never cut.
             long = !model.isNew && alert.displayName.length > 24,
+            whole = !model.isNew,
         ) {
             PrimaryButton(onClick = { save() }, enabled = alert.isValid, modifier = Modifier.padding(end = 8.dp)) { Text(stringResource(R.string.alert_save)) }
         }

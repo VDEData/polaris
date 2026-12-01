@@ -294,23 +294,23 @@ fun SettingsScreen(graph: AppGraph, shell: ShellViewModel, night: Boolean, openS
 fun LazyListScope.connectionItems(ui: SettingsViewModel.Ui, model: SettingsViewModel, graph: AppGraph, showLater: Boolean) {
     item(key = "key-google") {
         KeyItem(
-            SettingsViewModel.Item.google, R.string.item_google_title, R.string.item_google_purpose, R.string.item_google_source, ui, model,
+            SettingsViewModel.Item.google, R.string.item_google_title, R.string.item_google_note, ui, model,
             // This build's package and certificate, for restricting a key: in Settings, not in first-run setup.
             extra = if (showLater) null else graph.identity.certificateSha1?.let { sha -> stringResource(R.string.item_google_identity, graph.identity.packageName, sha) },
         )
     }
-    item(key = "key-tfl") { KeyItem(SettingsViewModel.Item.tfl, R.string.item_tfl_title, R.string.item_tfl_purpose, R.string.item_tfl_source, ui, model) }
+    item(key = "key-tfl") { KeyItem(SettingsViewModel.Item.tfl, R.string.item_tfl_title, R.string.item_tfl_note, ui, model) }
     item(key = "contact") { ContactItem(ui, model) }
     item(key = "alerts-server") { AlertServerItem(graph) }
 }
 
 @Composable
-private fun Caption(purpose: Int, source: Int, extra: String? = null) {
+private fun Caption(note: Int, extra: String? = null) {
     val c = polaris
     // The same left edge as the field's helper text and the Remove button: 16 dp.
     Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
         // What it adds and where to get it, as one quiet note under the field.
-        Text(stringResource(purpose) + " " + stringResource(source), style = MaterialTheme.typography.bodySmall, color = c.inkSoft)
+        Text(stringResource(note), style = MaterialTheme.typography.bodySmall, color = c.inkSoft)
         extra?.let {
             // For someone restricting a key to this app; not something to read past otherwise.
             var shown by rememberSaveable { mutableStateOf(false) }
@@ -330,7 +330,7 @@ private fun Caption(purpose: Int, source: Int, extra: String? = null) {
  * "Replace the saved one" commits it; a saved key has Remove.
  */
 @Composable
-private fun KeyItem(item: SettingsViewModel.Item, title: Int, purpose: Int, source: Int, ui: SettingsViewModel.Ui, model: SettingsViewModel, extra: String? = null) {
+private fun KeyItem(item: SettingsViewModel.Item, title: Int, note: Int, ui: SettingsViewModel.Ui, model: SettingsViewModel, extra: String? = null) {
     val c = polaris
     val field = ui.field(item)
     var text by remember(item, ui.loaded) { mutableStateOf(field.text) }
@@ -367,7 +367,7 @@ private fun KeyItem(item: SettingsViewModel.Item, title: Int, purpose: Int, sour
             supportingText = { Text(stateText, color = stateColor) },
         )
         KeyActions(item, field, text, name, model) { text = it }
-        Caption(purpose, source, extra)
+        Caption(note, extra)
     }
 }
 
@@ -411,7 +411,7 @@ private fun ContactItem(ui: SettingsViewModel.Ui, model: SettingsViewModel) {
             },
         )
         KeyActions(SettingsViewModel.Item.contact, field, text, name, model) { text = it }
-        Caption(R.string.item_contact_purpose, R.string.item_contact_source)
+        Caption(R.string.item_contact_note)
     }
 }
 
@@ -519,7 +519,7 @@ private fun AlertServerItem(graph: AppGraph) {
             if (busy) androidx.compose.material3.CircularProgressIndicator(Modifier.padding(12.dp).size(20.dp), strokeWidth = 2.dp)
         }
         note?.let { Text(it, Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall, color = c.warning) }
-        Caption(R.string.item_server_purpose, R.string.item_server_source)
+        Caption(R.string.item_server_note)
     }
 }
 
