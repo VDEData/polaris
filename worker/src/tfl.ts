@@ -8,6 +8,8 @@ export interface LineStatus {
   summary: string; // "Part Closure"
   reason: string;
   planned: boolean;
+  /** TfL's disruption category, when it gives one: "RealTime", "PlannedWork", "Information". */
+  category?: string;
   periods: { from: number; to: number }[];
   stops: string[]; // station ids the disruption covers; empty when TfL means the whole line
 }
@@ -27,10 +29,12 @@ export interface StationDisruption {
 const BASE = "https://api.tfl.gov.uk";
 const USER_AGENT = "Polaris alerts (personal journey planner)";
 
-export function lineStatusURL(lineIds: string[], range?: { from: number; to: number }): string {
+/** `detail` adds the stations and routes each disruption covers: megabytes over a span of weeks,
+ * so the look-ahead for strikes, which reads only the words and dates, goes without. */
+export function lineStatusURL(lineIds: string[], range?: { from: number; to: number }, detail = true): string {
   const ids = [...new Set(lineIds)].sort().map(encodeURIComponent).join(",");
   const span = range ? `/${iso(range.from)}/to/${iso(range.to)}` : "";
-  return `${BASE}/Line/${ids}/Status${span}?detail=true`;
+  return `${BASE}/Line/${ids}/Status${span}${detail ? "?detail=true" : ""}`;
 }
 
 /** Every service pattern on a line, both ways, with each station's ids, names and position. */
@@ -79,6 +83,11 @@ const time = (s: unknown): number | undefined => {
 
 type Json = Record<string, any>;
 
+/** The lines TfL's answer covers, whether or not it says anything about them. */
+export function answeredLines(json: unknown): Set<string> {
+  return new Set(Array.isArray(json) ? json.map((line: Json) => line?.id).filter((id): id is string => typeof id === "string") : []);
+}
+
 export function parseLineStatuses(json: unknown): LineStatus[] {
   if (!Array.isArray(json)) return [];
   return json.flatMap((line: Json) =>
@@ -89,6 +98,7 @@ export function parseLineStatuses(json: unknown): LineStatus[] {
       summary: status.statusSeverityDescription ?? "",
       reason: status.reason ?? "",
       planned: status.disruption?.category === "PlannedWork",
+      ...(typeof status.disruption?.category === "string" ? { category: status.disruption.category } : {}),
       periods: (status.validityPeriods ?? []).flatMap((p: Json) => {
         const from = time(p.fromDate), to = time(p.toDate);
         return from !== undefined && to !== undefined && from <= to ? [{ from, to }] : [];

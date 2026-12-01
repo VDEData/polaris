@@ -107,6 +107,12 @@ does. Each alert can be set to one way (out or back): then trouble TfL reports a
 only ("westbound", "towards Heathrow") counts only that way. The push is: Time Sensitive for closures and delays (so it comes through a Focus), ordinary for
 minor delays, quiet for "good service again". Planned works on tomorrow's trips come at
 7 pm the evening before. One notification per disruption, again only if it gets worse.
+Strikes TfL has announced on your lines are told ahead, too: once when one is first listed
+on a day you travel in the next four weeks, again the evening before each such day, and once
+more if the days change or TfL stops listing it before it starts. One notice for the phone,
+naming every day affected. A strike is known by TfL's wording ("strike action"), seen so far
+for a Tube strike only; a call-off after a strike has begun isn't told. National Rail strikes
+are not covered: TfL's feed doesn't carry them.
 The home page shows each saved line's status.
 
 **Departure boards.** Every boarding stop shows the departures around yours, the
@@ -426,7 +432,8 @@ keeps to these limits, and changes should too:
   arrivals request every 30 seconds while a bus line is on the map, and each line's route
   once per launch. The alerts server asks TfL only while someone is inside their travel
   times: one line-status and one station-disruptions request per two-minute run, cached a
-  minute, plus planned works once an evening, and a line's station order (about 200 KB) only
+  minute, plus planned works and a four-week look ahead for strikes once an evening (the
+  strike look is hourly in the two days before one you were told about), and a line's station order (about 200 KB) only
   for lines a saved alert needs, kept a week.
 - **Google**: kept inside the free monthly allowance (counted per Google month on the phone:
   deep search asks five ways under 700 requests, one under 900, none past 900).
