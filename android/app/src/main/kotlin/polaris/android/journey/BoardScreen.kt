@@ -22,7 +22,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import polaris.android.ui.QuietButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -252,7 +252,7 @@ fun LineScreen(key: LinePage, graph: AppGraph, shell: ShellViewModel, onBack: ()
                     Column(Modifier.fillMaxWidth().surface(c).padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(stringResource(R.string.line_gone), style = MaterialTheme.typography.titleSmall, color = c.ink)
                         Text(stringResource(R.string.line_gone_body), style = MaterialTheme.typography.bodyMedium, color = c.inkSoft)
-                        TextButton(onClick = refresh, modifier = Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.board_refresh)) }
+                        QuietButton(onClick = refresh) { Text(stringResource(R.string.board_refresh)) }
                     }
                 }
             } else {

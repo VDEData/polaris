@@ -16,7 +16,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import polaris.android.ui.QuietButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -136,7 +136,7 @@ private fun NearbyList(
                 }
                 if (live.size > collapsed) {
                     HorizontalDivider(Modifier.padding(horizontal = 12.dp), color = c.hairline)
-                    TextButton(onClick = { showAll = !showAll }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                    QuietButton(onClick = { showAll = !showAll }, modifier = Modifier.fillMaxWidth()) {
                         Text(if (showAll) stringResource(R.string.nearby_show_fewer) else stringResource(R.string.nearby_show_more, live.size - collapsed), fontWeight = FontWeight.Medium)
                     }
                 }
@@ -169,7 +169,7 @@ private fun Note(text: String) {
 
 @Composable
 private fun Action(label: String, onClick: () -> Unit) {
-    TextButton(onClick = onClick, modifier = Modifier.padding(start = 6.dp, bottom = 4.dp).heightIn(min = 48.dp)) { Text(label) }
+    QuietButton(onClick = onClick, modifier = Modifier.padding(start = 6.dp, bottom = 4.dp)) { Text(label) }
 }
 
 /** The widest pill among [lines], measured, so every row's text starts at the same place. */

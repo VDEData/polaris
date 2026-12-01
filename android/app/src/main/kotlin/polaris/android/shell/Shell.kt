@@ -31,11 +31,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import polaris.android.ui.QuietButton
 import androidx.compose.material3.adaptive.currentWindowAdaptiveInfo
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -373,8 +373,8 @@ fun PolarisApp(
             HalfDialog(
                 onDismissRequest = shell::dismissNeed,
                 title = stringResource(R.string.location_no_fix_title),
-                confirmButton = { TextButton({ openSearch(shell.chooseStart(n.destination)) }) { Text(stringResource(R.string.location_choose_start)) } },
-                dismissButton = { TextButton(shell::dismissNeed) { Text(stringResource(R.string.common_cancel)) } },
+                confirmButton = { QuietButton({ openSearch(shell.chooseStart(n.destination)) }) { Text(stringResource(R.string.location_choose_start)) } },
+                dismissButton = { QuietButton(shell::dismissNeed) { Text(stringResource(R.string.common_cancel)) } },
             ) { Text(if (n.locationOff) stringResource(R.string.location_off_pick_start) else stringResource(R.string.location_pick_start)) }
         }
         ShellViewModel.Need.LocationOff -> {
@@ -384,7 +384,7 @@ fun PolarisApp(
                 onDismissRequest = shell::dismissNeed,
                 title = stringResource(R.string.location_off_title),
                 confirmButton = {
-                    TextButton({
+                    QuietButton({
                         shell.dismissNeed()
                         runCatching {
                             context.startActivity(
@@ -393,7 +393,7 @@ fun PolarisApp(
                         }
                     }) { Text(stringResource(R.string.location_open_settings)) }
                 },
-                dismissButton = { TextButton(shell::dismissNeed) { Text(stringResource(R.string.location_not_now)) } },
+                dismissButton = { QuietButton(shell::dismissNeed) { Text(stringResource(R.string.location_not_now)) } },
             ) { Text(stringResource(R.string.location_off_body)) }
             }
         }
@@ -594,7 +594,7 @@ private fun MapAndSheet(
                     .width(cardWidth)
                     .fillMaxHeight()
                     .semantics { isTraversalGroup = true; traversalIndex = 0f },
-                shape = RoundedCornerShape(28.dp),
+                shape = MaterialTheme.shapes.extraLarge,
                 color = polaris.paper,
                 shadowElevation = 6.dp,
                 // At night a shadow doesn't show on the dark map: a hairline edge does.

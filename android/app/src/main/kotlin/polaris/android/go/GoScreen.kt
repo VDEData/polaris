@@ -1,6 +1,10 @@
 package polaris.android.go
 
 import polaris.android.ui.keepLastTwo
+import polaris.android.ui.ButtonIcon
+import polaris.android.ui.OutlineButton
+import polaris.android.ui.PrimaryButton
+import polaris.android.ui.TonalButton
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -20,16 +24,12 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import polaris.android.ui.QuietButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -193,9 +193,8 @@ fun GoScreen(key: GoPage, graph: AppGraph, openSettings: () -> Unit, onLeave: ()
             slot("precise", if (approximate) ({ PreciseLocation() }) else null)
             slot("connection") { if (!approximate) WillYouMakeIt(trip, words, now) }
             slot("faster", if (trip.canFindFaster) ({
-                TextButton(onClick = trip::findFaster, modifier = Modifier.heightIn(min = 48.dp)) {
-                    Symbol(R.drawable.go_branch, null, Modifier.size(18.dp), tint = c.tint)
-                    Spacer(Modifier.width(8.dp))
+                QuietButton(onClick = trip::findFaster) {
+                    ButtonIcon(R.drawable.go_branch)
                     Text(stringResource(R.string.go_find_faster), fontWeight = FontWeight.SemiBold, color = c.tint)
                 }
             }) else null)
@@ -217,7 +216,7 @@ fun GoScreen(key: GoPage, graph: AppGraph, openSettings: () -> Unit, onLeave: ()
                 val context = LocalContext.current
                 Column(Modifier.fillMaxWidth().surface(c).padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(stringResource(R.string.go_notifications_off), style = MaterialTheme.typography.bodyMedium, color = c.inkSoft)
-                    TextButton(onClick = {
+                    QuietButton(onClick = {
                         runCatching {
                             context.startActivity(android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName))
                         }
@@ -287,8 +286,8 @@ private fun Banner(key: GoPage, trip: LiveTrip, words: GoWords, now: Instant) {
         val c = polaris
         Row(
             Modifier.fillMaxWidth()
-                .background(c.banner, RoundedCornerShape(24.dp))
-                .border(0.5.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(24.dp))
+                .background(c.banner, MaterialTheme.shapes.extraLarge)
+                .border(0.5.dp, Color.White.copy(alpha = 0.18f), MaterialTheme.shapes.extraLarge)
                 .padding(horizontal = 16.dp, vertical = 12.dp)
                 .semantics(mergeDescendants = true) {},
             verticalAlignment = Alignment.CenterVertically,
@@ -356,12 +355,10 @@ private fun Header(trip: LiveTrip, words: GoWords, openSettings: () -> Unit, end
         }
         val gear = if (LocalDensity.current.fontScale >= 1.5f) 30.dp else 24.dp
         IconButton(onClick = openSettings, modifier = Modifier.size(48.dp)) { Symbol(R.drawable.sym_settings, stringResource(R.string.settings_title), Modifier.size(gear), tint = c.inkSoft) }
-        OutlinedButton(
-            onClick = end,
-            modifier = Modifier.heightIn(min = 48.dp).semantics { onClick(label = endHint) { end(); true } },
-            colors = ButtonDefaults.outlinedButtonColors(contentColor = c.warning),
-            border = androidx.compose.foundation.BorderStroke(1.dp, c.warning.copy(alpha = 0.6f)),
-        ) { Text(stringResource(R.string.go_end), fontWeight = FontWeight.SemiBold, maxLines = 1) }
+        // An outline, not a wash: the warning colour needs the plain page behind it to stay readable.
+        OutlineButton(onClick = end, modifier = Modifier.semantics { onClick(label = endHint) { end(); true } }, tone = c.warning) {
+            Text(stringResource(R.string.go_end), maxLines = 1)
+        }
     }
 }
 
@@ -371,10 +368,9 @@ private fun StepButton(trip: LiveTrip, words: GoWords) {
     val step = trip.manualStep ?: return
     val c = polaris
     val hint = stringResource(R.string.go_step_hint)
-    FilledTonalButton(
+    TonalButton(
         onClick = { trip.take(step) },
-        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).semantics { onClick(label = hint) { trip.take(step); true } },
-        colors = ButtonDefaults.filledTonalButtonColors(containerColor = c.tint.copy(alpha = 0.14f), contentColor = c.tint),
+        modifier = Modifier.fillMaxWidth().semantics { onClick(label = hint) { trip.take(step); true } },
     ) {
         val icon = when (step) {
             is LiveTrip.Step.Boarded -> modeIcon(step.ride.mode)
@@ -415,7 +411,7 @@ private fun PreciseLocation() {
     val context = LocalContext.current
     Column(Modifier.fillMaxWidth().surface(c).padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(stringResource(R.string.go_precise_needed), style = MaterialTheme.typography.bodyMedium, color = c.ink)
-        TextButton(onClick = {
+        QuietButton(onClick = {
             runCatching {
                 context.startActivity(
                     android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.fromParts("package", context.packageName, null))
@@ -475,14 +471,12 @@ private fun OfferCard(trip: LiveTrip, said: GoWords.Said, offer: polaris.engine.
         said.note?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = c.warning) }
         val large = LocalDensity.current.fontScale >= 1.5f
         val switch: @Composable (Modifier) -> Unit = { m ->
-            Button(
-                onClick = trip::acceptOffer,
-                modifier = m.heightIn(min = 48.dp).semantics { onClick(label = switchHint) { trip.acceptOffer(); true } },
-                colors = ButtonDefaults.buttonColors(containerColor = c.tint, contentColor = if (c.isNight) c.navy else Color.White),
-            ) { Text(stringResource(R.string.go_switch), fontWeight = FontWeight.SemiBold) }
+            PrimaryButton(onClick = trip::acceptOffer, modifier = m.semantics { onClick(label = switchHint) { trip.acceptOffer(); true } }) {
+                Text(stringResource(R.string.go_switch))
+            }
         }
         val keep: @Composable (Modifier) -> Unit = { m ->
-            OutlinedButton(onClick = trip::keepRoute, modifier = m.heightIn(min = 48.dp), colors = ButtonDefaults.outlinedButtonColors(contentColor = c.ink)) {
+            OutlineButton(onClick = trip::keepRoute, modifier = m, tone = c.ink) {
                 Text(stringResource(R.string.go_keep), fontWeight = FontWeight.SemiBold, maxLines = 2)
             }
         }

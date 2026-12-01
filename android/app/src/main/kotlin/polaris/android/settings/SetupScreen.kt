@@ -1,6 +1,7 @@
 package polaris.android.settings
 
 import androidx.activity.compose.BackHandler
+import polaris.android.ui.PrimaryButton
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -8,15 +9,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import polaris.android.ui.QuietButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
@@ -25,7 +23,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -35,7 +32,6 @@ import polaris.android.R
 import polaris.android.app.AppGraph
 import polaris.android.shell.factory
 import polaris.android.ui.FractalStar
-import polaris.android.ui.PolarisColors
 import polaris.android.ui.polaris
 
 /**
@@ -60,7 +56,7 @@ fun SetupScreen(graph: AppGraph, night: Boolean, onDone: () -> Unit) {
     CoverPage(night) {
         Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(stringResource(R.string.setup_title), Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleMedium, color = c.ink)
-            TextButton(onClick = finish, modifier = Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.setup_skip)) }
+            QuietButton(onClick = finish) { Text(stringResource(R.string.setup_skip)) }
         }
         LazyColumn(
             Modifier.weight(1f).fillMaxWidth(),
@@ -75,7 +71,6 @@ fun SetupScreen(graph: AppGraph, night: Boolean, onDone: () -> Unit) {
                         Text(stringResource(R.string.setup_welcome), Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall, color = c.ink)
                     }
                     Text(stringResource(R.string.setup_intro), style = MaterialTheme.typography.bodyMedium, color = c.ink)
-                    Text(stringResource(R.string.setup_optional), style = MaterialTheme.typography.bodyMedium, color = c.inkSoft)
                 }
             }
             connectionItems(ui, model, graph, showLater = true)
@@ -86,11 +81,7 @@ fun SetupScreen(graph: AppGraph, night: Boolean, onDone: () -> Unit) {
             Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 10.dp + coverInset()),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Button(
-                onClick = finish,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = c.tint, contentColor = if (night) PolarisColors.Navy else androidx.compose.ui.graphics.Color.White),
-            ) { Text(stringResource(R.string.setup_start), fontWeight = FontWeight.SemiBold) }
+            PrimaryButton(onClick = finish, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.setup_start)) }
             Text(stringResource(R.string.setup_later), Modifier.fillMaxWidth(), style = MaterialTheme.typography.bodySmall, color = c.inkSoft, textAlign = TextAlign.Center)
         }
     }

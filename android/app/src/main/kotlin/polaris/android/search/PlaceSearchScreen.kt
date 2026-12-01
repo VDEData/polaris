@@ -39,7 +39,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SearchBarDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import polaris.android.ui.QuietButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -141,7 +141,7 @@ fun PlaceSearchScreen(
                     .width(layout.cardWidth)
                     .fillMaxHeight()
             } else Modifier.fillMaxSize(),
-            shape = if (layout.wide) RoundedCornerShape(28.dp) else RoundedCornerShape(0.dp),
+            shape = if (layout.wide) MaterialTheme.shapes.extraLarge else RoundedCornerShape(0.dp),
             color = c.paper,
         ) {
             // A reading width on a wide phone layout (tall-open, a tablet held tall), as the sheet has.
@@ -308,6 +308,6 @@ private fun ErrorRow(reason: String, retry: () -> Unit) {
             // "HTTP 503" alone means little: say who didn't answer, with the code for anyone who reports it.
             Text(if (reason.startsWith("HTTP")) stringResource(R.string.search_transitous_down) else reason, style = MaterialTheme.typography.bodySmall, color = c.inkSoft)
         }
-        TextButton(onClick = retry) { Text(stringResource(R.string.search_try_again)) }
+        QuietButton(onClick = retry) { Text(stringResource(R.string.search_try_again)) }
     }
 }

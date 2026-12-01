@@ -1,6 +1,10 @@
 package polaris.android.alerts
 
 import androidx.compose.foundation.layout.wrapContentHeight
+import polaris.android.ui.ButtonIcon
+import polaris.android.ui.PageBar
+import polaris.android.ui.OutlineButton
+import polaris.android.ui.PrimaryButton
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.foundation.layout.height
 import androidx.activity.compose.BackHandler
@@ -24,15 +28,14 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
+import polaris.android.ui.ChoiceChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import polaris.android.ui.QuietButton
 import androidx.compose.material3.TimeInput
 import androidx.compose.material3.TimePicker
 import androidx.compose.material3.rememberTimePickerState
@@ -123,18 +126,15 @@ fun AlertEditorScreen(
     BackHandler(enabled = model.isDirty) { confirmDiscard = true }
 
     CoverPage(night) {
-        Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 12.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = leave) {
-                if (model.isNew) Symbol(R.drawable.sym_close, stringResource(R.string.alert_cancel)) else Symbol(R.drawable.sym_arrow_back, stringResource(R.string.alert_back))
-            }
-            Text(
-                if (model.isNew) stringResource(R.string.alert_new) else alert.displayName,
-                Modifier.weight(1f).semantics { heading() },
-                // A long name of the person's own is shown whole, smaller, rather than cut.
-                style = if (!model.isNew && alert.displayName.length > 40) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
-                color = c.ink, maxLines = 4, overflow = TextOverflow.Ellipsis,
-            )
-            Button(onClick = { save() }, enabled = alert.isValid, modifier = Modifier.padding(start = 8.dp).heightIn(min = 48.dp)) { Text(stringResource(R.string.alert_save)) }
+        PageBar(
+            if (model.isNew) stringResource(R.string.alert_new) else alert.displayName,
+            back = stringResource(if (model.isNew) R.string.alert_cancel else R.string.alert_back),
+            onBack = leave,
+            backIcon = if (model.isNew) R.drawable.sym_close else R.drawable.sym_arrow_back,
+            // A long name of the person's own is shown whole, smaller, rather than cut.
+            long = !model.isNew && alert.displayName.length > 24,
+        ) {
+            PrimaryButton(onClick = { save() }, enabled = alert.isValid, modifier = Modifier.padding(end = 8.dp)) { Text(stringResource(R.string.alert_save)) }
         }
         val (aboveKeyboard, underLast) = coverKeyboardPadding()
         val list = androidx.compose.foundation.lazy.rememberLazyListState()
@@ -196,14 +196,10 @@ fun AlertEditorScreen(
                     if (alert.segments.size < RouteAlert.MAX_SEGMENTS) AddRow(stringResource(R.string.alerts_add), addLine)
                 }
             }
-            item(key = "lines-foot") {
-                Footer(
-                    when {
-                        alert.segments.isEmpty() -> stringResource(R.string.alert_needs_line)
-                        alert.segments.size >= RouteAlert.MAX_SEGMENTS -> stringResource(R.string.alert_lines_full, RouteAlert.MAX_SEGMENTS.toString())
-                        else -> stringResource(R.string.alert_lines_footer)
-                    },
-                )
+            // Said only when there is something to act on: no line yet, or no room for another.
+            when {
+                alert.segments.isEmpty() -> item(key = "lines-foot") { Footer(stringResource(R.string.alert_needs_line)) }
+                alert.segments.size >= RouteAlert.MAX_SEGMENTS -> item(key = "lines-foot") { Footer(stringResource(R.string.alert_lines_full, RouteAlert.MAX_SEGMENTS.toString())) }
             }
 
             item(key = "when-h") { SectionHeader(stringResource(R.string.alert_when)) }
@@ -222,16 +218,16 @@ fun AlertEditorScreen(
                         )
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             AlertEditorViewModel.Days.entries.forEach { option ->
-                                FilterChip(selected = choice == option, onClick = { model.chooseDays(option) }, label = { Text(stringResource(labels.getValue(option))) })
+                                ChoiceChip(selected = choice == option, onClick = { model.chooseDays(option) }, label = stringResource(labels.getValue(option)))
                             }
                         }
                         if (choice == AlertEditorViewModel.Days.Custom) {
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 (1..7).forEach { day ->
                                     val name = RouteAlert.DAYS[day - 1]
-                                    FilterChip(
+                                    ChoiceChip(
                                         selected = day in alert.days, onClick = { model.toggleDay(day) },
-                                        label = { Text(RouteAlert.SHORT_DAYS[day - 1]) },
+                                        label = RouteAlert.SHORT_DAYS[day - 1],
                                         modifier = Modifier.semantics { contentDescription = name },
                                     )
                                 }
@@ -261,7 +257,7 @@ fun AlertEditorScreen(
                     ends == null -> Unit
                     alert.waysDiffer -> Footer(stringResource(R.string.alert_ways_footer_differ))
                     alert.way != RouteAlert.Direction.both -> Footer(stringResource(R.string.alert_ways_footer_one, if (alert.way == RouteAlert.Direction.out) ends.second else ends.first))
-                    else -> Footer(stringResource(R.string.alert_ways_footer))
+                    else -> Unit
                 }
             }
 
@@ -276,7 +272,6 @@ fun AlertEditorScreen(
                     Switch(checked = alert.minorDelays, onCheckedChange = null)
                 }
             }
-            item(key = "minor-foot") { Footer(stringResource(R.string.alert_minor_footer)) }
 
             item(key = "name") {
                 // The text lives here while it is typed, so fast typing never loses a character or moves the cursor.
@@ -293,9 +288,9 @@ fun AlertEditorScreen(
             }
 
             if (!model.isNew) item(key = "delete") {
-                TextButton(onClick = { confirmDelete = true }, modifier = Modifier.heightIn(min = 48.dp)) {
-                    Symbol(R.drawable.sym_delete, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.error)
-                    Text(stringResource(R.string.alert_delete), Modifier.padding(start = 8.dp), color = MaterialTheme.colorScheme.error)
+                QuietButton(onClick = { confirmDelete = true }, tone = MaterialTheme.colorScheme.error) {
+                    ButtonIcon(R.drawable.sym_delete)
+                    Text(stringResource(R.string.alert_delete))
                 }
             }
         }
@@ -315,15 +310,15 @@ fun AlertEditorScreen(
     if (confirmDiscard) HalfDialog(
         onDismissRequest = { confirmDiscard = false },
         title = stringResource(R.string.alert_discard_title),
-        confirmButton = { TextButton({ confirmDiscard = false; onClose() }) { Text(stringResource(R.string.alert_discard_confirm)) } },
-        dismissButton = { TextButton({ confirmDiscard = false }) { Text(stringResource(R.string.alert_keep_editing)) } },
+        confirmButton = { QuietButton({ confirmDiscard = false; onClose() }) { Text(stringResource(R.string.alert_discard_confirm)) } },
+        dismissButton = { QuietButton({ confirmDiscard = false }) { Text(stringResource(R.string.alert_keep_editing)) } },
     ) { Text(stringResource(if (model.isNew) R.string.alert_discard_body else R.string.alert_discard_body_saved)) }
     if (confirmReplace) UnreadableAlertsDialog(adding = true, onServer = state.registered, onDismiss = { confirmReplace = false }) { confirmReplace = false; save(replacing = true) }
     if (confirmDelete) HalfDialog(
         onDismissRequest = { confirmDelete = false },
         title = stringResource(R.string.alert_delete_title),
-        confirmButton = { TextButton({ confirmDelete = false; model.delete(); onClose() }) { Text(stringResource(R.string.alert_delete_confirm), color = MaterialTheme.colorScheme.error) } },
-        dismissButton = { TextButton({ confirmDelete = false }) { Text(stringResource(R.string.common_cancel)) } },
+        confirmButton = { QuietButton({ confirmDelete = false; model.delete(); onClose() }) { Text(stringResource(R.string.alert_delete_confirm), color = MaterialTheme.colorScheme.error) } },
+        dismissButton = { QuietButton({ confirmDelete = false }) { Text(stringResource(R.string.common_cancel)) } },
     ) { Text(stringResource(R.string.alert_delete_body, alert.displayName)) }
 }
 
@@ -415,12 +410,12 @@ private fun TimeRow(
             // The two times and "to" wrap together at the largest text, rather than pushing the remove button off.
             FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp), itemVerticalAlignment = Alignment.CenterVertically) {
                 val startLabel = stringResource(R.string.alert_time_from_label, from)
-                OutlinedButton(onClick = pickStart, modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = startLabel }, contentPadding = PaddingValues(horizontal = 16.dp)) {
+                OutlineButton(onClick = pickStart, modifier = Modifier.semantics { contentDescription = startLabel }, tone = c.ink, contentPadding = PaddingValues(horizontal = 16.dp)) {
                     Text(from, style = MaterialTheme.typography.titleMedium)
                 }
                 Text(stringResource(R.string.alert_time_to), style = MaterialTheme.typography.bodyLarge, color = c.inkSoft)
                 val endLabel = stringResource(R.string.alert_time_to_label, to)
-                OutlinedButton(onClick = pickEnd, modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = endLabel }, contentPadding = PaddingValues(horizontal = 16.dp)) {
+                OutlineButton(onClick = pickEnd, modifier = Modifier.semantics { contentDescription = endLabel }, tone = c.ink, contentPadding = PaddingValues(horizontal = 16.dp)) {
                     Text(to, style = MaterialTheme.typography.titleMedium)
                 }
             }
@@ -450,8 +445,8 @@ private fun TimeDialog(title: String, minutes: Int, onDismiss: () -> Unit, onSet
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(title, Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleLarge)
-                    TextButton(onDismiss) { Text(stringResource(R.string.common_cancel)) }
-                    TextButton(set) { Text(stringResource(R.string.alert_time_set)) }
+                    QuietButton(onDismiss) { Text(stringResource(R.string.common_cancel)) }
+                    QuietButton(set) { Text(stringResource(R.string.alert_time_set)) }
                 }
                 // On a window too short for them, the fields' "Hour" and "Minute" captions would hang over the
                 // keyboard: the box ends under the fields (each is still named to a screen reader, and the title says what is being set).
@@ -467,8 +462,8 @@ private fun TimeDialog(title: String, minutes: Int, onDismiss: () -> Unit, onSet
     HalfDialog(
         onDismissRequest = onDismiss,
         title = title,
-        confirmButton = { TextButton(set) { Text(stringResource(R.string.alert_time_set)) } },
-        dismissButton = { TextButton(onDismiss) { Text(stringResource(R.string.common_cancel)) } },
+        confirmButton = { QuietButton(set) { Text(stringResource(R.string.alert_time_set)) } },
+        dismissButton = { QuietButton(onDismiss) { Text(stringResource(R.string.common_cancel)) } },
     ) {
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { TimePicker(picker) }
     }
