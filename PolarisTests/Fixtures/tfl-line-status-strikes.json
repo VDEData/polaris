@@ -1,0 +1,1074 @@
+[
+ {
+  "$type": "Tfl.Api.Presentation.Entities.Line, Tfl.Api.Presentation.Entities",
+  "id": "dlr",
+  "name": "DLR",
+  "modeName": "dlr",
+  "disruptions": [],
+  "created": "2026-11-25T12:58:43.277Z",
+  "modified": "2026-11-25T12:58:43.277Z",
+  "lineStatuses": [
+   {
+    "$type": "Tfl.Api.Presentation.Entities.LineStatus, Tfl.Api.Presentation.Entities",
+    "id": 0,
+    "lineId": "dlr",
+    "statusSeverity": 4,
+    "statusSeverityDescription": "Planned Closure",
+    "reason": "DOCKLANDS LIGHT RAILWAY: Christmas Day, 25 December, no service throughout the network. Services resume on Boxing Day morning to a revised Sunday timetable.",
+    "created": "0001-01-01T00:00:00",
+    "validityPeriods": [
+     {
+      "$type": "Tfl.Api.Presentation.Entities.ValidityPeriod, Tfl.Api.Presentation.Entities",
+      "fromDate": "2026-12-25T01:30:00Z",
+      "toDate": "2026-12-26T04:30:00Z",
+      "isNow": false
+     }
+    ],
+    "disruption": {
+     "$type": "Tfl.Api.Presentation.Entities.Disruption, Tfl.Api.Presentation.Entities",
+     "category": "PlannedWork",
+     "categoryDescription": "PlannedWork",
+     "description": "DOCKLANDS LIGHT RAILWAY: Christmas Day, 25 December, no service throughout the network. Services resume on Boxing Day morning to a revised Sunday timetable.",
+     "created": "2026-11-17T11:50:00Z",
+     "affectedRoutes": [],
+     "affectedStops": []
+    }
+   }
+  ],
+  "routeSections": [],
+  "serviceTypes": [
+   {
+    "$type": "Tfl.Api.Presentation.Entities.LineServiceTypeInfo, Tfl.Api.Presentation.Entities",
+    "name": "Regular",
+    "uri": "/Line/Route?ids=DLR&serviceTypes=Regular"
+   }
+  ],
+  "crowding": {
+   "$type": "Tfl.Api.Presentation.Entities.Crowding, Tfl.Api.Presentation.Entities"
+  }
+ },
+ {
+  "$type": "Tfl.Api.Presentation.Entities.Line, Tfl.Api.Presentation.Entities",
+  "id": "elizabeth",
+  "name": "Elizabeth line",
+  "modeName": "elizabeth-line",
+  "disruptions": [],
+  "created": "2026-11-25T12:58:43.277Z",
+  "modified": "2026-11-25T12:58:43.277Z",
+  "lineStatuses": [
+   {
+    "$type": "Tfl.Api.Presentation.Entities.LineStatus, Tfl.Api.Presentation.Entities",
+    "id": 0,
+    "lineId": "elizabeth",
+    "statusSeverity": 5,
+    "statusSeverityDescription": "Part Closure",
+    "reason": "ELIZABETH LINE: From Sunday 27 December until Sunday 3 January, no service between Stratford and Romford. The limited services to/from Liverpool Street National Rail station will also not operate. There will also be no GREATER ANGLIA services between Liverpool Street and Shenfield. Replacement bus service C operates between Stratford City Bus Station (for Stratford and Maryland) and Romford via Forest Gate (Romford Road), Manor Park (Romford Road), Ilford, Seven Kings, Goodmayes (High Road) and Chadwell Heath (Wangey Road). GREATER ANGLIA also operate connecting non-stop replacement bus services between Newbury Park (for Central line) and Shenfield / Ingatestone.",
+    "created": "0001-01-01T00:00:00",
+    "validityPeriods": [
+     {
+      "$type": "Tfl.Api.Presentation.Entities.ValidityPeriod, Tfl.Api.Presentation.Entities",
+      "fromDate": "2026-12-27T04:30:00Z",
+      "toDate": "2027-01-04T01:29:00Z",
+      "isNow": false
+     }
+    ],
+    "disruption": {
+     "$type": "Tfl.Api.Presentation.Entities.Disruption, Tfl.Api.Presentation.Entities",
+     "category": "PlannedWork",
+     "categoryDescription": "PlannedWork",
+     "description": "ELIZABETH LINE: From Sunday 27 December until Sunday 3 January, no service between Stratford and Romford. The limited services to/from Liverpool Street National Rail station will also not operate. There will also be no GREATER ANGLIA services between Liverpool Street and Shenfield. Replacement bus service C operates between Stratford City Bus Station (for Stratford and Maryland) and Romford via Forest Gate (Romford Road), Manor Park (Romford Road), Ilford, Seven Kings, Goodmayes (High Road) and Chadwell Heath (Wangey Road). GREATER ANGLIA also operate connecting non-stop replacement bus services between Newbury Park (for Central line) and Shenfield / Ingatestone.",
+     "created": "2026-11-17T13:30:00Z",
+     "affectedRoutes": [],
+     "affectedStops": []
+    }
+   },
+   {
+    "$type": "Tfl.Api.Presentation.Entities.LineStatus, Tfl.Api.Presentation.Entities",
+    "id": 0,
+    "lineId": "elizabeth",
+    "statusSeverity": 5,
+    "statusSeverityDescription": "Part Closure",
+    "reason": "ELIZABETH LINE: Thursday 31 December, New Years Day 1 January and Saturday 2 January, no service between West Drayton and Reading. Use GWR services between Slough and Reading. There will also be no GWR services between Paddington and Slough / Greenford, with some long distance services diverted to/from Euston, not serving Reading. Replacement buses operate.",
+    "created": "0001-01-01T00:00:00",
+    "validityPeriods": [
+     {
+      "$type": "Tfl.Api.Presentation.Entities.ValidityPeriod, Tfl.Api.Presentation.Entities",
+      "fromDate": "2026-12-31T04:30:00Z",
+      "toDate": "2027-01-03T01:29:00Z",
+      "isNow": false
+     }
+    ],
+    "disruption": {
+     "$type": "Tfl.Api.Presentation.Entities.Disruption, Tfl.Api.Presentation.Entities",
+     "category": "PlannedWork",
+     "categoryDescription": "PlannedWork",
+     "description": "ELIZABETH LINE: Thursday 31 December, New Years Day 1 January and Saturday 2 January, no service between West Drayton and Reading. Use GWR services between Slough and Reading. There will also be no GWR services between Paddington and Slough / Greenford, with some long distance services diverted to/from Euston, not serving Reading. Replacement buses operate.",
+     "additionalInfo": "Replacement buses operate:Service W2: Hayes & Harlington - West Drayton - Langley (Harrow Green, for Iver) - Slough;",
+     "created": "2026-11-17T13:37:00Z",
+     "affectedRoutes": [],
+     "affectedStops": []
+    }
+   },
+   {
+    "$type": "Tfl.Api.Presentation.Entities.LineStatus, Tfl.Api.Presentation.Entities",
+    "id": 0,
+    "lineId": "elizabeth",
+    "statusSeverity": 5,
+    "statusSeverityDescription": "Part Closure",
+    "reason": "ELIZABETH LINE: Sunday 3 January, no service between West Drayton and Reading. Use GWR services between Maidenhead and Reading. There will also be no GWR services between Paddington and Maidenhead, with some long distance services diverted to/from Euston, not serving Reading. Replacement buses operate.",
+    "created": "0001-01-01T00:00:00",
+    "validityPeriods": [
+     {
+      "$type": "Tfl.Api.Presentation.Entities.ValidityPeriod, Tfl.Api.Presentation.Entities",
+      "fromDate": "2027-01-03T04:30:00Z",
+      "toDate": "2027-01-04T01:29:00Z",
+      "isNow": false
+     }
+    ],
+    "disruption": {
+     "$type": "Tfl.Api.Presentation.Entities.Disruption, Tfl.Api.Presentation.Entities",
+     "category": "PlannedWork",
+     "categoryDescription": "PlannedWork",
+     "description": "ELIZABETH LINE: Sunday 3 January, no service between West Drayton and Reading. Use GWR services between Maidenhead and Reading. There will also be no GWR services between Paddington and Maidenhead, with some long distance services diverted to/from Euston, not serving Reading. Replacement buses operate.",
+     "additionalInfo": "Replacement buses operate:Service W2: Hayes & Harlington - West Drayton - Langley (Harrow Green, for Iver) - Slough;Service W3: Slough - Burnham - Taplow - Maidenhead;\u00a0",
+     "created": "2026-11-17T13:42:00Z",
+     "affectedRoutes": [],
+     "affectedStops": []
+    }
+   },
+   {
+    "$type": "Tfl.Api.Presentation.Entities.LineStatus, Tfl.Api.Presentation.Entities",
+    "id": 0,
+    "lineId": "elizabeth",
+    "statusSeverity": 5,
+    "statusSeverityDescription": "Part Closure",
+    "reason": "ELIZABETH LINE: Saturday 9 and Sunday 10 January, no service between Whitechapel and Shenfield. The limited services to/from Liverpool Street National Rail Station will also not operate. There will be no GREATER ANGLIA service between Liverpool Street and Shenfield on Saturday, and no service between Liverpool Street and Beaulieu Park / Billericay on Sunday",
+    "created": "0001-01-01T00:00:00",
+    "validityPeriods": [
+     {
+      "$type": "Tfl.Api.Presentation.Entities.ValidityPeriod, Tfl.Api.Presentation.Entities",
+      "fromDate": "2027-01-09T04:30:00Z",
+      "toDate": "2027-01-11T01:29:00Z",
+      "isNow": false
+     }
+    ],
+    "disruption": {
+     "$type": "Tfl.Api.Presentation.Entities.Disruption, Tfl.Api.Presentation.Entities",
+     "category": "PlannedWork",
+     "categoryDescription": "PlannedWork",
+     "description": "ELIZABETH LINE: Saturday 9 and Sunday 10 January, no service between Whitechapel and Shenfield. The limited services to/from Liverpool Street National Rail Station will also not operate. There will be no GREATER ANGLIA service between Liverpool Street and Shenfield on Saturday, and no service between Liverpool Street and Beaulieu Park / Billericay on Sunday",
+     "additionalInfo": "Replacement bus services operate:Service C: Stratford (Stratford City Bus Station, for Maryland) - Forest Gate (Romford Road) - Manor Park (Romford Road) - Ilford - Seven Kings - Goodmayes (High Road) - Chadwell Heath (Wagney Road) - Romford;Service D: Newbury Park (for Central line) - Chadwell Heath (Wagney Road) - Romford - Gidea Park - Harold Wood - Brentwood - Shenfield;Greater Anglia: Saturday: Newbury Park (for Central line) - Ingatestone;Greater Anglia: Saturday: Newbury Park (for Central line) - Shenfield;Greater Anglia: Sunday: Newbury Park (for Central line) - Ingatestone - Chelmsford - Beaulieu Park;Greater Anglia: Saturday: Newbury Park (for Central line) - Shenfield - Billericay;",
+     "created": "2026-11-17T13:49:00Z",
+     "affectedRoutes": [],
+     "affectedStops": []
+    }
+   },
+   {
+    "$type": "Tfl.Api.Presentation.Entities.LineStatus, Tfl.Api.Presentation.Entities",
+    "id": 0,
+    "lineId": "elizabeth",
+    "statusSeverity": 5,
+    "statusSeverityDescription": "Part Closure",
+    "reason": "ELIZABETH LINE: Sunday 10 January, until 2100, no service between West Drayton and Slough. Replacement bus service W2 operates between Hayes & Harlington and Slough via West Drayton and Langley (for Iver)",
+    "created": "0001-01-01T00:00:00",
+    "validityPeriods": [
+     {
+      "$type": "Tfl.Api.Presentation.Entities.ValidityPeriod, Tfl.Api.Presentation.Entities",
+      "fromDate": "2027-01-10T04:30:00Z",
+      "toDate": "2027-01-10T21:00:00Z",
+      "isNow": false
+     }
+    ],
+    "disruption": {
+     "$type": "Tfl.Api.Presentation.Entities.Disruption, Tfl.Api.Presentation.Entities",
+     "category": "PlannedWork",
+     "categoryDescription": "PlannedWork",
+     "description": "ELIZABETH LINE: Sunday 10 January, until 2100, no service between West Drayton and Slough. Replacement bus service W2 operates between Hayes & Harlington and Slough via West Drayton and Langley (for Iver)",
+     "created": "2026-11-17T13:59:00Z",
+     "affectedRoutes": [],
+     "affectedStops": []
+    }
+   },
+   {
+    "$type": "Tfl.Api.Presentation.Entities.LineStatus, Tfl.Api.Presentation.Entities",
+    "id": 0,
+    "lineId": "elizabeth",
+    "statusSeverity": 4,
+    "statusSeverityDescription": "Planned Closure",
+    "reason": "ELIZABETH LINE: Christmas Day, 25 December, and Boxing Day, 26 December, no service throughout the network. Services resume on Sunday 27 December to a revised Sunday timetable.",
+    "created": "0001-01-01T00:00:00",
+    "validityPeriods": [
+     {
+      "$type": "Tfl.Api.Presentation.Entities.ValidityPeriod, Tfl.Api.Presentation.Entities",
+      "fromDate": "2026-12-25T01:30:00Z",
+      "toDate": "2026-12-27T04:30:00Z",
+      "isNow": false
+     }
+    ],
+    "disruption": {
+     "$type": "Tfl.Api.Presentation.Entities.Disruption, Tfl.Api.Presentation.Entities",
+     "category": "PlannedWork",
+     "categoryDescription": "PlannedWork",
+     "description": "ELIZABETH LINE: Christmas Day, 25 December, and Boxing Day, 26 December, no service throughout the network. Services resume on Sunday 27 December to a revised Sunday timetable.",
+     "created": "2026-11-17T11:51:00Z",
+     "affectedRoutes": [],
+     "affectedStops": []
+    }
+   },
+   {
+    "$type": "Tfl.Api.Presentation.Entities.LineStatus, Tfl.Api.Presentation.Entities",
+    "id": 0,
+    "lineId": "elizabeth",
+    "statusSeverity": 7,
+    "statusSeverityDescription": "Reduced Service",
+    "reason": "ELIZABETH LINE: Tuesday 15 and Wednesday 16 December, the 2217 Abbey Wood to Reading train will terminate at Maidenhead. Customers travelling to Twyford and Reading should change at Maidenhead to the 2338 GWR service to Twyford and Reading. At Maidenhead, connecting westbound GWR trains to Twyford and Reading use Platform 1. For step-free interchange from platform 3 to platform 1, please use the lift to the main entrance, and then continue at street level under the railway bridge and up Shoppenhangers Road to the car park. Please ask staff to open the gate to platform 1, and allow extra time for your journey. The 2317 Reading to Paddington train is revised to start at Maidenhead at 2333, a later GWR service operates at 2350 from Reading to Paddington calling at Twyford, Reading and Slough",
+    "created": "0001-01-01T00:00:00",
+    "validityPeriods": [
+     {
+      "$type": "Tfl.Api.Presentation.Entities.ValidityPeriod, Tfl.Api.Presentation.Entities",
+      "fromDate": "2026-12-15T23:00:00Z",
+      "toDate": "2026-12-15T23:59:00Z",
+      "isNow": false
+     },
+     {
+      "$type": "Tfl.Api.Presentation.Entities.ValidityPeriod, Tfl.Api.Presentation.Entities",
+      "fromDate": "2026-12-16T23:00:00Z",
+      "toDate": "2026-12-16T23:59:00Z",
+      "isNow": false
+     }
+    ],
+    "disruption": {
+     "$type": "Tfl.Api.Presentation.Entities.Disruption, Tfl.Api.Presentation.Entities",
+     "category": "PlannedWork",
+     "categoryDescription": "PlannedWork",
+     "description": "ELIZABETH LINE: Tuesday 15 and Wednesday 16 December, the 2217 Abbey Wood to Reading train will terminate at Maidenhead. Customers travelling to Twyford and Reading should change at Maidenhead to the 2338 GWR service to Twyford and Reading. At Maidenhead, connecting westbound GWR trains to Twyford and Reading use Platform 1. For step-free interchange from platform 3 to platform 1, please use the lift to the main entrance, and then continue at street level under the railway bridge and up Shoppenhangers Road to the car park. Please ask staff to open the gate to platform 1, and allow extra time for your journey. The 2317 Reading to Paddington train is revised to start at Maidenhead at 2333, a later GWR service operates at 2350 from Reading to Paddington calling at Twyford, Reading and Slough",
+     "created": "2026-10-23T15:42:00Z",
+     "affectedRoutes": [],
+     "affectedStops": []
+    }
+   },
+   {
+    "$type": "Tfl.Api.Presentation.Entities.LineStatus, Tfl.Api.Presentation.Entities",
+    "id": 0,
+    "lineId": "elizabeth",
+    "statusSeverity": 7,
+    "statusSeverityDescription": "Reduced Service",
+    "reason": "ELIZABETH LINE: Monday 11, Tuesday 12, Wednesday 13 and Thursday 14 January, the 2217 Abbey Wood to Reading train will terminate at Maidenhead. Customers travelling to Twyford and Reading should change at Maidenhead to the 2338 GWR service to Twyford and Reading. At Maidenhead, connecting westbound GWR trains to Twyford and Reading use Platform 1. For step-free interchange from platform 3 to platform 1, please use the lift to the main entrance, and then continue at street level under the railway bridge and up Shoppenhangers Road to the car park. Please ask staff to open the gate to platform 1, and allow extra time for your journey. The 2317 Reading to Paddington train is revised to start at Maidenhead at 2333, a later GWR service operates at 2350 from Reading to Paddington calling at Twyford, Reading and Slough",
+    "created": "0001-01-01T00:00:00",
+    "validityPeriods": [
+     {
+      "$type": "Tfl.Api.Presentation.Entities.ValidityPeriod, Tfl.Api.Presentation.Entities",
+      "fromDate": "2027-01-11T23:00:00Z",
+      "toDate": "2027-01-11T23:59:00Z",
+      "isNow": false
+     }
+    ],
+    "disruption": {
+     "$type": "Tfl.Api.Presentation.Entities.Disruption, Tfl.Api.Presentation.Entities",
+     "category": "PlannedWork",
+     "categoryDescription": "PlannedWork",
+     "description": "ELIZABETH LINE: Monday 11, Tuesday 12, Wednesday 13 and Thursday 14 January, the 2217 Abbey Wood to Reading train will terminate at Maidenhead. Customers travelling to Twyford and Reading should change at Maidenhead to the 2338 GWR service to Twyford and Reading. At Maidenhead, connecting westbound GWR trains to Twyford and Reading use Platform 1. For step-free interchange from platform 3 to platform 1, please use the lift to the main entrance, and then continue at street level under the railway bridge and up Shoppenhangers Road to the car park. Please ask staff to open the gate to platform 1, and allow extra time for your journey. The 2317 Reading to Paddington train is revised to start at Maidenhead at 2333, a later GWR service operates at 2350 from Reading to Paddington calling at Twyford, Reading and Slough",
+     "created": "2026-10-23T15:43:00Z",
+     "affectedRoutes": [],
+     "affectedStops": []
+    }
+   },
+   {
+    "$type": "Tfl.Api.Presentation.Entities.LineStatus, Tfl.Api.Presentation.Entities",
+    "id": 0,
+    "lineId": "elizabeth",
+    "statusSeverity": 5,
+    "statusSeverityDescription": "Part Closure",
+    "reason": "ELIZABETH LINE: Sunday 6 December, until 0900, no service between West Drayton and Slough. Replacement bus service W1 operates between Hayes & Harlington and Slough via West Drayton and Langley (not serving Iver).",
+    "created": "0001-01-01T00:00:00",
+    "validityPeriods": [
+     {
+      "$type": "Tfl.Api.Presentation.Entities.ValidityPeriod, Tfl.Api.Presentation.Entities",
+      "fromDate": "2026-12-06T04:30:00Z",
+      "toDate": "2026-12-06T09:00:00Z",
+      "isNow": false
+     }
+    ],
+    "disruption": {
+     "$type": "Tfl.Api.Presentation.Entities.Disruption, Tfl.Api.Presentation.Entities",
+     "category": "PlannedWork",
+     "categoryDescription": "PlannedWork",
+     "description": "ELIZABETH LINE: Sunday 6 December, until 0900, no service between West Drayton and Slough. Replacement bus service W1 operates between Hayes & Harlington and Slough via West Drayton and Langley (not serving Iver).",
+     "created": "2026-10-23T16:28:00Z",
+     "affectedRoutes": [],
+     "affectedStops": []
+    }
+   },
+   {
+    "$type": "Tfl.Api.Presentation.Entities.LineStatus, Tfl.Api.Presentation.Entities",
+    "id": 0,
+    "lineId": "elizabeth",
+    "statusSeverity": 7,
+    "statusSeverityDescription": "Reduced Service",
+    "reason": "ELIZABETH LINE: Sunday 13 December, a reduced service operates between Paddington and Heathrow Terminal 4 / Maidenhead. Two trains an hour serve Heathrow Terminal 4, West Drayton, Langley, Slough, Burnham and Maidenhead. Four trains an hour serve Heathrow Terminals 2 and 3. Six trains an hour serve Ealing Broadway, Southall and Hayes & Harlington. Acton Main Line, Hanwell and West Ealing stations are CLOSED.",
+    "created": "0001-01-01T00:00:00",
+    "validityPeriods": [
+     {
+      "$type": "Tfl.Api.Presentation.Entities.ValidityPeriod, Tfl.Api.Presentation.Entities",
+      "fromDate": "2026-12-13T04:30:00Z",
+      "toDate": "2026-12-14T01:29:00Z",
+      "isNow": false
+     }
+    ],
+    "disruption": {
+     "$type": "Tfl.Api.Presentation.Entities.Disruption, Tfl.Api.Presentation.Entities",
+     "category": "PlannedWork",
+     "categoryDescription": "PlannedWork",
+     "description": "ELIZABETH LINE: Sunday 13 December, a reduced service operates between Paddington and Heathrow Terminal 4 / Maidenhead. Two trains an hour serve Heathrow Terminal 4, West Drayton, Langley, Slough, Burnham and Maidenhead. Four trains an hour serve Heathrow Terminals 2 and 3. Six trains an hour serve Ealing Broadway, Southall and Hayes & Harlington. Acton Main Line, Hanwell and West Ealing stations are CLOSED.",
+     "created": "2026-10-23T16:32:00Z",
+     "affectedRoutes": [],
+     "affectedStops": []
+    }
+   },
+   {
+    "$type": "Tfl.Api.Presentation.Entities.LineStatus, Tfl.Api.Presentation.Entities",
+    "id": 0,
+    "lineId": "elizabeth",
+    "statusSeverity": 7,
+    "statusSeverityDescription": "Reduced Service",
+    "reason": "ELIZABETH LINE: Saturday 9 January, a reduced service operates between Hayes & Harlington and Maidenhead. Two trains an hour serve West Drayton, Langley, Slough, Burnham and Maidenhead.",
+    "created": "0001-01-01T00:00:00",
+    "validityPeriods": [
+     {
+      "$type": "Tfl.Api.Presentation.Entities.ValidityPeriod, Tfl.Api.Presentation.Entities",
+      "fromDate": "2027-01-09T04:30:00Z",
+      "toDate": "2027-01-10T01:29:00Z",
+      "isNow": false
+     }
+    ],
+    "disruption": {
+     "$type": "Tfl.Api.Presentation.Entities.Disruption, Tfl.Api.Presentation.Entities",
+     "category": "PlannedWork",
+     "categoryDescription": "PlannedWork",
+     "description": "ELIZABETH LINE: Saturday 9 January, a reduced service operates between Hayes & Harlington and Maidenhead. Two trains an hour serve West Drayton, Langley, Slough, Burnham and Maidenhead.",
+     "created": "2026-11-17T13:57:00Z",
+     "affectedRoutes": [],
+     "affectedStops": []
+    }
+   },
+   {
+    "$type": "Tfl.Api.Presentation.Entities.LineStatus, Tfl.Api.Presentation.Entities",
+    "id": 0,
+    "lineId": "elizabeth",
+    "statusSeverity": 5,
+    "statusSeverityDescription": "Part Closure",
+    "reason": "ELIZABETH LINE: Sunday 27 to Wednesday 30 December, no service between Paddington and Heathrow (all terminals) / Reading. Use GWR services between Slough and Reading. There will also be no HEATHROW EXPRESS services, or GWR services between Paddington and Slough / Greenford, with some long distance services diverted to/from Euston not serving Reading. Use PICCADILLY LINE services between Central London and Heathrow, and between Heathrow terminals. Replacement buses operate.",
+    "created": "0001-01-01T00:00:00",
+    "validityPeriods": [
+     {
+      "$type": "Tfl.Api.Presentation.Entities.ValidityPeriod, Tfl.Api.Presentation.Entities",
+      "fromDate": "2026-12-27T04:30:00Z",
+      "toDate": "2026-12-31T01:29:00Z",
+      "isNow": false
+     }
+    ],
+    "disruption": {
+     "$type": "Tfl.Api.Presentation.Entities.Disruption, Tfl.Api.Presentation.Entities",
+     "category": "PlannedWork",
+     "categoryDescription": "PlannedWork",
+     "description": "ELIZABETH LINE: Sunday 27 to Wednesday 30 December, no service between Paddington and Heathrow (all terminals) / Reading. Use GWR services between Slough and Reading. There will also be no HEATHROW EXPRESS services, or GWR services between Paddington and Slough / Greenford, with some long distance services diverted to/from Euston not serving Reading. Use PICCADILLY LINE services between Central London and Heathrow, and between Heathrow terminals. Replacement buses operate.",
+     "additionalInfo": "Replacement buses operate:Service W2: Ealing Broadway (for West Ealing) - Boston Manor (for Piccadilly line to/from Heathrow) - Hanwell (Half Acre / Lower Boston Road) - Southall - Hayes & Harlington - West Drayton - Langley (Harrow Green, for Iver) - Slough;Service W4: Hillingdon (for Metropolitan line) - Slough;",
+     "created": "2026-11-17T13:18:00Z",
+     "affectedRoutes": [],
+     "affectedStops": []
+    }
+   }
+  ],
+  "routeSections": [],
+  "serviceTypes": [
+   {
+    "$type": "Tfl.Api.Presentation.Entities.LineServiceTypeInfo, Tfl.Api.Presentation.Entities",
+    "name": "Regular",
+    "uri": "/Line/Route?ids=Elizabeth line&serviceTypes=Regular"
+   }
+  ],
+  "crowding": {
+   "$type": "Tfl.Api.Presentation.Entities.Crowding, Tfl.Api.Presentation.Entities"
+  }
+ },
+ {
+  "$type": "Tfl.Api.Presentation.Entities.Line, Tfl.Api.Presentation.Entities",
+  "id": "jubilee",
+  "name": "Jubilee",
+  "modeName": "tube",
+  "disruptions": [],
+  "created": "2026-11-25T12:58:43.277Z",
+  "modified": "2026-11-25T12:58:43.277Z",
+  "lineStatuses": [
+   {
+    "$type": "Tfl.Api.Presentation.Entities.LineStatus, Tfl.Api.Presentation.Entities",
+    "id": 0,
+    "lineId": "jubilee",
+    "statusSeverity": 4,
+    "statusSeverityDescription": "Planned Closure",
+    "reason": "LONDON UNDERGROUND: Christmas Day, 25 December, no service on any line. Services resume on Boxing Day morning to a revised Sunday timetable. No Night Tube services operate on Christmas Eve or Boxing Day.",
+    "created": "0001-01-01T00:00:00",
+    "validityPeriods": [
+     {
+      "$type": "Tfl.Api.Presentation.Entities.ValidityPeriod, Tfl.Api.Presentation.Entities",
+      "fromDate": "2026-12-25T01:30:00Z",
+      "toDate": "2026-12-26T04:30:00Z",
+      "isNow": false
+     }
+    ],
+    "disruption": {
+     "$type": "Tfl.Api.Presentation.Entities.Disruption, Tfl.Api.Presentation.Entities",
+     "category": "PlannedWork",
+     "categoryDescription": "PlannedWork",
+     "description": "LONDON UNDERGROUND: Christmas Day, 25 December, no service on any line. Services resume on Boxing Day morning to a revised Sunday timetable. No Night Tube services operate on Christmas Eve or Boxing Day.",
+     "created": "2026-11-17T11:48:00Z",
+     "affectedRoutes": [],
+     "affectedStops": []
+    }
+   },
+   {
+    "$type": "Tfl.Api.Presentation.Entities.LineStatus, Tfl.Api.Presentation.Entities",
+    "id": 0,
+    "lineId": "jubilee",
+    "statusSeverity": 0,
+    "statusSeverityDescription": "Special Service",
+    "reason": "TUBE STRIKE: Some London Underground Tube drivers are planning to take strike action from 12:00 Thursday 17 until 11:59 Friday 18 December. There is likely to be some disruption across all Underground lines, but trains are expected to run on most lines.",
+    "created": "0001-01-01T00:00:00",
+    "validityPeriods": [
+     {
+      "$type": "Tfl.Api.Presentation.Entities.ValidityPeriod, Tfl.Api.Presentation.Entities",
+      "fromDate": "2026-12-17T12:00:00Z",
+      "toDate": "2026-12-18T11:59:00Z",
+      "isNow": false
+     }
+    ],
+    "disruption": {
+     "$type": "Tfl.Api.Presentation.Entities.Disruption, Tfl.Api.Presentation.Entities",
+     "category": "Information",
+     "categoryDescription": "Information",
+     "description": "TUBE STRIKE: Some London Underground Tube drivers are planning to take strike action from 12:00 Thursday 17 until 11:59 Friday 18 December. There is likely to be some disruption across all Underground lines, but trains are expected to run on most lines.",
+     "created": "2026-11-13T10:52:00Z",
+     "affectedRoutes": [],
+     "affectedStops": []
+    }
+   },
+   {
+    "$type": "Tfl.Api.Presentation.Entities.LineStatus, Tfl.Api.Presentation.Entities",
+    "id": 0,
+    "lineId": "jubilee",
+    "statusSeverity": 0,
+    "statusSeverityDescription": "Special Service",
+    "reason": "TUBE STRIKE: Some London Underground Tube drivers are planning to take strike action from 12:00 Saturday 19 until 11:59 Sunday 20 December. There is likely to be some disruption across all Underground lines, but trains are expected to run on most lines.",
+    "created": "0001-01-01T00:00:00",
+    "validityPeriods": [
+     {
+      "$type": "Tfl.Api.Presentation.Entities.ValidityPeriod, Tfl.Api.Presentation.Entities",
+      "fromDate": "2026-12-19T12:00:00Z",
+      "toDate": "2026-12-20T11:59:00Z",
+      "isNow": false
+     }
+    ],
+    "disruption": {
+     "$type": "Tfl.Api.Presentation.Entities.Disruption, Tfl.Api.Presentation.Entities",
+     "category": "Information",
+     "categoryDescription": "Information",
+     "description": "TUBE STRIKE: Some London Underground Tube drivers are planning to take strike action from 12:00 Saturday 19 until 11:59 Sunday 20 December. There is likely to be some disruption across all Underground lines, but trains are expected to run on most lines.",
+     "created": "2026-11-13T10:52:00Z",
+     "affectedRoutes": [],
+     "affectedStops": []
+    }
+   },
+   {
+    "$type": "Tfl.Api.Presentation.Entities.LineStatus, Tfl.Api.Presentation.Entities",
+    "id": 0,
+    "lineId": "jubilee",
+    "statusSeverity": 0,
+    "statusSeverityDescription": "Special Service",
+    "reason": "TUBE STRIKE: Some London Underground Tube drivers are planning to take strike action from 12:00 Monday 4 until 11:59 Tuesday 5 January. There is likely to be some disruption across all Underground lines, but trains are expected to run on most lines.",
+    "created": "0001-01-01T00:00:00",
+    "validityPeriods": [
+     {
+      "$type": "Tfl.Api.Presentation.Entities.ValidityPeriod, Tfl.Api.Presentation.Entities",
+      "fromDate": "2027-01-04T12:00:00Z",
+      "toDate": "2027-01-05T11:59:00Z",
+      "isNow": false
+     }
+    ],
+    "disruption": {
+     "$type": "Tfl.Api.Presentation.Entities.Disruption, Tfl.Api.Presentation.Entities",
+     "category": "Information",
+     "categoryDescription": "Information",
+     "description": "TUBE STRIKE: Some London Underground Tube drivers are planning to take strike action from 12:00 Monday 4 until 11:59 Tuesday 5 January. There is likely to be some disruption across all Underground lines, but trains are expected to run on most lines.",
+     "created": "2026-11-13T10:53:00Z",
+     "affectedRoutes": [],
+     "affectedStops": []
+    }
+   },
+   {
+    "$type": "Tfl.Api.Presentation.Entities.LineStatus, Tfl.Api.Presentation.Entities",
+    "id": 0,
+    "lineId": "jubilee",
+    "statusSeverity": 0,
+    "statusSeverityDescription": "Special Service",
+    "reason": "TUBE STRIKE: Some London Underground Tube drivers are planning to take strike action from 12:00 Wednesday 6 until 11:59 Thursday 7 January. There is likely to be some disruption across all Underground lines, but trains are expected to run on most lines.",
+    "created": "0001-01-01T00:00:00",
+    "validityPeriods": [
+     {
+      "$type": "Tfl.Api.Presentation.Entities.ValidityPeriod, Tfl.Api.Presentation.Entities",
+      "fromDate": "2027-01-06T12:00:00Z",
+      "toDate": "2027-01-07T11:59:00Z",
+      "isNow": false
+     }
+    ],
+    "disruption": {
+     "$type": "Tfl.Api.Presentation.Entities.Disruption, Tfl.Api.Presentation.Entities",
+     "category": "Information",
+     "categoryDescription": "Information",
+     "description": "TUBE STRIKE: Some London Underground Tube drivers are planning to take strike action from 12:00 Wednesday 6 until 11:59 Thursday 7 January. There is likely to be some disruption across all Underground lines, but trains are expected to run on most lines.",
+     "created": "2026-11-13T10:54:00Z",
+     "affectedRoutes": [],
+     "affectedStops": []
+    }
+   }
+  ],
+  "routeSections": [],
+  "serviceTypes": [
+   {
+    "$type": "Tfl.Api.Presentation.Entities.LineServiceTypeInfo, Tfl.Api.Presentation.Entities",
+    "name": "Regular",
+    "uri": "/Line/Route?ids=Jubilee&serviceTypes=Regular"
+   },
+   {
+    "$type": "Tfl.Api.Presentation.Entities.LineServiceTypeInfo, Tfl.Api.Presentation.Entities",
+    "name": "Night",
+    "uri": "/Line/Route?ids=Jubilee&serviceTypes=Night"
+   }
+  ],
+  "crowding": {
+   "$type": "Tfl.Api.Presentation.Entities.Crowding, Tfl.Api.Presentation.Entities"
+  }
+ },
+ {
+  "$type": "Tfl.Api.Presentation.Entities.Line, Tfl.Api.Presentation.Entities",
+  "id": "northern",
+  "name": "Northern",
+  "modeName": "tube",
+  "disruptions": [],
+  "created": "2026-11-25T12:58:43.277Z",
+  "modified": "2026-11-25T12:58:43.277Z",
+  "lineStatuses": [
+   {
+    "$type": "Tfl.Api.Presentation.Entities.LineStatus, Tfl.Api.Presentation.Entities",
+    "id": 0,
+    "lineId": "northern",
+    "statusSeverity": 5,
+    "statusSeverityDescription": "Part Closure",
+    "reason": "NORTHERN LINE: From 0130 Saturday 9 and all day Sunday 10 January, including Friday and Saturday Night Tube, no service between Kennington and Morden. Replacement bus services operate during the day. During Night Tube hours, please use Night Bus Route N155.",
+    "created": "0001-01-01T00:00:00",
+    "validityPeriods": [
+     {
+      "$type": "Tfl.Api.Presentation.Entities.ValidityPeriod, Tfl.Api.Presentation.Entities",
+      "fromDate": "2027-01-09T01:30:00Z",
+      "toDate": "2027-01-11T01:29:00Z",
+      "isNow": false
+     }
+    ],
+    "disruption": {
+     "$type": "Tfl.Api.Presentation.Entities.Disruption, Tfl.Api.Presentation.Entities",
+     "category": "PlannedWork",
+     "categoryDescription": "PlannedWork",
+     "description": "NORTHERN LINE: From 0130 Saturday 9 and all day Sunday 10 January, including Friday and Saturday Night Tube, no service between Kennington and Morden. Replacement bus services operate during the day. During Night Tube hours, please use Night Bus Route N155.",
+     "additionalInfo": "Replacement bus services operate during the dayService NL7: Elephant & Castle (Newington Causeway and Northern line station entrance) - Kennington - Oval - Stockwell - Clapham North - Clapham Common - Clapham South - Balham - Tooting Bec (southbound buses only, northbound buses start at Balham);Service NL8: Balham - Tooting Bec - Tooting Broadway - Colliers Wood - South Wimbledon - Morden Road Tram Stop - Morden;",
+     "created": "2026-11-27T16:21:00Z",
+     "affectedRoutes": [],
+     "affectedStops": []
+    }
+   },
+   {
+    "$type": "Tfl.Api.Presentation.Entities.LineStatus, Tfl.Api.Presentation.Entities",
+    "id": 0,
+    "lineId": "northern",
+    "statusSeverity": 4,
+    "statusSeverityDescription": "Planned Closure",
+    "reason": "LONDON UNDERGROUND: Christmas Day, 25 December, no service on any line. Services resume on Boxing Day morning to a revised Sunday timetable. No Night Tube services operate on Christmas Eve or Boxing Day.",
+    "created": "0001-01-01T00:00:00",
+    "validityPeriods": [
+     {
+      "$type": "Tfl.Api.Presentation.Entities.ValidityPeriod, Tfl.Api.Presentation.Entities",
+      "fromDate": "2026-12-25T01:30:00Z",
+      "toDate": "2026-12-26T04:30:00Z",
+      "isNow": false
+     }
+    ],
+    "disruption": {
+     "$type": "Tfl.Api.Presentation.Entities.Disruption, Tfl.Api.Presentation.Entities",
+     "category": "PlannedWork",
+     "categoryDescription": "PlannedWork",
+     "description": "LONDON UNDERGROUND: Christmas Day, 25 December, no service on any line. Services resume on Boxing Day morning to a revised Sunday timetable. No Night Tube services operate on Christmas Eve or Boxing Day.",
+     "created": "2026-11-17T11:48:00Z",
+     "affectedRoutes": [],
+     "affectedStops": []
+    }
+   },
+   {
+    "$type": "Tfl.Api.Presentation.Entities.LineStatus, Tfl.Api.Presentation.Entities",
+    "id": 0,
+    "lineId": "northern",
+    "statusSeverity": 0,
+    "statusSeverityDescription": "Special Service",
+    "reason": "TUBE STRIKE: Some London Underground Tube drivers are planning to take strike action from 12:00 Thursday 17 until 11:59 Friday 18 December. There is likely to be some disruption across all Underground lines, but trains are expected to run on most lines.",
+    "created": "0001-01-01T00:00:00",
+    "validityPeriods": [
+     {
+      "$type": "Tfl.Api.Presentation.Entities.ValidityPeriod, Tfl.Api.Presentation.Entities",
+      "fromDate": "2026-12-17T12:00:00Z",
+      "toDate": "2026-12-18T11:59:00Z",
+      "isNow": false
+     }
+    ],
+    "disruption": {
+     "$type": "Tfl.Api.Presentation.Entities.Disruption, Tfl.Api.Presentation.Entities",
+     "category": "Information",
+     "categoryDescription": "Information",
+     "description": "TUBE STRIKE: Some London Underground Tube drivers are planning to take strike action from 12:00 Thursday 17 until 11:59 Friday 18 December. There is likely to be some disruption across all Underground lines, but trains are expected to run on most lines.",
+     "created": "2026-11-13T10:52:00Z",
+     "affectedRoutes": [],
+     "affectedStops": []
+    }
+   },
+   {
+    "$type": "Tfl.Api.Presentation.Entities.LineStatus, Tfl.Api.Presentation.Entities",
+    "id": 0,
+    "lineId": "northern",
+    "statusSeverity": 0,
+    "statusSeverityDescription": "Special Service",
+    "reason": "TUBE STRIKE: Some London Underground Tube drivers are planning to take strike action from 12:00 Saturday 19 until 11:59 Sunday 20 December. There is likely to be some disruption across all Underground lines, but trains are expected to run on most lines.",
+    "created": "0001-01-01T00:00:00",
+    "validityPeriods": [
+     {
+      "$type": "Tfl.Api.Presentation.Entities.ValidityPeriod, Tfl.Api.Presentation.Entities",
+      "fromDate": "2026-12-19T12:00:00Z",
+      "toDate": "2026-12-20T11:59:00Z",
+      "isNow": false
+     }
+    ],
+    "disruption": {
+     "$type": "Tfl.Api.Presentation.Entities.Disruption, Tfl.Api.Presentation.Entities",
+     "category": "Information",
+     "categoryDescription": "Information",
+     "description": "TUBE STRIKE: Some London Underground Tube drivers are planning to take strike action from 12:00 Saturday 19 until 11:59 Sunday 20 December. There is likely to be some disruption across all Underground lines, but trains are expected to run on most lines.",
+     "created": "2026-11-13T10:52:00Z",
+     "affectedRoutes": [],
+     "affectedStops": []
+    }
+   },
+   {
+    "$type": "Tfl.Api.Presentation.Entities.LineStatus, Tfl.Api.Presentation.Entities",
+    "id": 0,
+    "lineId": "northern",
+    "statusSeverity": 0,
+    "statusSeverityDescription": "Special Service",
+    "reason": "TUBE STRIKE: Some London Underground Tube drivers are planning to take strike action from 12:00 Monday 4 until 11:59 Tuesday 5 January. There is likely to be some disruption across all Underground lines, but trains are expected to run on most lines.",
+    "created": "0001-01-01T00:00:00",
+    "validityPeriods": [
+     {
+      "$type": "Tfl.Api.Presentation.Entities.ValidityPeriod, Tfl.Api.Presentation.Entities",
+      "fromDate": "2027-01-04T12:00:00Z",
+      "toDate": "2027-01-05T11:59:00Z",
+      "isNow": false
+     }
+    ],
+    "disruption": {
+     "$type": "Tfl.Api.Presentation.Entities.Disruption, Tfl.Api.Presentation.Entities",
+     "category": "Information",
+     "categoryDescription": "Information",
+     "description": "TUBE STRIKE: Some London Underground Tube drivers are planning to take strike action from 12:00 Monday 4 until 11:59 Tuesday 5 January. There is likely to be some disruption across all Underground lines, but trains are expected to run on most lines.",
+     "created": "2026-11-13T10:53:00Z",
+     "affectedRoutes": [],
+     "affectedStops": []
+    }
+   },
+   {
+    "$type": "Tfl.Api.Presentation.Entities.LineStatus, Tfl.Api.Presentation.Entities",
+    "id": 0,
+    "lineId": "northern",
+    "statusSeverity": 0,
+    "statusSeverityDescription": "Special Service",
+    "reason": "TUBE STRIKE: Some London Underground Tube drivers are planning to take strike action from 12:00 Wednesday 6 until 11:59 Thursday 7 January. There is likely to be some disruption across all Underground lines, but trains are expected to run on most lines.",
+    "created": "0001-01-01T00:00:00",
+    "validityPeriods": [
+     {
+      "$type": "Tfl.Api.Presentation.Entities.ValidityPeriod, Tfl.Api.Presentation.Entities",
+      "fromDate": "2027-01-06T12:00:00Z",
+      "toDate": "2027-01-07T11:59:00Z",
+      "isNow": false
+     }
+    ],
+    "disruption": {
+     "$type": "Tfl.Api.Presentation.Entities.Disruption, Tfl.Api.Presentation.Entities",
+     "category": "Information",
+     "categoryDescription": "Information",
+     "description": "TUBE STRIKE: Some London Underground Tube drivers are planning to take strike action from 12:00 Wednesday 6 until 11:59 Thursday 7 January. There is likely to be some disruption across all Underground lines, but trains are expected to run on most lines.",
+     "created": "2026-11-13T10:54:00Z",
+     "affectedRoutes": [],
+     "affectedStops": []
+    }
+   },
+   {
+    "$type": "Tfl.Api.Presentation.Entities.LineStatus, Tfl.Api.Presentation.Entities",
+    "id": 0,
+    "lineId": "northern",
+    "statusSeverity": 9,
+    "statusSeverityDescription": "Minor Delays",
+    "reason": "Northern Line: Minor delays between Camden Town and Kennington via Charing Cross due to a points failure at Kennington. GOOD SERVICE on the rest of the line.\r\n\r\n\r\n ",
+    "created": "0001-01-01T00:00:00",
+    "validityPeriods": [
+     {
+      "$type": "Tfl.Api.Presentation.Entities.ValidityPeriod, Tfl.Api.Presentation.Entities",
+      "fromDate": "2026-12-01T11:33:58Z",
+      "toDate": "2026-12-02T01:29:00Z",
+      "isNow": true
+     }
+    ],
+    "disruption": {
+     "$type": "Tfl.Api.Presentation.Entities.Disruption, Tfl.Api.Presentation.Entities",
+     "category": "RealTime",
+     "categoryDescription": "RealTime",
+     "description": "Northern Line: Minor delays between Camden Town and Kennington via Charing Cross due to a points failure at Kennington. GOOD SERVICE on the rest of the line.\r\n\r\n\r\n ",
+     "affectedRoutes": [],
+     "affectedStops": []
+    }
+   }
+  ],
+  "routeSections": [],
+  "serviceTypes": [
+   {
+    "$type": "Tfl.Api.Presentation.Entities.LineServiceTypeInfo, Tfl.Api.Presentation.Entities",
+    "name": "Regular",
+    "uri": "/Line/Route?ids=Northern&serviceTypes=Regular"
+   },
+   {
+    "$type": "Tfl.Api.Presentation.Entities.LineServiceTypeInfo, Tfl.Api.Presentation.Entities",
+    "name": "Night",
+    "uri": "/Line/Route?ids=Northern&serviceTypes=Night"
+   }
+  ],
+  "crowding": {
+   "$type": "Tfl.Api.Presentation.Entities.Crowding, Tfl.Api.Presentation.Entities"
+  }
+ },
+ {
+  "$type": "Tfl.Api.Presentation.Entities.Line, Tfl.Api.Presentation.Entities",
+  "id": "waterloo-city",
+  "name": "Waterloo & City",
+  "modeName": "tube",
+  "disruptions": [],
+  "created": "2026-11-25T12:58:43.293Z",
+  "modified": "2026-11-25T12:58:43.293Z",
+  "lineStatuses": [
+   {
+    "$type": "Tfl.Api.Presentation.Entities.LineStatus, Tfl.Api.Presentation.Entities",
+    "id": 0,
+    "lineId": "waterloo-city",
+    "statusSeverity": 4,
+    "statusSeverityDescription": "Planned Closure",
+    "reason": "WATERLOO & CITY LINE: Boxing Day, 26 December, Sunday 27 and Monday 28 December, no service on the line.",
+    "created": "0001-01-01T00:00:00",
+    "validityPeriods": [
+     {
+      "$type": "Tfl.Api.Presentation.Entities.ValidityPeriod, Tfl.Api.Presentation.Entities",
+      "fromDate": "2026-12-26T04:30:00Z",
+      "toDate": "2026-12-29T01:29:00Z",
+      "isNow": false
+     }
+    ],
+    "disruption": {
+     "$type": "Tfl.Api.Presentation.Entities.Disruption, Tfl.Api.Presentation.Entities",
+     "category": "PlannedWork",
+     "categoryDescription": "PlannedWork",
+     "description": "WATERLOO & CITY LINE: Boxing Day, 26 December, Sunday 27 and Monday 28 December, no service on the line.",
+     "created": "2026-11-18T15:09:00Z",
+     "affectedRoutes": [],
+     "affectedStops": []
+    }
+   },
+   {
+    "$type": "Tfl.Api.Presentation.Entities.LineStatus, Tfl.Api.Presentation.Entities",
+    "id": 0,
+    "lineId": "waterloo-city",
+    "statusSeverity": 4,
+    "statusSeverityDescription": "Planned Closure",
+    "reason": "WATERLOO & CITY LINE: Thursday 31 December to Sunday 3 January, no service on the line.",
+    "created": "0001-01-01T00:00:00",
+    "validityPeriods": [
+     {
+      "$type": "Tfl.Api.Presentation.Entities.ValidityPeriod, Tfl.Api.Presentation.Entities",
+      "fromDate": "2026-12-31T04:30:00Z",
+      "toDate": "2027-01-04T01:29:00Z",
+      "isNow": false
+     }
+    ],
+    "disruption": {
+     "$type": "Tfl.Api.Presentation.Entities.Disruption, Tfl.Api.Presentation.Entities",
+     "category": "PlannedWork",
+     "categoryDescription": "PlannedWork",
+     "description": "WATERLOO & CITY LINE: Thursday 31 December to Sunday 3 January, no service on the line.",
+     "created": "2026-11-18T15:17:00Z",
+     "affectedRoutes": [],
+     "affectedStops": []
+    }
+   },
+   {
+    "$type": "Tfl.Api.Presentation.Entities.LineStatus, Tfl.Api.Presentation.Entities",
+    "id": 0,
+    "lineId": "waterloo-city",
+    "statusSeverity": 4,
+    "statusSeverityDescription": "Planned Closure",
+    "reason": "LONDON UNDERGROUND: Christmas Day, 25 December, no service on any line. Services resume on Boxing Day morning to a revised Sunday timetable. No Night Tube services operate on Christmas Eve or Boxing Day.",
+    "created": "0001-01-01T00:00:00",
+    "validityPeriods": [
+     {
+      "$type": "Tfl.Api.Presentation.Entities.ValidityPeriod, Tfl.Api.Presentation.Entities",
+      "fromDate": "2026-12-25T01:30:00Z",
+      "toDate": "2026-12-26T04:30:00Z",
+      "isNow": false
+     }
+    ],
+    "disruption": {
+     "$type": "Tfl.Api.Presentation.Entities.Disruption, Tfl.Api.Presentation.Entities",
+     "category": "PlannedWork",
+     "categoryDescription": "PlannedWork",
+     "description": "LONDON UNDERGROUND: Christmas Day, 25 December, no service on any line. Services resume on Boxing Day morning to a revised Sunday timetable. No Night Tube services operate on Christmas Eve or Boxing Day.",
+     "created": "2026-11-17T11:48:00Z",
+     "affectedRoutes": [],
+     "affectedStops": []
+    }
+   },
+   {
+    "$type": "Tfl.Api.Presentation.Entities.LineStatus, Tfl.Api.Presentation.Entities",
+    "id": 0,
+    "lineId": "waterloo-city",
+    "statusSeverity": 0,
+    "statusSeverityDescription": "Special Service",
+    "reason": "TUBE STRIKE: Some London Underground Tube drivers are planning to take strike action from 12:00 Thursday 17 until 11:59 Friday 18 December. There is likely to be some disruption across all Underground lines, but trains are expected to run on most lines.",
+    "created": "0001-01-01T00:00:00",
+    "validityPeriods": [
+     {
+      "$type": "Tfl.Api.Presentation.Entities.ValidityPeriod, Tfl.Api.Presentation.Entities",
+      "fromDate": "2026-12-17T12:00:00Z",
+      "toDate": "2026-12-18T11:59:00Z",
+      "isNow": false
+     }
+    ],
+    "disruption": {
+     "$type": "Tfl.Api.Presentation.Entities.Disruption, Tfl.Api.Presentation.Entities",
+     "category": "Information",
+     "categoryDescription": "Information",
+     "description": "TUBE STRIKE: Some London Underground Tube drivers are planning to take strike action from 12:00 Thursday 17 until 11:59 Friday 18 December. There is likely to be some disruption across all Underground lines, but trains are expected to run on most lines.",
+     "created": "2026-11-13T10:52:00Z",
+     "affectedRoutes": [],
+     "affectedStops": []
+    }
+   },
+   {
+    "$type": "Tfl.Api.Presentation.Entities.LineStatus, Tfl.Api.Presentation.Entities",
+    "id": 0,
+    "lineId": "waterloo-city",
+    "statusSeverity": 0,
+    "statusSeverityDescription": "Special Service",
+    "reason": "TUBE STRIKE: Some London Underground Tube drivers are planning to take strike action from 12:00 Saturday 19 until 11:59 Sunday 20 December. There is likely to be some disruption across all Underground lines, but trains are expected to run on most lines.",
+    "created": "0001-01-01T00:00:00",
+    "validityPeriods": [
+     {
+      "$type": "Tfl.Api.Presentation.Entities.ValidityPeriod, Tfl.Api.Presentation.Entities",
+      "fromDate": "2026-12-19T12:00:00Z",
+      "toDate": "2026-12-20T11:59:00Z",
+      "isNow": false
+     }
+    ],
+    "disruption": {
+     "$type": "Tfl.Api.Presentation.Entities.Disruption, Tfl.Api.Presentation.Entities",
+     "category": "Information",
+     "categoryDescription": "Information",
+     "description": "TUBE STRIKE: Some London Underground Tube drivers are planning to take strike action from 12:00 Saturday 19 until 11:59 Sunday 20 December. There is likely to be some disruption across all Underground lines, but trains are expected to run on most lines.",
+     "created": "2026-11-13T10:52:00Z",
+     "affectedRoutes": [],
+     "affectedStops": []
+    }
+   },
+   {
+    "$type": "Tfl.Api.Presentation.Entities.LineStatus, Tfl.Api.Presentation.Entities",
+    "id": 0,
+    "lineId": "waterloo-city",
+    "statusSeverity": 0,
+    "statusSeverityDescription": "Special Service",
+    "reason": "TUBE STRIKE: Some London Underground Tube drivers are planning to take strike action from 12:00 Monday 4 until 11:59 Tuesday 5 January. There is likely to be some disruption across all Underground lines, but trains are expected to run on most lines.",
+    "created": "0001-01-01T00:00:00",
+    "validityPeriods": [
+     {
+      "$type": "Tfl.Api.Presentation.Entities.ValidityPeriod, Tfl.Api.Presentation.Entities",
+      "fromDate": "2027-01-04T12:00:00Z",
+      "toDate": "2027-01-05T11:59:00Z",
+      "isNow": false
+     }
+    ],
+    "disruption": {
+     "$type": "Tfl.Api.Presentation.Entities.Disruption, Tfl.Api.Presentation.Entities",
+     "category": "Information",
+     "categoryDescription": "Information",
+     "description": "TUBE STRIKE: Some London Underground Tube drivers are planning to take strike action from 12:00 Monday 4 until 11:59 Tuesday 5 January. There is likely to be some disruption across all Underground lines, but trains are expected to run on most lines.",
+     "created": "2026-11-13T10:53:00Z",
+     "affectedRoutes": [],
+     "affectedStops": []
+    }
+   },
+   {
+    "$type": "Tfl.Api.Presentation.Entities.LineStatus, Tfl.Api.Presentation.Entities",
+    "id": 0,
+    "lineId": "waterloo-city",
+    "statusSeverity": 0,
+    "statusSeverityDescription": "Special Service",
+    "reason": "TUBE STRIKE: Some London Underground Tube drivers are planning to take strike action from 12:00 Wednesday 6 until 11:59 Thursday 7 January. There is likely to be some disruption across all Underground lines, but trains are expected to run on most lines.",
+    "created": "0001-01-01T00:00:00",
+    "validityPeriods": [
+     {
+      "$type": "Tfl.Api.Presentation.Entities.ValidityPeriod, Tfl.Api.Presentation.Entities",
+      "fromDate": "2027-01-06T12:00:00Z",
+      "toDate": "2027-01-07T11:59:00Z",
+      "isNow": false
+     }
+    ],
+    "disruption": {
+     "$type": "Tfl.Api.Presentation.Entities.Disruption, Tfl.Api.Presentation.Entities",
+     "category": "Information",
+     "categoryDescription": "Information",
+     "description": "TUBE STRIKE: Some London Underground Tube drivers are planning to take strike action from 12:00 Wednesday 6 until 11:59 Thursday 7 January. There is likely to be some disruption across all Underground lines, but trains are expected to run on most lines.",
+     "created": "2026-11-13T10:54:00Z",
+     "affectedRoutes": [],
+     "affectedStops": []
+    }
+   },
+   {
+    "$type": "Tfl.Api.Presentation.Entities.LineStatus, Tfl.Api.Presentation.Entities",
+    "id": 0,
+    "lineId": "waterloo-city",
+    "statusSeverity": 4,
+    "statusSeverityDescription": "Planned Closure",
+    "reason": "Waterloo & City line: service operates 06:00 until 00:30, Monday to Friday only. There is no service on Saturdays, Sundays and on bank/public holidays.",
+    "created": "0001-01-01T00:00:00",
+    "validityPeriods": [
+     {
+      "$type": "Tfl.Api.Presentation.Entities.ValidityPeriod, Tfl.Api.Presentation.Entities",
+      "fromDate": "2026-12-05T04:15:00Z",
+      "toDate": "2026-12-05T23:59:00Z",
+      "isNow": false
+     },
+     {
+      "$type": "Tfl.Api.Presentation.Entities.ValidityPeriod, Tfl.Api.Presentation.Entities",
+      "fromDate": "2026-12-06T00:00:00Z",
+      "toDate": "2026-12-06T01:15:00Z",
+      "isNow": false
+     },
+     {
+      "$type": "Tfl.Api.Presentation.Entities.ValidityPeriod, Tfl.Api.Presentation.Entities",
+      "fromDate": "2026-12-06T04:15:00Z",
+      "toDate": "2026-12-06T23:59:00Z",
+      "isNow": false
+     },
+     {
+      "$type": "Tfl.Api.Presentation.Entities.ValidityPeriod, Tfl.Api.Presentation.Entities",
+      "fromDate": "2026-12-12T04:15:00Z",
+      "toDate": "2026-12-12T23:59:00Z",
+      "isNow": false
+     },
+     {
+      "$type": "Tfl.Api.Presentation.Entities.ValidityPeriod, Tfl.Api.Presentation.Entities",
+      "fromDate": "2026-12-13T00:00:00Z",
+      "toDate": "2026-12-13T01:15:00Z",
+      "isNow": false
+     },
+     {
+      "$type": "Tfl.Api.Presentation.Entities.ValidityPeriod, Tfl.Api.Presentation.Entities",
+      "fromDate": "2026-12-13T04:15:00Z",
+      "toDate": "2026-12-13T23:59:00Z",
+      "isNow": false
+     },
+     {
+      "$type": "Tfl.Api.Presentation.Entities.ValidityPeriod, Tfl.Api.Presentation.Entities",
+      "fromDate": "2026-12-19T04:15:00Z",
+      "toDate": "2026-12-19T23:59:00Z",
+      "isNow": false
+     },
+     {
+      "$type": "Tfl.Api.Presentation.Entities.ValidityPeriod, Tfl.Api.Presentation.Entities",
+      "fromDate": "2026-12-20T00:00:00Z",
+      "toDate": "2026-12-20T01:15:00Z",
+      "isNow": false
+     },
+     {
+      "$type": "Tfl.Api.Presentation.Entities.ValidityPeriod, Tfl.Api.Presentation.Entities",
+      "fromDate": "2026-12-20T04:15:00Z",
+      "toDate": "2026-12-20T23:59:00Z",
+      "isNow": false
+     },
+     {
+      "$type": "Tfl.Api.Presentation.Entities.ValidityPeriod, Tfl.Api.Presentation.Entities",
+      "fromDate": "2026-12-25T04:15:00Z",
+      "toDate": "2026-12-25T23:59:00Z",
+      "isNow": false
+     },
+     {
+      "$type": "Tfl.Api.Presentation.Entities.ValidityPeriod, Tfl.Api.Presentation.Entities",
+      "fromDate": "2026-12-26T00:00:00Z",
+      "toDate": "2026-12-26T01:14:00Z",
+      "isNow": false
+     },
+     {
+      "$type": "Tfl.Api.Presentation.Entities.ValidityPeriod, Tfl.Api.Presentation.Entities",
+      "fromDate": "2026-12-26T04:15:00Z",
+      "toDate": "2026-12-26T23:59:00Z",
+      "isNow": false
+     },
+     {
+      "$type": "Tfl.Api.Presentation.Entities.ValidityPeriod, Tfl.Api.Presentation.Entities",
+      "fromDate": "2026-12-27T00:00:00Z",
+      "toDate": "2026-12-27T01:15:00Z",
+      "isNow": false
+     },
+     {
+      "$type": "Tfl.Api.Presentation.Entities.ValidityPeriod, Tfl.Api.Presentation.Entities",
+      "fromDate": "2026-12-27T04:15:00Z",
+      "toDate": "2026-12-27T23:59:00Z",
+      "isNow": false
+     },
+     {
+      "$type": "Tfl.Api.Presentation.Entities.ValidityPeriod, Tfl.Api.Presentation.Entities",
+      "fromDate": "2026-12-28T04:15:00Z",
+      "toDate": "2026-12-28T23:59:00Z",
+      "isNow": false
+     }
+    ],
+    "disruption": {
+     "$type": "Tfl.Api.Presentation.Entities.Disruption, Tfl.Api.Presentation.Entities",
+     "category": "Information",
+     "categoryDescription": "Information",
+     "description": "Waterloo & City line: service operates 06:00 until 00:30, Monday to Friday only. There is no service on Saturdays, Sundays and on bank/public holidays.",
+     "created": "2026-01-04T01:21:00Z",
+     "affectedRoutes": [],
+     "affectedStops": []
+    }
+   }
+  ],
+  "routeSections": [],
+  "serviceTypes": [
+   {
+    "$type": "Tfl.Api.Presentation.Entities.LineServiceTypeInfo, Tfl.Api.Presentation.Entities",
+    "name": "Regular",
+    "uri": "/Line/Route?ids=Waterloo & City&serviceTypes=Regular"
+   }
+  ],
+  "crowding": {
+   "$type": "Tfl.Api.Presentation.Entities.Crowding, Tfl.Api.Presentation.Entities"
+  }
+ }
+]

@@ -2,6 +2,7 @@
 // through a Focus; minor delays, planned works and "it has ended" are ordinary, with a sound.
 
 import type { Decision } from "./policy.ts";
+import { dayWords, type Telling } from "./strikes.ts";
 import type { Alert, Issue, Segment } from "./types.ts";
 
 export interface Push {
@@ -164,6 +165,53 @@ export function plannedPush(alert: Alert, issues: Issue[], now: number): Push {
     expiration: Math.floor(now / 1000) + 12 * 3600,
   };
 }
+
+/** A strike to come, for the whole phone: one notice however many lines, dates and alerts it is
+ * on. "planned" when first seen, listing every travel day it falls on; "tomorrow" the evening
+ * before, for `days` (tomorrow). Laid out as every notice is, which is how both apps read one:
+ * headed by the alerts it is for, then what and when, then TfL's words. Ordinary, with a sound:
+ * weeks or hours ahead, never urgent to the minute. Filed under one of those alerts, as the apps
+ * show a notice only for an alert they have, with a collapse ID of its own so it never replaces
+ * that alert's live notice. */
+export function strikePush(kind: "planned" | "tomorrow", strikes: Telling[], days: string[], now: number): Push {
+  const text = [...new Set(strikes.map((s) => s.memo.text))].join("\n\n");
+  const what = kind === "planned" ? `${strikeName(strikes)} planned: ${dayWords(days)}` : `${strikeName(strikes)} tomorrow, ${dayWords(days)}`;
+  return strikeNotice(strikes, what, text, kind === "planned" ? "-strike" : "-strike-eve", now);
+}
+
+/** A strike told that TfL no longer lists, before it started. */
+export function strikeOffPush(strikes: Telling[], now: number): Push {
+  const body = `TfL no longer lists ${strikes.length > 1 ? "these strikes" : "this strike"}. It may have been called off: check before you travel.`;
+  return strikeNotice(strikes, `${strikeName(strikes)} no longer listed: ${dayWords(strikes.flatMap((s) => s.memo.days))}`, body, "-strike-off", now);
+}
+
+function strikeNotice(strikes: Telling[], subtitle: string, body: string, suffix: string, now: number): Push {
+  const alert = strikes[0].memo.alert;
+  const title = wordList([...new Set(strikes.flatMap((s) => s.names))]);
+  return {
+    payload: {
+      aps: {
+        alert: { title, subtitle, body: trim(body, MAX_BODY) },
+        sound: "default",
+        "interruption-level": "active",
+        "relevance-score": 0.6,
+        "thread-id": "strikes",
+      },
+      alert,
+    },
+    priority: 10,
+    collapseId: collapse(alert, suffix),
+    expiration: Math.floor(now / 1000) + 12 * 3600,
+  };
+}
+
+/** "Tube strike" when they all are, else "Strike". */
+function strikeName(strikes: Telling[]): string {
+  const names = new Set(strikes.map((s) => s.memo.what));
+  return names.size === 1 ? [...names][0] : "Strike";
+}
+
+const wordList = (items: string[]) => (items.length > 1 ? `${items.slice(0, -1).join(", ")} and ${items.at(-1)}` : items[0] ?? "your alerts");
 
 /** An alert's ID with a suffix, within APNs' 64 bytes for a collapse ID (IDs are up to 64 characters
  * of ASCII; the app's are 36). */

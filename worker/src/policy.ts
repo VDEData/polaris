@@ -3,6 +3,7 @@
 // rules are tested without a clock or a phone.
 
 import { rank } from "./match.ts";
+import type { Strikes } from "./strikes.ts";
 import type { Direction, Issue, Severity } from "./types.ts";
 
 export interface AlertState {
@@ -73,6 +74,11 @@ export interface DeviceState {
   planned: Record<string, number>;
   /** Local date of the last evening check for tomorrow. */
   plannedOn?: string;
+  /** Strikes told ahead, by their dates, until each has ended. */
+  strikes?: Strikes;
+  /** Local date of the last evening look ahead for strikes, and when the last look was. */
+  strikesOn?: string;
+  strikesAt?: number;
   /** Pushes APNs couldn't take for a passing reason (busy, rate limited, network), by what they
    * were for (an alert id, or "planned:" and one): tried again next run, up to `MAX_RETRIES`. */
   retries?: Record<string, number>;

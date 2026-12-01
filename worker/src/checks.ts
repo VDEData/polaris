@@ -1,14 +1,16 @@
 // Every two minutes: for each phone, the alerts whose times are now, against TfL, and for a
 // while after a time ends, any disruption told until it has ended. Nothing is fetched when
-// nobody is travelling or waiting to hear. The evening before, planned works on tomorrow's trips.
+// nobody is travelling or waiting to hear. The evening before, planned works on tomorrow's trips,
+// and a look four weeks ahead for strikes (hourly once one told is two days off).
 
 import { canPush, platform, send, type PushEnv } from "./deliver.ts";
 import { loadLineMaps } from "./linemap.ts";
 import { hash, issuesFor, issuesInRanges, linesToPlace, troubled, type LineMaps } from "./match.ts";
 import { follow, following, forget, MAX_RETRIES, place, plannedStep, step, type AlertState, type Context, type DeviceState, type Ways } from "./policy.ts";
-import { clearPush, endsQuietly, issuesPush, plannedPush, type Push } from "./push.ts";
+import { clearPush, endsQuietly, issuesPush, plannedPush, strikeOffPush, strikePush, type Push } from "./push.ts";
 import { activeWindows, dateKey, during, eachWay, localTime, PLANNED_CHECK_AT, travelRanges } from "./schedule.ts";
-import { fetchTfL, lineStatusURL, parseLineStatuses, parseStationDisruptions, stationDisruptionsURL, type LineStatus, type StationDisruption } from "./tfl.ts";
+import { dayAhead, listedStrikes, STRIKE_DAYS_AHEAD, STRIKE_RECHECK, strikeLines, strikeLive, strikeSoon, strikeStep, withReminded, withTold, without } from "./strikes.ts";
+import { answeredLines, fetchTfL, lineStatusURL, parseLineStatuses, parseStationDisruptions, stationDisruptionsURL, type LineStatus, type StationDisruption } from "./tfl.ts";
 import type { Alert, Device, Direction } from "./types.ts";
 
 export interface Env extends PushEnv {
@@ -86,6 +88,11 @@ export async function runChecks(env: Env, now = Date.now()): Promise<{ devices: 
         .filter((a) => !activeWindows(a, now, device.timeZone).length && (following(device.state.alerts[a.id], now) || !!device.state.retries?.[`${a.id}:ended`]))
         .map((a) => ({ alert: during(a), base: a })),
       planned: local.minutes >= PLANNED_CHECK_AT && device.state.plannedOn !== dateKey(local),
+      // Strikes: once an evening, and hourly while one told starts within two days or TfL has
+      // stopped listing one. A minute's grace, as cron runs come a few seconds off their mark.
+      strikes: strikeLines(device.alerts).length > 0
+        && ((local.minutes >= PLANNED_CHECK_AT && device.state.strikesOn !== dateKey(local))
+          || (strikeSoon(device.state.strikes, now) && now - (device.state.strikesAt ?? 0) >= STRIKE_RECHECK - 60_000)),
       today: dateKey(local),
     };
   }
@@ -96,7 +103,7 @@ export async function runChecks(env: Env, now = Date.now()): Promise<{ devices: 
   const followed = work.flatMap((w) => w.follow.map((f) => f.alert));
   const followedLines = followed.flatMap((a) => a.segments.map((s) => s.line.id));
   const followedStops = work.flatMap((w) => w.follow.map((f) => f.alert).filter((a) => Object.keys(w.device.state.alerts[a.id]?.said ?? {}).some((s) => s.startsWith("stop:"))));
-  if (!live.length && !plannedAlerts.length && !followed.length) return { devices: devices.length, checked: 0, sent: 0 };
+  if (!live.length && !plannedAlerts.length && !followed.length && !work.some((w) => w.strikes)) return { devices: devices.length, checked: 0, sent: 0 };
 
   const lineIds = [...live.flatMap((a) => a.segments.map((s) => s.line.id)), ...followedLines];
   const stopAlerts = [...live, ...plannedAlerts, ...followedStops];
@@ -117,10 +124,10 @@ export async function runChecks(env: Env, now = Date.now()): Promise<{ devices: 
   const maps = await loadLineMaps(linesToPlace(ridden, lines, stations), env.TFL_APP_KEY, now);
 
   let sent = 0;
-  for (const { device, live: active, follow: followedHere, planned, today } of work) {
-    if (!active.length && !planned && !followedHere.length) continue;
+  for (const { device, live: active, follow: followedHere, planned, strikes, today } of work) {
+    if (!active.length && !planned && !followedHere.length && !strikes) continue;
     try {
-      sent += await checkDevice(device, active, followedHere, planned, today);
+      sent += await checkDevice(device, active, followedHere, planned, strikes, today);
     } catch (error) {
       // One phone's failure (its state can't be written, say) is logged, without its token, and
       // the rest still run.
@@ -129,7 +136,7 @@ export async function runChecks(env: Env, now = Date.now()): Promise<{ devices: 
   }
   return { devices: devices.length, checked: live.length + followed.length, sent };
 
-  async function checkDevice(device: Device & { state: DeviceState }, active: { alert: Alert; base: Alert }[], followedHere: { alert: Alert; base: Alert }[], planned: boolean, today: string): Promise<number> {
+  async function checkDevice(device: Device & { state: DeviceState }, active: { alert: Alert; base: Alert }[], followedHere: { alert: Alert; base: Alert }[], planned: boolean, strikes: boolean, today: string): Promise<number> {
     let sent = 0;
     const before = JSON.stringify(device.state);
     const state = device.state;
@@ -209,6 +216,7 @@ export async function runChecks(env: Env, now = Date.now()): Promise<{ devices: 
         // Tomorrow is settled only when every alert's planned works went out (or were given up on).
         if (allDone) state.plannedOn = today;
       }
+      if (strikes && !gone) await checkStrikes();
       // Forget alerts the phone no longer has.
       for (const id of Object.keys(state.alerts)) if (!device.alerts.some((a) => a.id === id)) delete state.alerts[id];
     } catch (error) {
@@ -218,12 +226,51 @@ export async function runChecks(env: Env, now = Date.now()): Promise<{ devices: 
       await env.DB.prepare("DELETE FROM devices WHERE token = ?1").bind(device.token).run();
       return sent;
     }
+    if (state.strikes && !Object.keys(state.strikes).length) delete state.strikes;
     if (Object.keys(retries).length) state.retries = retries;
     else delete state.retries;
     if (JSON.stringify(state) !== before) {
       await env.DB.prepare("UPDATE devices SET state = ?1 WHERE token = ?2").bind(JSON.stringify(state), device.token).run();
     }
     return sent;
+
+    /** The look ahead for strikes: one small request (no stations or routes) for every TfL line
+     * on the phone's alerts, over whole days so phones share the answer. TfL failing leaves the
+     * look owed: it is tried again next run, and nothing is taken as called off. */
+    async function checkStrikes(): Promise<void> {
+      const DAY = 24 * 3600_000;
+      const from = Math.floor(now / DAY) * DAY;
+      let answer: unknown;
+      try {
+        // Two days over: a phone's own days start and end either side of these.
+        answer = await fetchTfL(lineStatusURL(strikeLines(device.alerts), { from, to: from + (STRIKE_DAYS_AHEAD + 2) * DAY }, false), 900, env.TFL_APP_KEY);
+      } catch (error) {
+        console.error("TfL unavailable for strikes", String(error));
+        return;
+      }
+      const statuses = parseLineStatuses(answer);
+      const result = strikeStep(state.strikes ?? {}, { alerts: device.alerts, timeZone: device.timeZone, listed: listedStrikes(statuses, now), answered: answeredLines(answer), live: strikeLive(statuses) }, now);
+      state.strikes = result.memory;
+      const tomorrow = dayAhead(now, device.timeZone, 1).key;
+      let done = true;
+      if (result.fresh.length) {
+        // All of it tomorrow: said as the reminder would say it.
+        const days = [...new Set(result.fresh.flatMap((s) => s.memo.days))];
+        const kind = days.length === 1 && days[0] === tomorrow ? "tomorrow" : "planned";
+        done = (await deliver("strike:new", strikePush(kind, result.fresh, days, now), () => void (state.strikes = withTold(state.strikes ?? {}, result.fresh, tomorrow)))) && done;
+      }
+      if (result.reminders.length && !gone) {
+        done = (await deliver("strike:eve", strikePush("tomorrow", result.reminders, [tomorrow], now), () => void (state.strikes = withReminded(state.strikes ?? {}, result.reminders, tomorrow)))) && done;
+      }
+      if (result.gone.length && !gone) {
+        done = (await deliver("strike:off", strikeOffPush(result.gone, now), () => void (state.strikes = without(state.strikes ?? {}, result.gone)))) && done;
+      }
+      for (const key of ["strike:new", "strike:eve", "strike:off"]) if (!attempted.has(key)) delete retries[key];
+      // Settled only when every notice went out (or was given up on): until then, next run looks again.
+      if (!done || gone) return;
+      state.strikesAt = now;
+      if (localTime(now, device.timeZone).minutes >= PLANNED_CHECK_AT) state.strikesOn = today;
+    }
   }
 }
 
