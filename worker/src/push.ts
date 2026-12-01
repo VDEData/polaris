@@ -179,6 +179,14 @@ export function strikePush(kind: "planned" | "tomorrow", strikes: Telling[], day
   return strikeNotice(strikes, what, text, kind === "planned" ? "-strike" : "-strike-eve", now);
 }
 
+/** A strike told whose dates TfL has edited onto other travel days: the days it is on now, in
+ * place of the first notice. */
+export function strikeChangedPush(strikes: Telling[], now: number): Push {
+  const days = strikes.flatMap((s) => s.memo.days);
+  const text = [...new Set(strikes.map((s) => s.memo.text))].join("\n\n");
+  return strikeNotice(strikes, `${strikeName(strikes)} dates changed: ${days.length ? dayWords(days) : "not on your travel days now"}`, text, "-strike", now);
+}
+
 /** A strike told that TfL no longer lists, before it started. */
 export function strikeOffPush(strikes: Telling[], now: number): Push {
   const body = `TfL's feed no longer lists ${strikes.length > 1 ? "these strikes" : "this strike"}. It may have been called off or changed: check before you travel.`;

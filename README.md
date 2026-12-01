@@ -109,7 +109,7 @@ minor delays, quiet for "good service again". Planned works on tomorrow's trips 
 7 pm the evening before. One notification per disruption, again only if it gets worse.
 Strikes TfL has announced on your lines are told ahead, too: once when one is first listed
 on a day you travel in the next four weeks, again the evening before, and once more if TfL
-stops listing it before it starts. A strike is known by TfL's wording ("strike action"), seen
+moves it onto other days or stops listing it before it starts. A strike is known by TfL's wording ("strike action"), seen
 so far for a Tube strike only; a call-off after a strike has begun isn't told. National Rail
 strikes are not covered: TfL's feed doesn't carry them.
 The home page shows each saved line's status.

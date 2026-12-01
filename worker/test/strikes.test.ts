@@ -310,7 +310,8 @@ async function server(alerts: Alert[], timeZone = "Europe/London") {
     },
   };
   const env = { DB: db, APNS_KEY: key, APNS_KEY_ID: "KEY123", APNS_TEAM_ID: "TEAM123456", APNS_TOPIC: "com.example.polaris" } as unknown as Env;
-  const tfl = { ahead: RECORDED as unknown, fails: false };
+  /** `fails`: the look ahead for strikes alone. `plannedFails`: tomorrow's planned works alone. `down`: everything. */
+  const tfl = { ahead: RECORDED as unknown, fails: false, plannedFails: false, down: false };
   /** What APNs answers, and how many pushes it has been asked to take. */
   const apns = { status: 200, asked: 0 };
   const asked: string[] = [];
@@ -324,6 +325,8 @@ async function server(alerts: Alert[], timeZone = "Europe/London") {
       return new Response("", { status: 200 });
     }
     asked.push(url);
+    if (tfl.down) return new Response("", { status: 503 });
+    if (tfl.plannedFails && url.includes("/to/") && url.includes("detail=true")) return new Response("", { status: 500 });
     if (url.includes("/StopPoint/")) return Response.json([]);
     if (url.includes("/to/") && !url.includes("detail=true")) return tfl.fails ? new Response("", { status: 500 }) : Response.json(tfl.ahead);
     // Live statuses and tomorrow's planned works: nothing wrong.
@@ -440,20 +443,55 @@ test("cron: a push that fails is tried again, sent once, and remembered once", a
   assert.deepEqual([s.apns.asked, s.pushes.length], [2, 1]);
 });
 
-test("cron: TfL down on the evening before: the reminder still goes, from memory", async () => {
+test("cron: TfL down altogether on the evening before: the reminder still goes, once, from memory", async () => {
   const s = await server([commute]);
   s.tfl.ahead = DECEMBER;
   await runChecks(s.env, at("2026-12-01T19:04:00Z"));
   await runChecks(s.env, at("2026-12-15T19:04:00Z"));
   assert.equal(s.pushes.length, 1);
-  s.tfl.fails = true;
+  // Every request to TfL fails: station notices, line statuses, planned works, the strike look.
+  s.tfl.down = true;
   const wednesday = at("2026-12-16T19:04:00Z");
-  await runChecks(s.env, wednesday);
+  assert.equal((await runChecks(s.env, wednesday)).sent, 1);
   assert.deepEqual([s.pushes.length, s.pushes[1].aps.alert.subtitle], [2, "Tube strike tomorrow, Thu 17 Dec"]);
-  assert.deepEqual([s.state().strikesOn, s.state().strikes[DEC_17].missing], ["2026-12-15", undefined], "the look itself is still owed, and nothing is taken as called off");
-  // Still down a quarter of an hour on: asked again, the reminder not repeated.
-  await runChecks(s.env, wednesday + 16 * 60_000);
+  assert.deepEqual([s.state().strikesOn, s.state().strikes[DEC_17].missing, s.state().strikes[DEC_17].eve], ["2026-12-15", undefined, ["2026-12-17"]], "the look itself is still owed, and nothing is taken as called off");
+  // Still down for the rest of the evening: not repeated.
+  for (let minutes = 2; minutes <= 60; minutes += 2) await runChecks(s.env, wednesday + minutes * 60_000);
   assert.equal(s.pushes.length, 2);
+  // The same on Thursday evening for Friday, the strike under way and TfL still down.
+  await runChecks(s.env, at("2026-12-17T19:04:00Z"));
+  await runChecks(s.env, at("2026-12-17T19:06:00Z"));
+  assert.deepEqual([s.pushes.length, s.pushes[2].aps.alert.subtitle], [3, "Tube strike tomorrow, Fri 18 Dec"]);
+});
+
+test("cron: planned works failing doesn't cost the strike look or the reminder; the strike look failing doesn't cost the reminder", async () => {
+  const s = await server([commute]);
+  s.tfl.ahead = DECEMBER;
+  s.tfl.plannedFails = true;
+  await runChecks(s.env, at("2026-12-01T19:04:00Z"));
+  assert.deepEqual([s.pushes.length, s.state().strikesOn, s.state().plannedOn], [1, "2026-12-01", undefined]);
+  await runChecks(s.env, at("2026-12-16T19:04:00Z"));
+  assert.deepEqual([s.pushes.length, s.pushes[1].aps.alert.subtitle], [2, "Tube strike tomorrow, Thu 17 Dec"]);
+
+  const other = await server([commute]);
+  other.tfl.ahead = DECEMBER;
+  await runChecks(other.env, at("2026-12-01T19:04:00Z"));
+  other.tfl.fails = true;
+  await runChecks(other.env, at("2026-12-16T19:04:00Z"));
+  await runChecks(other.env, at("2026-12-16T19:20:00Z"));
+  assert.deepEqual([other.pushes.length, other.pushes[1].aps.alert.subtitle], [2, "Tube strike tomorrow, Thu 17 Dec"]);
+});
+
+test("cron: a push owed a retry keeps its count through a look TfL fails to answer", async () => {
+  const s = await server([commute]);
+  s.tfl.ahead = DECEMBER;
+  const evening = at("2026-12-01T19:04:00Z");
+  s.apns.status = 503;
+  await runChecks(s.env, evening);
+  assert.equal(s.state().retries["strike:new"], 1);
+  s.tfl.fails = true;
+  await runChecks(s.env, evening + 120_000);
+  assert.equal(s.state().retries["strike:new"], 1, "not started again from nothing");
 });
 
 test("cron: TfL edits a strike's times: nothing is said, and the reminder goes as before", async () => {
@@ -512,4 +550,97 @@ test("cron: days either side of midnight and of the clocks going forward", async
   sundays.tfl.ahead = strike("2027-03-28T23:00:00Z");
   await runChecks(sundays.env, evening);
   assert.equal(sundays.pushes[0]?.aps.alert.subtitle, "Tube strike planned: Sun 28 Mar");
+});
+
+/** The recorded December feed with the Thursday 17 to Friday 18 strike's dates replaced by these. */
+const redated = (...periods: [string, string][]) => DECEMBER.map((l: any) => ({
+  ...l,
+  lineStatuses: l.lineStatuses.flatMap((x: any) => /Thursday 17/.test(x.reason ?? "") ? periods.map(([fromDate, toDate], i) => ({ ...x, reason: `${x.reason}${i ? " (second notice)" : ""}`, validityPeriods: [{ fromDate, toDate }] })) : [x]),
+}));
+
+test("cron: a strike shifted by a day is told once as changed, with the days it is on now", async () => {
+  // Every day of the week on the Jubilee line; only the 17 to 18 December strike is in the feed.
+  const everyDay = { ...commute, days: [1, 2, 3, 4, 5, 6, 7] };
+  const only = (feed: any[]) => feed.map((l: any) => ({ ...l, lineStatuses: l.lineStatuses.filter((x: any) => !/Saturday 19/.test(x.reason ?? "")) }));
+  const s = await server([everyDay]);
+  s.tfl.ahead = only(DECEMBER);
+  await runChecks(s.env, at("2026-12-01T19:04:00Z"));
+  assert.equal(s.pushes[0].aps.alert.subtitle, "Tube strike planned: Thu 17 and Fri 18 Dec");
+  // Thursday to Friday becomes Friday to Saturday.
+  s.tfl.ahead = only(redated(["2026-12-18T12:00:00Z", "2026-12-19T11:59:00Z"]));
+  await runChecks(s.env, at("2026-12-05T19:04:00Z"));
+  assert.deepEqual([s.pushes.length, s.pushes[1].aps.alert.subtitle], [2, "Tube strike dates changed: Fri 18 and Sat 19 Dec"]);
+  assert.equal(s.pushes[1].aps["interruption-level"], "active");
+  // Once: not the next evening, and no "no longer listed" for the old dates.
+  await runChecks(s.env, at("2026-12-06T19:04:00Z"));
+  await runChecks(s.env, at("2026-12-07T19:04:00Z"));
+  assert.equal(s.pushes.length, 2);
+  // Reminders follow the new days: none for Thursday, one each for Friday and Saturday.
+  await runChecks(s.env, at("2026-12-16T19:04:00Z"));
+  assert.equal(s.pushes.length, 2);
+  await runChecks(s.env, at("2026-12-17T19:04:00Z"));
+  await runChecks(s.env, at("2026-12-18T19:04:00Z"));
+  assert.deepEqual(s.pushes.slice(2).map((p) => p.aps.alert.subtitle), ["Tube strike tomorrow, Fri 18 Dec", "Tube strike tomorrow, Sat 19 Dec"]);
+});
+
+test("cron: a strike shifted off every day you travel is told once, then forgotten", async () => {
+  const thursdays = { ...commute, days: [4] };
+  const s = await server([thursdays]);
+  s.tfl.ahead = DECEMBER;
+  await runChecks(s.env, at("2026-12-01T19:04:00Z"));
+  assert.equal(s.pushes[0].aps.alert.subtitle, "Tube strike planned: Thu 17 Dec");
+  s.tfl.ahead = redated(["2026-12-18T00:30:00Z", "2026-12-19T11:59:00Z"]);
+  await runChecks(s.env, at("2026-12-05T19:04:00Z"));
+  assert.deepEqual([s.pushes.length, s.pushes[1].aps.alert.subtitle], [2, "Tube strike dates changed: not on your travel days now"]);
+  assert.equal(s.state().strikes, undefined);
+  await runChecks(s.env, at("2026-12-06T19:04:00Z"));
+  await runChecks(s.env, at("2026-12-16T19:04:00Z"));
+  assert.equal(s.pushes.length, 2);
+});
+
+test("cron: one strike split into two notices is still one strike", async () => {
+  const s = await server([commute]);
+  s.tfl.ahead = DECEMBER;
+  await runChecks(s.env, at("2026-12-01T19:04:00Z"));
+  // Thursday noon to Friday 11:59 becomes Thursday afternoon and Friday morning, as two notices.
+  s.tfl.ahead = redated(["2026-12-17T12:00:00Z", "2026-12-17T20:00:00Z"], ["2026-12-18T04:00:00Z", "2026-12-18T11:59:00Z"]);
+  await runChecks(s.env, at("2026-12-05T19:04:00Z"));
+  await runChecks(s.env, at("2026-12-06T19:04:00Z"));
+  assert.equal(s.pushes.length, 1, "the same travel days: no second first notice, nothing about a change");
+  assert.equal(Object.keys(s.state().strikes).length, 2);
+  // One reminder for each day.
+  await runChecks(s.env, at("2026-12-16T19:04:00Z"));
+  await runChecks(s.env, at("2026-12-17T19:04:00Z"));
+  assert.deepEqual(s.pushes.slice(1).map((p) => p.aps.alert.subtitle), ["Tube strike tomorrow, Thu 17 Dec", "Tube strike tomorrow, Fri 18 Dec"]);
+
+  // Split so that a new travel day is added (Wednesday evening as well): told once as changed.
+  const wider = await server([commute]);
+  wider.tfl.ahead = DECEMBER;
+  await runChecks(wider.env, at("2026-12-01T19:04:00Z"));
+  wider.tfl.ahead = redated(["2026-12-16T18:00:00Z", "2026-12-17T13:00:00Z"], ["2026-12-18T04:00:00Z", "2026-12-18T11:59:00Z"]);
+  await runChecks(wider.env, at("2026-12-05T19:04:00Z"));
+  await runChecks(wider.env, at("2026-12-06T19:04:00Z"));
+  assert.deepEqual(wider.pushes.map((p) => p.aps.alert.subtitle), ["Tube strike planned: Thu 17 and Fri 18 Dec", "Tube strike dates changed: Wed 16, Thu 17 and Fri 18 Dec"]);
+});
+
+test("a strike that went missing overnight before an early start isn't reminded of for its second day", () => {
+  // A made-up strike from 05:00 Thursday to 05:00 Saturday, told; TfL stops listing it at 23:00
+  // on Wednesday, too late to say so, and it would have started before 6 am.
+  const early = [{ id: "jubilee", name: "Jubilee", lineStatuses: [{ statusSeverity: 0, statusSeverityDescription: "Special Service", reason: "TUBE STRIKE: strike action from 05:00 Thursday 17 until 05:00 Saturday 19 December.", validityPeriods: [{ fromDate: "2026-12-17T05:00:00Z", toDate: "2026-12-19T05:00:00Z" }], disruption: { category: "Information" } }] }];
+  const nothing = [{ id: "jubilee", name: "Jubilee", lineStatuses: [] }];
+  const key = strikeKey(at("2026-12-17T05:00:00Z"), at("2026-12-19T05:00:00Z"));
+  let memory = withTold({}, strikeStep({}, look([commute], at("2026-12-10T19:04:00Z"), early), at("2026-12-10T19:04:00Z")).fresh, "2026-12-11");
+  memory = withReminded(memory, [{ key, memo: memory[key], names: [] }], "2026-12-17");
+  for (const when of ["2026-12-16T23:00:00Z", "2026-12-17T00:00:00Z", "2026-12-17T01:00:00Z", "2026-12-17T04:00:00Z", "2026-12-17T06:00:00Z", "2026-12-17T12:00:00Z"]) {
+    const step = strikeStep(memory, look([commute], at(when), nothing), at(when));
+    assert.deepEqual([step.gone, step.reminders], [[], []], when);
+    memory = step.memory;
+  }
+  assert.equal(memory[key].missing, at("2026-12-16T23:00:00Z"), "still doubted after its start");
+  const evening = strikeStep(memory, look([commute], at("2026-12-17T19:04:00Z"), nothing), at("2026-12-17T19:04:00Z"));
+  assert.deepEqual(evening.reminders, [], "no reminder for Friday");
+  // Had TfL shown live strike trouble that day, it is on after all: Friday's reminder goes.
+  const live = [{ id: "jubilee", name: "Jubilee", lineStatuses: [{ statusSeverity: 2, statusSeverityDescription: "Suspended", reason: "No service due to strike action.", validityPeriods: [], disruption: { category: "RealTime" } }] }];
+  const on = strikeStep(memory, look([commute], at("2026-12-17T19:04:00Z"), live), at("2026-12-17T19:04:00Z"));
+  assert.deepEqual(on.reminders.map((r) => r.key), [key]);
 });

@@ -98,6 +98,10 @@ export interface StrikeMemo {
   eve?: string[];
   /** When TfL was first seen no longer listing it, before its start. */
   missing?: number;
+  /** Missing on two looks, an hour apart, before its start. */
+  doubted?: boolean;
+  /** Its dates were edited onto other travel days, and that hasn't been told yet. */
+  changed?: boolean;
 }
 
 export type Strikes = Record<string, StrikeMemo>;
@@ -171,54 +175,92 @@ export interface StrikeLook {
 }
 
 /** One look ahead. `memory` comes back tidied (ended strikes and ones no alert travels on
- * dropped, TfL's latest words and lines kept), with nothing yet marked as told: `withTold`,
- * `withReminded` and `without` do that once each notice has gone.
+ * dropped, TfL's latest dates, words and lines kept), with nothing yet marked as told:
+ * `withTold`, `withChanged` and `without` do that once each notice has gone.
  * - `fresh`: strikes not told yet, on a travel day within four weeks. Evenings only.
- * - `reminders`: strikes told, on a travel day tomorrow. Evenings only, and from memory: by
- *   the evening of a strike's first day TfL has taken its notice down.
+ * - `changed`: a strike told whose dates TfL has edited so that it falls on other travel days
+ *   than the ones told. One notice, with the days it is on now. Daytime only.
  * - `gone`: strikes told that TfL no longer lists, before their start, on a second look (a
- *   third when every strike told has gone at once). A line missing from TfL's answer says
- *   nothing; nor does a notice taken down once a strike began, or while TfL reports live strike
- *   trouble on its lines.
- * A strike whose times TfL has edited (listed now with other dates that overlap the ones told,
- * on a line of its own) is the same strike: remembered under its new dates, and not told again. */
-export function strikeStep(memory: Strikes, look: StrikeLook, now: number): { memory: Strikes; fresh: Telling[]; reminders: Telling[]; gone: Telling[] } {
+ *   third when every strike told has gone at once). Daytime only. A line missing from TfL's
+ *   answer says nothing; nor does a notice taken down once a strike began, or while TfL reports
+ *   live strike trouble on its lines.
+ * - `reminders`: what `strikeReminders` makes of the tidied memory.
+ * One strike told is whatever TfL lists now under its dates or under dates that overlap them, on
+ * a line of its own: edited hours, a shift of a day, a split into two notices. None of those is a
+ * new strike, and with the same travel days nothing is said. */
+export function strikeStep(memory: Strikes, look: StrikeLook, now: number): { memory: Strikes; fresh: Telling[]; reminders: Telling[]; changed: Telling[]; gone: Telling[] } {
   const local = localTime(now, look.timeZone);
   const evening = local.minutes >= EVENING, daytime = local.minutes >= DAY_FROM && local.minutes < DAY_TO;
-  const tomorrow = dayAhead(now, look.timeZone, 1).key;
+  const today = dayAhead(now, look.timeZone, 0).key;
   const next: Strikes = {};
-  const fresh: Telling[] = [], reminders: Telling[] = [], gone: Telling[] = [];
+  const fresh: Telling[] = [], changed: Telling[] = [], gone: Telling[] = [];
   const telling = (key: string, memo: StrikeMemo, alerts: Alert[]): Telling => ({ key, memo, names: [...new Set(alerts.map((a) => a.name))] });
 
-  // The strike as TfL lists it now: under the dates told, or under edited ones that overlap them.
-  const listedAs = (key: string, old: StrikeMemo) =>
-    look.listed.find((l) => l.key === key)
-    ?? look.listed.find((l) => !(l.key in memory) && l.from < old.to && l.to > old.from && l.lines.some((id) => old.lines.includes(id)));
+  // A told strike as TfL lists it now: under the dates told, and under any others, on a line of
+  // its own, that overlap them or fall on one of the travel days told (a shift from Thursday
+  // noon to Friday noon onto Friday noon to Saturday noon doesn't overlap, and is no new strike).
+  const sameDays = (l: Listed, old: StrikeMemo) => touched(look.alerts, l, now, look.timeZone).days.some((d) => old.days.includes(d));
+  const partsOf = (key: string, old: StrikeMemo) => [
+    ...look.listed.filter((l) => l.key === key),
+    ...look.listed.filter((l) => l.key !== key && !(l.key in memory) && l.lines.some((id) => old.lines.includes(id)) && ((l.from < old.to && l.to > old.from) || sameDays(l, old))),
+  ];
   const ahead = Object.entries(memory).filter(([, old]) => old.from > now);
-  const confirmAfter = ahead.length > 0 && ahead.every(([key, old]) => !listedAs(key, old)) ? CONFIRM_ALL_AFTER : CONFIRM_AFTER;
+  const confirmAfter = ahead.length > 0 && ahead.every(([key, old]) => !partsOf(key, old).length) ? CONFIRM_ALL_AFTER : CONFIRM_AFTER;
 
   for (const [told, old] of Object.entries(memory)) {
     if (old.to <= now) continue;
-    const listed = listedAs(told, old);
-    const key = listed?.key ?? told;
-    if (key in next) continue;
-    const period = listed ? { from: listed.from, to: listed.to } : { from: old.from, to: old.to };
-    // TfL's lines for it now, and any of ours its answer left out.
-    const lines = listed ? [...new Set([...listed.lines, ...old.lines.filter((id) => !look.answered.has(id))])].sort() : old.lines;
-    const on = touched(look.alerts, { ...period, lines }, now, look.timeZone);
-    if (!on.days.length) continue;
-    const { missing: _, ...kept } = old;
-    const memo: StrikeMemo = { ...kept, ...period, lines, days: on.days, alert: on.alerts[0].id, what: named(on.alerts, lines), ...(listed ? { text: listed.text } : {}) };
-    if (!listed && old.from > now && old.lines.every((id) => look.answered.has(id)) && !old.lines.some((id) => look.live?.has(id))) {
-      memo.missing = old.missing ?? now;
-      if (now - memo.missing >= confirmAfter && daytime) gone.push(telling(key, memo, on.alerts));
-    } else if (!listed && old.missing !== undefined && old.from > now) {
-      // Not known either way this time (a line left out of the answer): the first miss stands.
-      // Once the strike has started a miss means nothing: its notice comes down then anyway.
-      memo.missing = old.missing;
+    const { missing: _, changed: __, doubted: ___, ...kept } = old;
+    const parts = partsOf(told, old).filter((l) => !(l.key in next));
+    if (parts.length) {
+      // TfL's lines for each now, and any of ours its answer left out.
+      const placed = parts.map((l) => {
+        const lines = [...new Set([...l.lines, ...old.lines.filter((id) => !look.answered.has(id))])].sort();
+        return { l, lines, on: touched(look.alerts, { from: l.from, to: l.to, lines }, now, look.timeZone) };
+      });
+      const days = [...new Set(placed.flatMap((p) => p.on.days))].sort();
+      const edited = !(parts.length === 1 && parts[0].key === told);
+      // Days already past have simply happened: only the days still to come are compared.
+      const differs = edited && days.join() !== old.days.filter((d) => d >= today).join();
+      const flag = old.changed || differs;
+      const on = placed.filter((p) => p.on.days.length);
+      const text = [...new Set(parts.map((l) => l.text))].join("\n\n");
+      if (!on.length) {
+        // Moved off every day you travel: said once, then forgotten (`withChanged`).
+        const alert = look.alerts.find((a) => a.id === old.alert);
+        if (!flag || !alert) continue;
+        const { l, lines } = placed[0];
+        next[l.key] = { ...kept, from: l.from, to: l.to, lines, text: l.text, days: [], changed: true };
+        if (daytime) changed.push(telling(l.key, { ...next[l.key], text }, [alert]));
+        continue;
+      }
+      on.forEach(({ l, lines, on: where }, i) => {
+        next[l.key] = { ...kept, from: l.from, to: l.to, lines, text: l.text, days: where.days, alert: where.alerts[0].id, what: named(where.alerts, lines), ...(flag && i === 0 ? { changed: true } : {}) };
+      });
+      if (flag && daytime) changed.push(telling(on[0].l.key, { ...next[on[0].l.key], days, text }, on.flatMap((p) => p.on.alerts)));
+      continue;
     }
-    next[key] = memo;
-    if (evening && memo.missing === undefined && memo.days.includes(tomorrow) && !memo.eve?.includes(tomorrow)) reminders.push(telling(key, memo, on.alerts));
+
+    const on = touched(look.alerts, old, now, look.timeZone);
+    if (!on.days.length) continue;
+    const memo: StrikeMemo = { ...kept, days: on.days, alert: on.alerts[0].id, what: named(on.alerts, old.lines) };
+    const live = old.lines.some((id) => look.live?.has(id));
+    if (old.from > now && !live && old.lines.every((id) => look.answered.has(id))) {
+      memo.missing = old.missing ?? now;
+      // Missing on a second look, an hour on.
+      if (old.doubted || now - memo.missing >= CONFIRM_AFTER) memo.doubted = true;
+      if (now - memo.missing >= confirmAfter && daytime) gone.push(telling(told, memo, on.alerts));
+    } else if (old.from > now && !live && old.missing !== undefined) {
+      // Not known either way this time (a line left out of the answer): the first miss stands.
+      memo.missing = old.missing;
+      if (old.doubted) memo.doubted = true;
+    } else if (old.from <= now && !live && old.missing !== undefined && old.doubted) {
+      // Started, having been missing on two looks beforehand (and never told so, at night
+      // say): it stays doubted, so there is no reminder for its later days. A notice missing
+      // on one look only, as the strike began, was just TfL taking it down at the start.
+      memo.missing = old.missing;
+      memo.doubted = true;
+    }
+    next[told] = memo;
   }
 
   if (evening) {
@@ -229,15 +271,29 @@ export function strikeStep(memory: Strikes, look: StrikeLook, now: number): { me
       fresh.push(telling(listed.key, { from: listed.from, to: listed.to, lines: listed.lines, text: listed.text, what: named(on.alerts, listed.lines), alert: on.alerts[0].id, told: now, days: on.days }, on.alerts));
     }
   }
-  return { memory: next, fresh, reminders, gone };
+  return { memory: next, fresh, reminders: strikeReminders(next, look.alerts, look.timeZone, now), changed, gone };
+}
+
+/** The evening before: strikes told that fall on a day you travel tomorrow, not yet reminded
+ * of. From memory alone, with nothing asked of TfL: by the evening of a strike's first day its
+ * notice is down, and TfL being out of reach is no reason to say nothing. Not for a strike
+ * TfL has stopped listing. */
+export function strikeReminders(memory: Strikes, alerts: Alert[], timeZone: string, now: number): Telling[] {
+  if (localTime(now, timeZone).minutes < EVENING) return [];
+  const tomorrow = dayAhead(now, timeZone, 1).key;
+  return Object.entries(memory).flatMap(([key, memo]): Telling[] => {
+    if (memo.to <= now || memo.missing !== undefined || memo.eve?.includes(tomorrow)) return [];
+    const on = touched(alerts, memo, now, timeZone);
+    return on.days.includes(tomorrow) ? [{ key, memo, names: [...new Set(on.alerts.map((a) => a.name))] }] : [];
+  });
 }
 
 /** 7 pm, as for planned works (`PLANNED_CHECK_AT`). */
 const EVENING = 19 * 60;
 
-/** Whether a look is due for strikes already told: one starts soon, or TfL has stopped listing one. */
+/** Whether a look is due for strikes already told: one starts soon, TfL has stopped listing one, or a change of dates is still to tell. */
 export function strikeSoon(memory: Strikes | undefined, now: number): boolean {
-  return Object.values(memory ?? {}).some((m) => m.missing !== undefined || (m.from > now && m.from - now <= STRIKE_SOON));
+  return Object.values(memory ?? {}).some((m) => m.missing !== undefined || m.changed || (m.from > now && m.from - now <= STRIKE_SOON));
 }
 
 /** The first notice has gone: remembered, and tomorrow's reminder with it if it said tomorrow. */
@@ -250,6 +306,18 @@ export function withTold(memory: Strikes, fresh: Telling[], tomorrow: string): S
 export function withReminded(memory: Strikes, reminders: Telling[], tomorrow: string): Strikes {
   const next = { ...memory };
   for (const { key } of reminders) if (next[key]) next[key] = { ...next[key], eve: [...(next[key].eve ?? []), tomorrow] };
+  return next;
+}
+
+/** The change of dates has been told; a strike now on none of your days is forgotten. */
+export function withChanged(memory: Strikes, changed: Telling[]): Strikes {
+  const next = { ...memory };
+  for (const { key } of changed) {
+    if (!next[key]) continue;
+    const { changed: _, ...rest } = next[key];
+    if (rest.days.length) next[key] = rest;
+    else delete next[key];
+  }
   return next;
 }
 
