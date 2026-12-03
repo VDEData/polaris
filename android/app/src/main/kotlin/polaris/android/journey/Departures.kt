@@ -218,8 +218,7 @@ private fun Ticks(leg: Leg, board: DepartureBoard, now: Instant, reachable: Inst
 @Composable
 private fun Tile(departure: Departure, caption: Strip.Caption, isPlanned: Boolean, isGone: Boolean, width: androidx.compose.ui.unit.Dp) {
     val c = polaris
-    // At night a wash of gold over navy turns olive, so yours is solid gold with navy text.
-    val onGold = isPlanned && c.isNight
+    // Yours is marked in the tint, as anything chosen is: gold is kept for the best route and where you're going.
     val words = when (caption) {
         Strip.Caption.Cancelled -> stringResource(R.string.strip_cancelled)
         Strip.Caption.Gone -> stringResource(R.string.strip_gone)
@@ -234,7 +233,7 @@ private fun Tile(departure: Departure, caption: Strip.Caption, isPlanned: Boolea
             .widthIn(min = width)
             .heightIn(min = 40.dp)
             .alpha(if (isGone && !isPlanned) 0.5f else 1f)
-            .background(if (isPlanned) PolarisColors.Gold.copy(alpha = if (onGold) 1f else 0.32f) else c.ink.copy(alpha = 0.045f), RoundedCornerShape(9.dp))
+            .background(if (isPlanned) c.tint.copy(alpha = if (c.isNight) 0.3f else 0.16f) else c.ink.copy(alpha = if (c.isNight) 0.08f else 0.045f), RoundedCornerShape(9.dp))
             .padding(vertical = 3.dp, horizontal = 4.dp)
             .clearAndSetSemantics { contentDescription = spoken },
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -245,14 +244,14 @@ private fun Tile(departure: Departure, caption: Strip.Caption, isPlanned: Boolea
             style = MaterialTheme.typography.labelLarge,
             fontWeight = if (isPlanned) FontWeight.Bold else FontWeight.Medium,
             textDecoration = if (departure.isCancelled) TextDecoration.LineThrough else null,
-            color = if (departure.isLate || departure.isCancelled) (if (onGold) Color(0xFF8C1F00) else c.warning) else (if (onGold) PolarisColors.Navy else c.ink),
+            color = if (departure.isLate || departure.isCancelled) c.warning else c.ink,
             maxLines = 1, softWrap = false,
         )
         Text(
             words,
             style = MaterialTheme.typography.labelSmall,
             fontWeight = if (isPlanned) FontWeight.SemiBold else FontWeight.Normal,
-            color = if (onGold) PolarisColors.Navy else if (isPlanned) c.ink else c.inkSoft,
+            color = if (isPlanned) c.ink else c.inkSoft,
             maxLines = 1, softWrap = false, overflow = TextOverflow.Clip,
         )
     }
@@ -325,8 +324,7 @@ fun BoardRow(departure: Departure, isPlanned: Boolean, now: Instant, minutes: In
             .alpha(if (gone && !isPlanned) 0.5f else 1f)
             .then(
                 if (!isPlanned) Modifier
-                else if (c.isNight) Modifier.padding(3.dp).background(PolarisColors.Gold.copy(alpha = 0.07f), RoundedCornerShape(12.dp)).border(1.dp, c.goldInk.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
-                else Modifier.background(PolarisColors.Gold.copy(alpha = 0.18f)),
+                else Modifier.background(c.tint.copy(alpha = if (c.isNight) 0.2f else 0.1f)),
             )
             .heightIn(min = 60.dp)
             .padding(horizontal = 12.dp, vertical = 8.dp)
@@ -371,7 +369,7 @@ fun BoardRow(departure: Departure, isPlanned: Boolean, now: Instant, minutes: In
                 )
             }
             if (isPlanned) {
-                Text(stringResource(R.string.board_yours), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = c.goldInk)
+                Text(stringResource(R.string.board_yours), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = c.tint)
             } else if (minutes != null && !departure.isCancelled) {
                 val m = minutes
                 Text(if (m == 0) stringResource(R.string.strip_same) else signedText(m), style = MaterialTheme.typography.labelMedium, color = c.inkSoft, maxLines = 1, softWrap = false)

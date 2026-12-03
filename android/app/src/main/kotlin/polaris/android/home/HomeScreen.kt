@@ -1,6 +1,7 @@
 package polaris.android.home
 
 import androidx.compose.foundation.ExperimentalFoundationApi
+import polaris.android.ui.QuietButton
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -24,7 +25,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -73,7 +73,6 @@ import polaris.android.ui.Clock
 import polaris.android.ui.polaris
 import polaris.android.ui.surface
 import polaris.engine.Place
-import polaris.engine.ServiceNotice
 import polaris.android.alerts.AlertRow
 import kotlinx.coroutines.launch
 
@@ -204,8 +203,8 @@ fun WhereTo(modifier: Modifier = Modifier, onClick: () -> Unit) {
     val description = stringResource(R.string.home_search_description)
     Row(
         modifier
-            .clip(RoundedCornerShape(28.dp))
-            .background(c.surface, RoundedCornerShape(28.dp))
+            .clip(MaterialTheme.shapes.extraLarge)
+            .background(c.surface, MaterialTheme.shapes.extraLarge)
             .clickable(role = Role.Button, onClickLabel = stringResource(R.string.home_search_click_label)) { onClick() }
             .semantics(mergeDescendants = true) { contentDescription = description }
             .heightIn(min = 56.dp)
@@ -319,14 +318,14 @@ private fun TripRow(trip: polaris.engine.LiveTrip, openGo: () -> Unit) {
     val c = polaris
     val open = stringResource(R.string.go_home_open)
     Row(
-        Modifier.fillMaxWidth().surface(c, highlighted = true)
+        Modifier.fillMaxWidth().surface(c)
             .clickable(role = androidx.compose.ui.semantics.Role.Button, onClickLabel = open, onClick = openGo)
             .heightIn(min = 56.dp).padding(horizontal = 14.dp, vertical = 10.dp)
             .semantics(mergeDescendants = true) {},
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Symbol(R.drawable.go_arrow, null, Modifier.size(22.dp), tint = c.goldInk)
+        Symbol(R.drawable.go_arrow, null, Modifier.size(22.dp), tint = c.tint)
         androidx.compose.foundation.layout.Column(Modifier.weight(1f)) {
             Text(stringResource(R.string.go_home_trip, trip.query.destination.name), style = MaterialTheme.typography.titleSmall, color = c.ink, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
             Text(stringResource(R.string.go_arrive, Clock.of(trip.eta)), style = MaterialTheme.typography.bodyMedium, color = c.inkSoft)
@@ -337,7 +336,7 @@ private fun TripRow(trip: polaris.engine.LiveTrip, openGo: () -> Unit) {
 
 /**
  * "Your lines": each alert's lines and name with what TfL says now, opening Alerts. Shown once
- * there is an alert; edged in gold while one of them has a closure. What TfL says is asked when
+ * there is an alert; a closure shows on its own row, in the warning colour. What TfL says is asked when
  * Home shows them and when Polaris comes back, at most once a minute.
  */
 private fun androidx.compose.foundation.lazy.LazyListScope.yourLines(graph: polaris.android.app.AppGraph, openAlerts: () -> Unit) {
@@ -351,12 +350,11 @@ private fun androidx.compose.foundation.lazy.LazyListScope.yourLines(graph: pola
             onPauseOrDispose { job.cancel() }
         }
         val open = stringResource(R.string.alerts_open_alert)
-        val closed = state.alerts.any { alert -> state.status[alert.id]?.issues?.any { it.level == ServiceNotice.Severity.closed } == true }
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             SectionHeader(stringResource(R.string.alerts_your_lines)) {
-                androidx.compose.material3.TextButton(onClick = openAlerts, modifier = Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.alerts_open)) }
+                QuietButton(onClick = openAlerts) { Text(stringResource(R.string.alerts_open)) }
             }
-            Column(Modifier.fillMaxWidth().surface(c, highlighted = closed)) {
+            Column(Modifier.fillMaxWidth().surface(c)) {
                 state.alerts.forEachIndexed { index, alert ->
                     if (index > 0) HorizontalDivider(Modifier.padding(start = 12.dp), color = c.hairline)
                     Row(

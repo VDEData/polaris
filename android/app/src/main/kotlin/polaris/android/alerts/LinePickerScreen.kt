@@ -1,6 +1,7 @@
 package polaris.android.alerts
 
 import androidx.compose.ui.res.pluralStringResource
+import polaris.android.ui.PageBar
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.foundation.border
@@ -28,7 +29,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import polaris.android.ui.QuietButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -91,10 +92,7 @@ private fun <T> loaded(key: Any, load: suspend () -> T): Pair<Loaded<T>, () -> U
 
 @Composable
 private fun PickerHeader(title: String, back: String, onBack: () -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 16.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        IconButton(onClick = onBack) { Symbol(R.drawable.sym_arrow_back, back) }
-        Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge, color = polaris.ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
-    }
+    PageBar(title, back = back, onBack = onBack)
 }
 
 /**
@@ -129,7 +127,7 @@ private fun PickerTop(title: String, back: String, onBack: () -> Unit, under: St
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words, autoCorrectEnabled = false, imeAction = ImeAction.Search),
                 decorationBox = { field ->
                     Row(
-                        Modifier.border(1.dp, c.inkFaint, RoundedCornerShape(10.dp)).padding(start = 12.dp, end = 4.dp),
+                        Modifier.border(1.dp, c.inkFaint, MaterialTheme.shapes.small).padding(start = 12.dp, end = 4.dp),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Symbol(R.drawable.sym_search, null, Modifier.size(20.dp), tint = c.inkSoft)
@@ -171,7 +169,7 @@ private fun <T : Any> Matches(found: List<T>, key: (T) -> Any, onPick: (T) -> Un
     ) {
         items(found.size, key = { key(found[it]) }) { index ->
             Row(
-                Modifier.clip(RoundedCornerShape(14.dp)).background(c.surface).clickable(role = Role.Button) { onPick(found[index]) }.heightIn(min = 48.dp).padding(horizontal = 14.dp),
+                Modifier.clip(MaterialTheme.shapes.medium).background(c.surface).clickable(role = Role.Button) { onPick(found[index]) }.heightIn(min = 48.dp).padding(horizontal = 14.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) { content(found[index]) }
         }
@@ -208,7 +206,7 @@ private fun Waiting() {
 private fun Problem(text: String, retry: () -> Unit) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp).semantics { liveRegion = LiveRegionMode.Polite }, verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(text, style = MaterialTheme.typography.bodyLarge, color = polaris.inkSoft)
-        TextButton(onClick = retry, modifier = Modifier.heightIn(min = 48.dp), contentPadding = PaddingValues(horizontal = 0.dp)) { Text(stringResource(R.string.alerts_try_again)) }
+        QuietButton(onClick = retry, contentPadding = PaddingValues(horizontal = 0.dp)) { Text(stringResource(R.string.alerts_try_again)) }
     }
 }
 

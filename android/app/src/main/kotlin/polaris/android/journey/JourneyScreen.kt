@@ -1,6 +1,10 @@
 package polaris.android.journey
 
 import polaris.engine.RouteAlert
+import polaris.android.ui.ButtonTrailingIcon
+import polaris.android.ui.OutlineButton
+import polaris.android.ui.ButtonIcon
+import polaris.android.ui.PrimaryButton
 import polaris.engine.Strip
 import polaris.engine.TfLLines
 import kotlinx.coroutines.launch
@@ -31,15 +35,13 @@ import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.PlainTooltip
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import polaris.android.ui.QuietButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -265,7 +267,7 @@ fun JourneyScreen(
                     Column(Modifier.padding(horizontal = 16.dp).fillMaxWidth().surface(c).padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(stringResource(R.string.journey_gone), style = MaterialTheme.typography.titleSmall, color = c.ink)
                         Text(stringResource(R.string.journey_gone_body), style = MaterialTheme.typography.bodyMedium, color = c.inkSoft)
-                        TextButton(onClick = onBack, modifier = Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.journey_back_to_routes)) }
+                        QuietButton(onClick = onBack) { Text(stringResource(R.string.journey_back_to_routes)) }
                     }
                 }
                 else -> {
@@ -395,7 +397,7 @@ private fun shareAction(journey: Journey, query: JourneyQuery): () -> Unit {
 }
 
 /**
- * When to leave, ticking, in the warning colour inside two minutes; then Go, the one filled gold
+ * When to leave, ticking, in the warning colour inside two minutes; then Go, the one filled
  * button, beside Share (as the mock-up places them). Stacked at large text. On a short window when
  * to leave is in the subtitle and Share in the overflow, so only Go is here.
  */
@@ -413,18 +415,13 @@ private fun LeaveAndShare(journey: Journey, query: JourneyQuery, live: Boolean, 
     }
     val goButton: @Composable (Modifier) -> Unit = { m ->
         val hint = stringResource(R.string.go_hint)
-        androidx.compose.material3.Button(
-            onClick = go,
-            modifier = m.heightIn(min = 48.dp).semantics { onClick(label = hint) { go(); true } },
-            colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = c.gold, contentColor = c.navy),
-        ) {
-            Symbol(R.drawable.go_arrow, null, Modifier.size(18.dp), tint = c.navy)
-            Spacer(Modifier.width(6.dp))
-            Text(stringResource(if (live) R.string.go_back_to_trip else R.string.go_start), fontWeight = FontWeight.SemiBold, maxLines = 1)
+        PrimaryButton(onClick = go, modifier = m.semantics { onClick(label = hint) { go(); true } }) {
+            ButtonIcon(R.drawable.go_arrow)
+            Text(stringResource(if (live) R.string.go_back_to_trip else R.string.go_start), maxLines = 1)
         }
     }
     val shareButton: @Composable (Modifier) -> Unit = { m ->
-        OutlinedButton(onClick = share, modifier = m.heightIn(min = 48.dp), colors = androidx.compose.material3.ButtonDefaults.outlinedButtonColors(contentColor = c.tint)) {
+        OutlineButton(onClick = share, modifier = m) {
             Text(stringResource(R.string.journey_share), fontWeight = FontWeight.SemiBold, maxLines = 1)
         }
     }
@@ -568,13 +565,12 @@ private fun WalkDetail(leg: Leg) {
     val end = leg.end
     if (start == null || end == null || leg.duration < 60) return
     val label = stringResource(R.string.journey_directions_label)
-    TextButton(
+    QuietButton(
         onClick = { launch(context, "https://www.google.com/maps/dir/?api=1&travelmode=walking&origin=${start.pair}&destination=${end.pair}") },
-        modifier = Modifier.heightIn(min = 48.dp).semantics { this.contentDescription = label },
+        modifier = Modifier.semantics { this.contentDescription = label },
         contentPadding = PaddingValues(horizontal = 0.dp),
     ) {
-        Symbol(R.drawable.sym_directions_walk, null, Modifier.size(18.dp), tint = c.tint)
-        Spacer(Modifier.width(4.dp))
+        ButtonIcon(R.drawable.sym_directions_walk)
         Text(stringResource(R.string.journey_directions), fontWeight = FontWeight.SemiBold, color = c.tint)
         Spacer(Modifier.width(4.dp))
         Symbol(R.drawable.sym_open_in_new, null, Modifier.size(14.dp), tint = c.tint)
@@ -656,10 +652,9 @@ private fun OtherApps(query: JourneyQuery, modifier: Modifier) {
         Text(stringResource(R.string.journey_check_other), Modifier.padding(horizontal = 4.dp).semantics { heading() }, style = MaterialTheme.typography.labelLarge, color = c.inkSoft)
         androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             OpenIn.entries.forEach { app ->
-                OutlinedButton(onClick = { launch(context, app.url(query)) }, modifier = Modifier.heightIn(min = 48.dp), colors = androidx.compose.material3.ButtonDefaults.outlinedButtonColors(contentColor = c.tint)) {
+                OutlineButton(onClick = { launch(context, app.url(query)) }) {
                     Text(app.label, maxLines = 1)
-                    Spacer(Modifier.width(6.dp))
-                    Symbol(R.drawable.sym_open_in_new, null, Modifier.size(16.dp))
+                    ButtonTrailingIcon(R.drawable.sym_open_in_new)
                 }
             }
         }
@@ -670,7 +665,7 @@ private fun OtherApps(query: JourneyQuery, modifier: Modifier) {
 @Composable
 fun BoardCard(leg: Leg, state: Loadable<DepartureBoard>?, refreshing: Boolean, refresh: () -> Unit, close: () -> Unit) {
     val c = polaris
-    androidx.compose.material3.Surface(shape = RoundedCornerShape(24.dp), color = c.paper, shadowElevation = 6.dp) {
+    androidx.compose.material3.Surface(shape = MaterialTheme.shapes.extraLarge, color = c.paper, shadowElevation = 6.dp) {
         // Rows in their one-line form (the card is wide enough), tall enough for yours and a few around it.
         BoardContent(leg, state, refreshing, refresh, narrow = false, close = close, modifier = Modifier.heightIn(max = 480.dp), docked = true)
     }

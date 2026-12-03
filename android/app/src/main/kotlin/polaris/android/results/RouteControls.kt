@@ -1,6 +1,10 @@
 package polaris.android.results
 
 import androidx.compose.foundation.clickable
+import polaris.android.ui.Dimens
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.fillMaxHeight
+import polaris.android.ui.SegmentedChoice
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -35,7 +39,7 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import polaris.android.ui.QuietButton
 import androidx.compose.material3.TimePicker
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -134,21 +138,8 @@ private fun Label(text: String) {
     Text(text, Modifier.padding(start = 4.dp, top = 8.dp).semantics { heading() }, style = MaterialTheme.typography.titleSmall, color = polaris.inkSoft)
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun <T> Choices(choices: List<Pair<T, String>>, current: T, pick: (T) -> Unit) {
-    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-        choices.forEachIndexed { index, (value, label) ->
-            SegmentedButton(
-                selected = value == current,
-                onClick = { pick(value) },
-                shape = SegmentedButtonDefaults.itemShape(index, choices.size),
-                modifier = Modifier.heightIn(min = 48.dp),
-                label = { Text(label, textAlign = androidx.compose.ui.text.style.TextAlign.Center) },
-            )
-        }
-    }
-}
+private fun <T> Choices(choices: List<Pair<T, String>>, current: T, pick: (T) -> Unit) = SegmentedChoice(choices, current, pick = pick)
 
 /** Filters on a phone: Material's modal sheet, with Reset and Done. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -161,9 +152,9 @@ fun FilterSheet(filter: RouteFilter, onChange: (RouteFilter) -> Unit, onDismiss:
                 .padding(start = 16.dp, end = 16.dp, bottom = 16.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = { onChange(RouteFilter()) }, enabled = filter.activeCount > 0, modifier = Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.common_reset)) }
+                QuietButton(onClick = { onChange(RouteFilter()) }, enabled = filter.activeCount > 0) { Text(stringResource(R.string.common_reset)) }
                 Text(stringResource(R.string.results_filters), Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleMedium, color = c.ink, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-                TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.common_done), fontWeight = FontWeight.SemiBold) }
+                QuietButton(onClick = onDismiss) { Text(stringResource(R.string.common_done), fontWeight = FontWeight.SemiBold) }
             }
             FilterContent(filter, onChange)
         }
@@ -183,19 +174,19 @@ fun SortAndFilterCard(sort: SortOrder, filter: RouteFilter, hidden: Int, setSort
         Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(stringResource(R.string.filters_sort_and_filter), Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleMedium, color = c.ink)
-                TextButton(onClick = { setFilter(RouteFilter()) }, enabled = filter.activeCount > 0) { Text(stringResource(R.string.common_reset)) }
+                QuietButton(onClick = { setFilter(RouteFilter()) }, enabled = filter.activeCount > 0) { Text(stringResource(R.string.common_reset)) }
             }
             // Four segments across fit at ordinary sizes; at large text a menu, so no word breaks.
             val large = androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.3f
             if (large) Column(Modifier.surface(c)) {
                 MenuRow(stringResource(R.string.filters_sort), sort.label, SortOrder.entries.map { it.label }, keepCase = true) { i -> setSort(SortOrder.entries[i]) }
-            } else SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+            } else SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().height(androidx.compose.foundation.layout.IntrinsicSize.Max)) {
                 val orders = SortOrder.entries
                 orders.forEachIndexed { index, order ->
                     SegmentedButton(
                         selected = order == sort, onClick = { setSort(order) },
                         shape = SegmentedButtonDefaults.itemShape(index, orders.size),
-                        modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = order.label },
+                        modifier = Modifier.heightIn(min = Dimens.control).fillMaxHeight().semantics { contentDescription = order.label },
                         icon = {},
                         label = { Text(shortSort(order), maxLines = 2, textAlign = androidx.compose.ui.text.style.TextAlign.Center) },
                     )
@@ -297,12 +288,12 @@ fun TimeDialog(kind: TimeKind, current: TimeMode, onDismiss: () -> Unit, onDone:
         onDismissRequest = onDismiss,
         title = if (kind == TimeKind.Depart) stringResource(R.string.time_depart_at) else stringResource(R.string.time_arrive_by),
         confirmButton = {
-            TextButton(onClick = {
+            QuietButton(onClick = {
                 val at = date.atTime(LocalTime.of(time.hour, time.minute)).atZone(zone).toInstant()
                 onDone(if (kind == TimeKind.Depart) TimeMode.DepartAt(at) else TimeMode.ArriveBy(at))
             }) { Text(stringResource(R.string.common_done)) }
         },
-        dismissButton = { TextButton(onDismiss) { Text(stringResource(R.string.common_cancel)) } },
+        dismissButton = { QuietButton(onDismiss) { Text(stringResource(R.string.common_cancel)) } },
     ) {
             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                 Row(
@@ -323,12 +314,12 @@ fun TimeDialog(kind: TimeKind, current: TimeMode, onDismiss: () -> Unit, onDone:
             title = null,
             contentPadding = 0.dp,
             confirmButton = {
-                TextButton(onClick = {
+                QuietButton(onClick = {
                     picker.selectedDateMillis?.let { day = Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC).toLocalDate().toEpochDay() }
                     pickingDay = false
                 }) { Text(stringResource(R.string.common_done)) }
             },
-            dismissButton = { TextButton({ pickingDay = false }) { Text(stringResource(R.string.common_cancel)) } },
+            dismissButton = { QuietButton({ pickingDay = false }) { Text(stringResource(R.string.common_cancel)) } },
         ) { DatePicker(picker, colors = androidx.compose.material3.DatePickerDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent)) }
     }
 }

@@ -2,7 +2,6 @@ package polaris.android.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.runtime.Composable
@@ -54,7 +53,7 @@ fun PolarisTheme(night: Boolean, content: @Composable () -> Unit) {
         labelLarge = base.labelLarge.ltr(), labelMedium = base.labelMedium.ltr(), labelSmall = base.labelSmall.ltr(),
     )
     CompositionLocalProvider(LocalPolaris provides PolarisColors.of(night)) {
-        MaterialTheme(colorScheme = PolarisColors.scheme(night), typography = typography, content = content)
+        MaterialTheme(colorScheme = PolarisColors.scheme(night), typography = typography, shapes = PolarisShapes, content = content)
     }
 }
 
@@ -63,7 +62,7 @@ object PolarisType {
     val wordmark = TextStyle(fontFamily = FontFamily.Serif, fontWeight = FontWeight.SemiBold, fontSize = 24.sp, textDirection = TextDirection.ContentOrLtr)
 }
 
-val SurfaceShape = RoundedCornerShape(18.dp)
+val SurfaceShape = PolarisShapes.large
 
 /**
  * A grouped surface: white on the paper with a hairline edge, or a gold edge when highlighted

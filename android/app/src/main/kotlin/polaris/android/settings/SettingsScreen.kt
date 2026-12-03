@@ -1,6 +1,9 @@
 package polaris.android.settings
 
 import polaris.engine.AppSettings
+import polaris.android.ui.SegmentedChoice
+import polaris.android.ui.PageBar
+import polaris.android.ui.TonalButton
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.selection.toggleable
@@ -37,13 +40,10 @@ import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import polaris.android.ui.QuietButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -125,7 +125,7 @@ fun CoverPage(night: Boolean, content: @Composable androidx.compose.foundation.l
                     .width(layout.cardWidth)
                     .fillMaxHeight()
             } else Modifier.fillMaxSize(),
-            shape = if (layout.wide) RoundedCornerShape(28.dp) else RoundedCornerShape(0.dp),
+            shape = if (layout.wide) MaterialTheme.shapes.extraLarge else RoundedCornerShape(0.dp),
             color = polaris.paper,
         ) {
             // A reading width on a wide phone layout (tall-open, a tablet held tall), as the sheet has.
@@ -175,10 +175,7 @@ fun SettingsScreen(graph: AppGraph, shell: ShellViewModel, night: Boolean, openS
     val places by shell.places.collectAsStateWithLifecycle()
     val c = polaris
     CoverPage(night) {
-        Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 16.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onClose) { Symbol(R.drawable.sym_arrow_back, stringResource(R.string.settings_close)) }
-            Text(stringResource(R.string.settings_title), Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall, color = c.ink)
-        }
+        PageBar(stringResource(R.string.settings_title), back = stringResource(R.string.settings_close), onBack = onClose)
         val list = rememberLazyListState()
         val (aboveKeyboard, underLast) = coverKeyboardPadding()
         LazyColumn(
@@ -211,16 +208,7 @@ fun SettingsScreen(graph: AppGraph, shell: ShellViewModel, night: Boolean, openS
             item(key = "appearance-h") { SectionHeader(stringResource(R.string.settings_appearance)) }
             item(key = "appearance") {
                 val labels = listOf(R.string.settings_appearance_system, R.string.settings_appearance_light, R.string.settings_appearance_dark)
-                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                    Appearance.entries.forEachIndexed { i, a ->
-                        SegmentedButton(
-                            selected = ui.appearance == a,
-                            enabled = ui.loaded,
-                            onClick = { model.setAppearance(a) },
-                            shape = SegmentedButtonDefaults.itemShape(i, Appearance.entries.size),
-                        ) { Text(stringResource(labels[i]), maxLines = 1, overflow = TextOverflow.Ellipsis) }
-                    }
-                }
+                SegmentedChoice(Appearance.entries.mapIndexed { i, a -> a to stringResource(labels[i]) }, ui.appearance, enabled = ui.loaded, pick = model::setAppearance)
             }
 
             item(key = "sources-h") { SectionHeader(stringResource(R.string.settings_sources)) }
@@ -306,32 +294,31 @@ fun SettingsScreen(graph: AppGraph, shell: ShellViewModel, night: Boolean, openS
 fun LazyListScope.connectionItems(ui: SettingsViewModel.Ui, model: SettingsViewModel, graph: AppGraph, showLater: Boolean) {
     item(key = "key-google") {
         KeyItem(
-            SettingsViewModel.Item.google, R.string.item_google_title, R.string.item_google_purpose, R.string.item_google_source, ui, model, showLater,
+            SettingsViewModel.Item.google, R.string.item_google_title, R.string.item_google_note, ui, model,
             // This build's package and certificate, for restricting a key: in Settings, not in first-run setup.
             extra = if (showLater) null else graph.identity.certificateSha1?.let { sha -> stringResource(R.string.item_google_identity, graph.identity.packageName, sha) },
         )
     }
-    item(key = "key-tfl") { KeyItem(SettingsViewModel.Item.tfl, R.string.item_tfl_title, R.string.item_tfl_purpose, R.string.item_tfl_source, ui, model, showLater) }
-    item(key = "contact") { ContactItem(ui, model, showLater) }
-    item(key = "alerts-server") { AlertServerItem(graph, showLater) }
+    item(key = "key-tfl") { KeyItem(SettingsViewModel.Item.tfl, R.string.item_tfl_title, R.string.item_tfl_note, ui, model) }
+    item(key = "contact") { ContactItem(ui, model) }
+    item(key = "alerts-server") { AlertServerItem(graph) }
 }
 
 @Composable
-private fun Caption(purpose: Int, source: Int, showLater: Boolean, extra: String? = null) {
+private fun Caption(note: Int, extra: String? = null) {
     val c = polaris
     // The same left edge as the field's helper text and the Remove button: 16 dp.
     Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        Text(stringResource(purpose), style = MaterialTheme.typography.bodySmall, color = c.ink)
-        Text(stringResource(R.string.item_optional, stringResource(source)), style = MaterialTheme.typography.bodySmall, color = c.inkSoft)
+        // What it adds and where to get it, as one quiet note under the field.
+        Text(stringResource(note), style = MaterialTheme.typography.bodySmall, color = c.inkSoft)
         extra?.let {
             // For someone restricting a key to this app; not something to read past otherwise.
             var shown by rememberSaveable { mutableStateOf(false) }
             if (shown) Text(it, style = MaterialTheme.typography.bodySmall, color = c.inkSoft)
-            else TextButton(onClick = { shown = true }, modifier = Modifier.heightIn(min = 48.dp), contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)) {
+            else QuietButton(onClick = { shown = true }, contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)) {
                 Text(stringResource(R.string.item_google_identity_show), style = MaterialTheme.typography.bodySmall)
             }
         }
-        if (showLater) Text(stringResource(R.string.item_later), style = MaterialTheme.typography.bodySmall, color = c.inkSoft)
     }
 }
 
@@ -343,7 +330,7 @@ private fun Caption(purpose: Int, source: Int, showLater: Boolean, extra: String
  * "Replace the saved one" commits it; a saved key has Remove.
  */
 @Composable
-private fun KeyItem(item: SettingsViewModel.Item, title: Int, purpose: Int, source: Int, ui: SettingsViewModel.Ui, model: SettingsViewModel, showLater: Boolean, extra: String? = null) {
+private fun KeyItem(item: SettingsViewModel.Item, title: Int, note: Int, ui: SettingsViewModel.Ui, model: SettingsViewModel, extra: String? = null) {
     val c = polaris
     val field = ui.field(item)
     var text by remember(item, ui.loaded) { mutableStateOf(field.text) }
@@ -373,14 +360,14 @@ private fun KeyItem(item: SettingsViewModel.Item, title: Int, purpose: Int, sour
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
             trailingIcon = if (text.isNotEmpty()) ({
                 val label = stringResource(if (shown) R.string.key_hide_label else R.string.key_show_label, name)
-                TextButton(onClick = { shown = !shown }, modifier = Modifier.semantics { contentDescription = label }) {
+                QuietButton(onClick = { shown = !shown }, modifier = Modifier.semantics { contentDescription = label }) {
                     Text(stringResource(if (shown) R.string.key_hide else R.string.key_show))
                 }
             }) else null,
             supportingText = { Text(stateText, color = stateColor) },
         )
         KeyActions(item, field, text, name, model) { text = it }
-        Caption(purpose, source, showLater, extra)
+        Caption(note, extra)
     }
 }
 
@@ -389,10 +376,10 @@ private fun KeyItem(item: SettingsViewModel.Item, title: Int, purpose: Int, sour
 private fun KeyActions(item: SettingsViewModel.Item, field: SettingsViewModel.Field, text: String, name: String, model: SettingsViewModel, setText: (String) -> Unit) {
     when {
         field.state == SettingsViewModel.KeyState.unreadable && text.isNotBlank() ->
-            TextButton(onClick = { model.replace(item) }, modifier = Modifier.heightIn(min = 48.dp), contentPadding = PaddingValues(horizontal = 16.dp)) { Text(stringResource(R.string.key_replace)) }
+            QuietButton(onClick = { model.replace(item) }, contentPadding = PaddingValues(horizontal = 16.dp)) { Text(stringResource(R.string.key_replace)) }
         field.state == SettingsViewModel.KeyState.saved && text.isNotEmpty() -> {
             val label = stringResource(R.string.key_remove_label, name)
-            TextButton(onClick = { setText(""); model.remove(item) }, modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = label }, contentPadding = PaddingValues(horizontal = 16.dp)) {
+            QuietButton(onClick = { setText(""); model.remove(item) }, modifier = Modifier.semantics { contentDescription = label }, contentPadding = PaddingValues(horizontal = 16.dp)) {
                 Text(stringResource(R.string.key_remove))
             }
         }
@@ -400,7 +387,7 @@ private fun KeyActions(item: SettingsViewModel.Item, field: SettingsViewModel.Fi
 }
 
 @Composable
-private fun ContactItem(ui: SettingsViewModel.Ui, model: SettingsViewModel, showLater: Boolean) {
+private fun ContactItem(ui: SettingsViewModel.Ui, model: SettingsViewModel) {
     val c = polaris
     val field = ui.field(SettingsViewModel.Item.contact)
     var text by remember(ui.loaded) { mutableStateOf(field.text) }
@@ -424,7 +411,7 @@ private fun ContactItem(ui: SettingsViewModel.Ui, model: SettingsViewModel, show
             },
         )
         KeyActions(SettingsViewModel.Item.contact, field, text, name, model) { text = it }
-        Caption(R.string.item_contact_purpose, R.string.item_contact_source, showLater)
+        Caption(R.string.item_contact_note)
     }
 }
 
@@ -435,7 +422,7 @@ private fun ContactItem(ui: SettingsViewModel.Ui, model: SettingsViewModel, show
  * token is never put in the saved instance state, and never shown once saved.
  */
 @Composable
-private fun AlertServerItem(graph: AppGraph, showLater: Boolean) {
+private fun AlertServerItem(graph: AppGraph) {
     val c = polaris
     val state by graph.alerts.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
@@ -516,27 +503,23 @@ private fun AlertServerItem(graph: AppGraph, showLater: Boolean) {
             keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { if (!busy && url.isNotBlank() && token.isNotBlank()) use(url, token) }),
             trailingIcon = if (token.isNotEmpty()) ({
                 val label = stringResource(if (shown) R.string.key_hide_label else R.string.key_show_label, tokenName)
-                TextButton(onClick = { shown = !shown }, modifier = Modifier.semantics { contentDescription = label }) {
+                QuietButton(onClick = { shown = !shown }, modifier = Modifier.semantics { contentDescription = label }) {
                     Text(stringResource(if (shown) R.string.key_hide else R.string.key_show))
                 }
             }) else null,
         )
         @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
         androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            androidx.compose.material3.FilledTonalButton(
-                onClick = { use(url, token) },
-                enabled = !busy && url.isNotBlank() && token.isNotBlank(),
-                modifier = Modifier.heightIn(min = 48.dp),
-            ) { Text(stringResource(R.string.item_server_use)) }
+            TonalButton(onClick = { use(url, token) }, enabled = !busy && url.isNotBlank() && token.isNotBlank()) { Text(stringResource(R.string.item_server_use)) }
             if (saved != null || entered == AppSettings.EnteredServer.Unreadable) {
-                TextButton(onClick = { use("", "") }, enabled = !busy, modifier = Modifier.heightIn(min = 48.dp)) {
+                QuietButton(onClick = { use("", "") }, enabled = !busy) {
                     Text(stringResource(if (hasBuiltIn) R.string.item_server_use_built_in else R.string.item_server_remove))
                 }
             }
             if (busy) androidx.compose.material3.CircularProgressIndicator(Modifier.padding(12.dp).size(20.dp), strokeWidth = 2.dp)
         }
         note?.let { Text(it, Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall, color = c.warning) }
-        Caption(R.string.item_server_purpose, R.string.item_server_source, showLater)
+        Caption(R.string.item_server_note)
     }
 }
 
@@ -631,7 +614,7 @@ private fun LostNotice(lost: Set<String>, ok: () -> Unit) {
     }
     Column(Modifier.fillMaxWidth().surface(c).padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(stringResource(R.string.key_lost, names.joinToString(", ")), style = MaterialTheme.typography.bodyMedium, color = c.ink)
-        TextButton(onClick = ok, modifier = Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.key_lost_ok)) }
+        QuietButton(onClick = ok) { Text(stringResource(R.string.key_lost_ok)) }
     }
 }
 
@@ -734,10 +717,7 @@ fun LicencesScreen(night: Boolean, onClose: () -> Unit) {
         }
     }
     CoverPage(night) {
-        Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 16.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onClose) { Symbol(R.drawable.sym_arrow_back, stringResource(R.string.licences_back)) }
-            Text(stringResource(R.string.licences_title), Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge, color = c.ink)
-        }
+        PageBar(stringResource(R.string.licences_title), back = stringResource(R.string.licences_back), onBack = onClose)
         val shown = blocks
         LazyColumn(
             Modifier.fillMaxSize(),

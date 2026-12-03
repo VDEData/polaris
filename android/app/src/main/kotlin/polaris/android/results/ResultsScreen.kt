@@ -1,6 +1,9 @@
 package polaris.android.results
 
 import android.content.Intent
+import polaris.android.ui.ButtonTrailingIcon
+import polaris.android.ui.OutlineButton
+import polaris.android.ui.Dimens
 import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -34,10 +37,9 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import polaris.android.ui.QuietButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -251,7 +253,7 @@ private fun LazyListScope.routeCards(ui: ResultsViewModel.Ui, model: ResultsView
             // The group's own heading ("4 slower or longer routes") stays in view when it is open, so
             // the cards under it read as their own group, not as more of the order above.
             val action = stringResource(if (ui.showMore) R.string.common_show_fewer else R.string.results_show_more_routes)
-            TextButton(onClick = model::toggleMore, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).semantics { onClick(label = action) { model.toggleMore(); true } }) {
+            QuietButton(onClick = model::toggleMore, modifier = Modifier.fillMaxWidth().semantics { onClick(label = action) { model.toggleMore(); true } }) {
                 Text(moreLabel(ranked.more), fontWeight = FontWeight.SemiBold)
                 Symbol(R.drawable.sym_keyboard_arrow_down, null, Modifier.size(20.dp).graphicsLayer { rotationZ = if (ui.showMore) 180f else 0f })
             }
@@ -410,9 +412,9 @@ private fun Controls(ui: ResultsViewModel.Ui, wide: Boolean, oneRow: Boolean, pi
     }
     row {
         Box {
-            OutlinedButton(onClick = { timeMenu = true }, colors = tinted(), modifier = Modifier.heightIn(min = 48.dp)) {
+            OutlineButton(onClick = { timeMenu = true }, contentPadding = Dimens.compactButton) {
                 Text(timeLabel(ui.query.time), maxLines = 1)
-                Symbol(R.drawable.sym_keyboard_arrow_down, null, Modifier.size(18.dp))
+                ButtonTrailingIcon(R.drawable.sym_keyboard_arrow_down)
             }
             DropdownMenu(expanded = timeMenu, onDismissRequest = { timeMenu = false }) {
                 DropdownMenuItem(text = { Text(stringResource(R.string.results_leave_now)) }, leadingIcon = { Symbol(R.drawable.sym_schedule, null) }, onClick = { timeMenu = false; pickTime(null) })
@@ -423,9 +425,9 @@ private fun Controls(ui: ResultsViewModel.Ui, wide: Boolean, oneRow: Boolean, pi
         if (!wide) {
             val sortLabel = stringResource(R.string.results_sort, ui.sort.label)
             Box {
-                OutlinedButton(onClick = { sortMenu = true }, colors = tinted(), modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = sortLabel }) {
+                OutlineButton(onClick = { sortMenu = true }, modifier = Modifier.semantics { contentDescription = sortLabel }, contentPadding = Dimens.compactButton) {
                     Text(sortLabel, maxLines = 1)
-                    Symbol(R.drawable.sym_keyboard_arrow_down, null, Modifier.size(18.dp))
+                    ButtonTrailingIcon(R.drawable.sym_keyboard_arrow_down)
                 }
                 DropdownMenu(expanded = sortMenu, onDismissRequest = { sortMenu = false }) {
                     SortOrder.entries.forEach { order ->
@@ -441,11 +443,7 @@ private fun Controls(ui: ResultsViewModel.Ui, wide: Boolean, oneRow: Boolean, pi
             val active = ui.filter.activeCount
             val filtersLabel = stringResource(R.string.results_filters)
             val filtersDescription = if (active > 0) stringResource(R.string.results_filters_on, active) else filtersLabel
-            OutlinedButton(
-                onClick = openFilters,
-                colors = tinted(),
-                modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = filtersDescription },
-            ) {
+            OutlineButton(onClick = openFilters, modifier = Modifier.semantics { contentDescription = filtersDescription }, contentPadding = Dimens.compactButton) {
                 Text(filtersLabel, maxLines = 1)
                 if (active > 0) {
                     Spacer(Modifier.width(6.dp))
@@ -455,9 +453,6 @@ private fun Controls(ui: ResultsViewModel.Ui, wide: Boolean, oneRow: Boolean, pi
         }
     }
 }
-
-@Composable
-private fun tinted() = androidx.compose.material3.ButtonDefaults.outlinedButtonColors(contentColor = polaris.tint)
 
 @Composable
 private fun timeLabel(time: TimeMode) = when (time) {
@@ -566,7 +561,7 @@ private fun SourcesDialog(statuses: Map<ProviderID, ProviderStatus>, routes: Int
     HalfDialog(
         onDismissRequest = onDismiss,
         title = stringResource(R.string.sources_title),
-        confirmButton = { TextButton(onDismiss) { Text(stringResource(R.string.common_done)) } },
+        confirmButton = { QuietButton(onDismiss) { Text(stringResource(R.string.common_done)) } },
     ) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 ProviderID.entries.filter { it != ProviderID.apple }.forEach { id ->
@@ -636,7 +631,7 @@ private fun Message(title: String, body: String, action: String, onAction: () ->
     Column(Modifier.fillMaxWidth().surface(c).padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(title, style = MaterialTheme.typography.titleSmall, color = c.ink)
         Text(body, style = MaterialTheme.typography.bodyMedium, color = c.inkSoft)
-        TextButton(onClick = onAction, modifier = Modifier.heightIn(min = 48.dp)) { Text(action) }
+        QuietButton(onClick = onAction) { Text(action) }
     }
 }
 
@@ -708,7 +703,7 @@ private fun NoticeList(notices: List<ServiceNotice>, summarised: Boolean = false
         }
         if (notices.size > 3) {
             HorizontalDivider(Modifier.padding(start = 40.dp), color = c.hairline)
-            TextButton(onClick = { all = !all }, modifier = Modifier.padding(start = 28.dp).heightIn(min = 48.dp)) {
+            QuietButton(onClick = { all = !all }, modifier = Modifier.padding(start = 28.dp)) {
                 Text(if (all) stringResource(R.string.common_show_fewer) else pluralStringResource(R.plurals.notices_more_reported, notices.size - 3, notices.size - 3), fontWeight = FontWeight.SemiBold)
             }
         }
@@ -815,7 +810,7 @@ private fun HiddenNote(count: Int, all: Boolean, clear: () -> Unit) {
             if (all) stringResource(R.string.results_all_hidden) else pluralStringResource(R.plurals.results_hidden, count, count),
             Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = c.inkSoft,
         )
-        TextButton(onClick = clear, modifier = Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.results_clear_filters), fontWeight = FontWeight.SemiBold) }
+        QuietButton(onClick = clear) { Text(stringResource(R.string.results_clear_filters), fontWeight = FontWeight.SemiBold) }
     }
 }
 

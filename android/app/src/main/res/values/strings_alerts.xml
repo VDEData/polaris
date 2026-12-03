@@ -20,7 +20,6 @@
     <string name="alerts_sync_said">The alerts server said: %s</string>
     <string name="alerts_no_server">Alerts need a server to watch TfL while Polaris is closed, and this phone isn\'t set up with one. Enter its address and token in Settings, under Alerts server; the README says how to run your own.</string>
     <string name="alerts_open_settings">Open Settings</string>
-    <string name="alerts_about">Polaris checks TfL every two minutes during the times you set, and tells you once per disruption, again if it gets worse, and when it has ended. Closures and delays come as urgent notifications, which you can let through Do Not Disturb; minor delays and planned works are ordinary ones. Planned works for the next day come the evening before, at 7 pm.</string>
 
     <!-- A row in the list -->
     <string name="alerts_good_service">Good service</string>
@@ -77,7 +76,6 @@
     <string name="alert_now">Now</string>
     <string name="alert_planned">Planned, when you travel</string>
     <string name="alert_lines">Lines</string>
-    <string name="alert_lines_footer">Closures and delays anywhere between your stations count, and station closures where you get on or off.</string>
     <string name="alert_remove_line">Remove %s</string>
     <string name="alert_when">When you travel</string>
     <string name="alert_which_way">Which way</string>
@@ -99,11 +97,9 @@
     <string name="alert_follow_way">Follow ‘Which way’</string>
     <string name="alert_follows_way">Follows ‘Which way’</string>
     <string name="alert_way_set">Set for this time</string>
-    <string name="alert_ways_footer">Each time goes the way set under ‘Which way’ unless you give it its own.</string>
-    <string name="alert_ways_footer_one">Each time goes the way set under ‘Which way’ unless you give it its own. Trouble TfL reports one way only counts when it\'s towards %s.</string>
-    <string name="alert_ways_footer_differ">Each time goes the way set under ‘Which way’ unless you give it its own. Trouble TfL reports one way only counts at times going that way.</string>
+    <string name="alert_ways_footer_one">Trouble TfL reports one way only counts when it\'s towards %s.</string>
+    <string name="alert_ways_footer_differ">Trouble TfL reports one way only counts at times going that way.</string>
     <string name="alert_minor">Minor delays too</string>
-    <string name="alert_minor_footer">Polaris checks during these times only. Planned works for the next day come the evening before.</string>
     <string name="alert_name">Name</string>
     <string name="alert_delete">Delete alert</string>
     <string name="alert_delete_title">Delete this alert?</string>
@@ -153,8 +149,7 @@
     <string name="item_server_title">Alerts server address</string>
     <string name="item_server_token">Server token</string>
     <string name="item_server_hint">https://alerts.example.com</string>
-    <string name="item_server_purpose">Watches TfL while Polaris is closed and sends notifications for your lines.</string>
-    <string name="item_server_source">If someone else runs the server, they give you its address and token. To run your own, see the project\'s README; the token is the APP_TOKEN you set there.</string>
+    <string name="item_server_note">Watches TfL while Polaris is closed and sends notifications for your lines. Whoever runs the server gives you both; to run your own, see the README (the token is its APP_TOKEN).</string>
     <string name="item_server_use">Use this server</string>
     <string name="item_server_use_built_in">Use the built-in server</string>
     <string name="item_server_remove">Remove this server</string>

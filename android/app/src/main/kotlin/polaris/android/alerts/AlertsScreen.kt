@@ -1,9 +1,13 @@
 package polaris.android.alerts
 
 import polaris.android.ui.HalfDialog
+import polaris.android.ui.PageBar
+import polaris.android.ui.Dimens
+import androidx.compose.foundation.layout.requiredHeight
+import polaris.android.ui.ButtonIcon
+import polaris.android.ui.TonalButton
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.requiredHeight
 import android.Manifest
 import android.content.Context
 import android.content.Intent
@@ -24,12 +28,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import polaris.android.ui.QuietButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -43,7 +46,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -80,9 +82,7 @@ fun AlertsScreen(graph: AppGraph, night: Boolean, openEditor: (RouteAlert, Boole
         onPauseOrDispose { job.cancel() }
     }
     CoverPage(night) {
-        Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onClose) { Symbol(R.drawable.sym_arrow_back, stringResource(R.string.alerts_close)) }
-            Text(stringResource(R.string.alerts_title), Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.headlineSmall, color = c.ink)
+        PageBar(stringResource(R.string.alerts_title), back = stringResource(R.string.alerts_close), onBack = onClose) {
             // One 48 dp slot, whether it holds Refresh or the spinner.
             if (state.alerts.isNotEmpty() && state.configured) Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
                 if (checking) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
@@ -111,7 +111,7 @@ fun AlertsScreen(graph: AppGraph, night: Boolean, openEditor: (RouteAlert, Boole
                         // Only a phone the server has is told the server still has them.
                         if (state.registered) Text(stringResource(R.string.alerts_unreadable_server), style = MaterialTheme.typography.bodyMedium, color = c.ink)
                         Text(stringResource(if (state.registered) R.string.alerts_unreadable_add_server else R.string.alerts_unreadable_add), style = MaterialTheme.typography.bodyMedium, color = c.inkSoft)
-                        TextButton(onClick = { asking = true }, modifier = Modifier.heightIn(min = 48.dp), contentPadding = PaddingValues(0.dp)) { Text(stringResource(R.string.alerts_start_again)) }
+                        QuietButton(onClick = { asking = true }, contentPadding = PaddingValues(0.dp)) { Text(stringResource(R.string.alerts_start_again)) }
                     }
                     if (asking) UnreadableAlertsDialog(adding = false, onServer = state.registered, onDismiss = { asking = false }) { asking = false; graph.alerts.startAgain() }
                 }
@@ -162,13 +162,13 @@ fun AlertsScreen(graph: AppGraph, night: Boolean, openEditor: (RouteAlert, Boole
 
             item(key = "add") {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilledTonalButton(
+                    TonalButton(
                         onClick = { openEditor(RouteAlert(), true) },
                         enabled = state.configured && !state.isFull,
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Symbol(R.drawable.sym_add, null, Modifier.size(18.dp))
-                        Text(stringResource(R.string.alerts_add), Modifier.padding(start = 8.dp))
+                        ButtonIcon(R.drawable.sym_add)
+                        Text(stringResource(R.string.alerts_add))
                     }
                     if (state.isFull && state.notWatched.isEmpty()) {
                         Text(stringResource(R.string.alerts_full, RouteAlert.MAX_ALERTS.toString()), Modifier.padding(horizontal = 4.dp), style = MaterialTheme.typography.bodySmall, color = c.inkSoft)
@@ -182,7 +182,7 @@ fun AlertsScreen(graph: AppGraph, night: Boolean, openEditor: (RouteAlert, Boole
                     }
                     if (!state.configured) {
                         Text(stringResource(R.string.alerts_no_server), Modifier.padding(horizontal = 4.dp), style = MaterialTheme.typography.bodySmall, color = c.inkSoft)
-                        TextButton(onClick = openSettings, modifier = Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.alerts_open_settings)) }
+                        QuietButton(onClick = openSettings) { Text(stringResource(R.string.alerts_open_settings)) }
                     }
                 }
             }
@@ -190,10 +190,6 @@ fun AlertsScreen(graph: AppGraph, night: Boolean, openEditor: (RouteAlert, Boole
             if (state.alerts.isNotEmpty() && state.configured) {
                 item(key = "notify-h") { SectionHeader(stringResource(R.string.alerts_notifications)) }
                 item(key = "notify") { NotificationsCard(graph, state) }
-            }
-
-            item(key = "about") {
-                Text(stringResource(R.string.alerts_about), Modifier.padding(horizontal = 4.dp, vertical = 8.dp), style = MaterialTheme.typography.bodySmall, color = c.inkSoft)
             }
         }
     }
@@ -230,7 +226,7 @@ private fun NotificationsCard(graph: AppGraph, state: AlertStore.State) {
             else -> {
                 if (state.reRegistered) {
                     Note(R.drawable.sym_info, stringResource(R.string.alerts_reregistered), null)
-                    TextButton(onClick = graph.alerts::acknowledgeReRegistered, modifier = Modifier.padding(start = 44.dp).heightIn(min = 48.dp)) { Text(stringResource(R.string.alerts_reregistered_ok)) }
+                    QuietButton(onClick = graph.alerts::acknowledgeReRegistered, modifier = Modifier.padding(start = 44.dp)) { Text(stringResource(R.string.alerts_reregistered_ok)) }
                     HorizontalDivider(color = c.hairline)
                 }
                 if (state.pushFailed) {
@@ -238,7 +234,7 @@ private fun NotificationsCard(graph: AppGraph, state: AlertStore.State) {
                     // Up under its note (whose own foot is padded), so the two read as one.
                     Box(Modifier.padding(start = 32.dp).height(36.dp), contentAlignment = Alignment.BottomStart) {
                         // A full-height target that reaches up into the note's own foot, rather than a gap between the two.
-                        TextButton(onClick = { scope.launch { graph.alerts.enablePush() } }, modifier = Modifier.requiredHeight(48.dp)) { Text(stringResource(R.string.alerts_try_again)) }
+                        QuietButton(onClick = { scope.launch { graph.alerts.enablePush() } }, modifier = Modifier.requiredHeight(Dimens.control)) { Text(stringResource(R.string.alerts_try_again)) }
                     }
                     HorizontalDivider(color = c.hairline)
                 }
@@ -383,8 +379,8 @@ fun UnreadableAlertsDialog(adding: Boolean, onServer: Boolean, onDismiss: () -> 
     HalfDialog(
         onDismissRequest = onDismiss,
         title = stringResource(if (adding) R.string.alerts_replace_title else R.string.alerts_start_again_title),
-        confirmButton = { TextButton(onConfirm) { Text(stringResource(if (adding) R.string.alerts_replace_confirm else R.string.alerts_start_again), color = MaterialTheme.colorScheme.error) } },
-        dismissButton = { TextButton(onDismiss) { Text(stringResource(R.string.common_cancel)) } },
+        confirmButton = { QuietButton(onConfirm) { Text(stringResource(if (adding) R.string.alerts_replace_confirm else R.string.alerts_start_again), color = MaterialTheme.colorScheme.error) } },
+        dismissButton = { QuietButton(onDismiss) { Text(stringResource(R.string.common_cancel)) } },
     ) {
         Text(
             stringResource(
