@@ -38,6 +38,7 @@ import androidx.compose.material3.Text
 import polaris.android.ui.QuietButton
 import androidx.compose.material3.TimeInput
 import androidx.compose.material3.TimePicker
+import androidx.compose.material3.TimePickerLayoutType
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -467,6 +468,10 @@ private fun TimeDialog(title: String, minutes: Int, onDismiss: () -> Unit, onSet
         confirmButton = { QuietButton(set) { Text(stringResource(R.string.alert_time_set)) } },
         dismissButton = { QuietButton(onDismiss) { Text(stringResource(R.string.common_cancel)) } },
     ) {
-        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { TimePicker(picker) }
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            // Upright always: Material lays the dial beside the digits whenever the window is wider than
+            // tall, which a half-width dialog on a wide window has no room for.
+            TimePicker(picker, layoutType = TimePickerLayoutType.Vertical)
+        }
     }
 }
