@@ -21,7 +21,17 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.isSpecified
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.exclude
+import androidx.compose.foundation.layout.ime
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
@@ -46,7 +56,7 @@ fun HalfDialog(
     dismissButton: (@Composable () -> Unit)? = null,
     /** Inside the dialog's edge; 0 for content that needs the full width (the date picker). */
     contentPadding: androidx.compose.ui.unit.Dp = 24.dp,
-    /** For content too tall to scroll in what a short window leaves between the title and the buttons (the time dial): the whole dialog scrolls. */
+    /** For content too tall to scroll in what a short window leaves between the title and the buttons (the calendar): the whole dialog scrolls. */
     scrollsWhole: Boolean = false,
     content: @Composable () -> Unit,
 ) {
@@ -71,14 +81,20 @@ fun HalfDialog(
                 tonalElevation = 6.dp,
             ) {
                 // Only the content scrolls, so the title and the buttons stay in view on a short window.
-                // With too little height even for that (a phone on its side with the keyboard up),
+                // That holds only while the content keeps a few lines' height between them (measured:
+                // what the window leaves after the title and buttons as they are at this text size).
+                // With less (a wrapping title at large text on a phone on its side, the keyboard up),
                 // the whole dialog scrolls instead.
-                val pinned = !scrollsWhole && this@BoxWithConstraints.maxHeight >= 300.dp
+                val density = LocalDensity.current
+                var titleHeight by remember { mutableIntStateOf(0) }
+                var buttonsHeight by remember { mutableIntStateOf(0) }
+                val room = this@BoxWithConstraints.maxHeight - (if (layout.wide) 0.dp else 48.dp) - 48.dp - with(density) { (titleHeight + buttonsHeight).toDp() }
+                val pinned = !scrollsWhole && room >= 120.dp * density.fontScale.coerceAtLeast(1f)
                 val scroll = rememberScrollState()
                 val line = MaterialTheme.colorScheme.outline
                 Column((if (pinned) Modifier else Modifier.verticalScroll(scroll)).padding(vertical = 24.dp, horizontal = contentPadding)) {
                     title?.let {
-                        Text(it, Modifier.padding(bottom = 16.dp).semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
+                        Text(it, Modifier.onSizeChanged { size -> titleHeight = size.height }.padding(bottom = 16.dp).semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
                     }
                     // One place for the content whichever part scrolls, so what is in it (a field with
                     // the keyboard up) is kept when the height changes. A line where more is above or
@@ -94,7 +110,7 @@ fun HalfDialog(
                             .verticalScroll(scroll)
                         else Modifier,
                     ) { content() }
-                    Row(Modifier.fillMaxWidth().padding(top = 16.dp, end = if (contentPadding == 0.dp) 16.dp else 0.dp), horizontalArrangement = androidx.compose.foundation.layout.Arrangement.End) {
+                    Row(Modifier.fillMaxWidth().onSizeChanged { size -> buttonsHeight = size.height }.padding(top = 16.dp, end = if (contentPadding == 0.dp) 16.dp else 0.dp), horizontalArrangement = androidx.compose.foundation.layout.Arrangement.End) {
                         dismissButton?.invoke()
                         confirmButton()
                     }
@@ -102,4 +118,26 @@ fun HalfDialog(
             }
         }
     }
+}
+
+/**
+ * Whether a [HalfDialog] in this window has room for Material's upright time dial above its
+ * buttons, with [above] of other content over it: one rule for every time dialog. It goes by the
+ * window's measured height (the one the shell lays out from) less the system bars, the dialog's
+ * own edges, its title and its buttons. Where it doesn't fit, and at large text, where the dial's
+ * numbers crowd, the dialog asks for typed hours and minutes instead.
+ */
+@Composable
+fun timeDialFits(above: Dp = 0.dp): Boolean {
+    val layout = LocalWindowLayout.current
+    val fontScale = LocalDensity.current.fontScale
+    if (fontScale >= 1.5f) return false
+    // The bars and cutouts, not the keyboard: the answer must not change as the keyboard comes and goes.
+    val bars = WindowInsets.safeDrawing.exclude(WindowInsets.ime).asPaddingValues()
+    val height = layout.height.takeIf { it.isSpecified } ?: androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp.dp
+    val around = (if (layout.wide) 0.dp else 48.dp) + 48.dp // outside the dialog on a phone, and inside its edge
+    val title = 32.dp * fontScale + 16.dp
+    val buttons = 16.dp + 48.dp
+    // The digits, the gap and the dial are 372 dp tall; a little over, so it is never a tight fit.
+    return height - bars.calculateTopPadding() - bars.calculateBottomPadding() - around - title - buttons - above >= 400.dp
 }

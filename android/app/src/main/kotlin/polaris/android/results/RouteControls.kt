@@ -35,6 +35,8 @@ import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -49,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
 import polaris.android.R
 import polaris.android.ui.HalfDialog
+import polaris.android.ui.timeDialFits
 import polaris.android.ui.Clock
 import polaris.android.ui.Symbol
 import polaris.android.ui.polaris
@@ -196,7 +199,11 @@ fun OptionsSheet(
         ) { OptionsContent(time, sort, filter, pickTime, setSort, setFilter) }
         return
     }
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = c.paper) {
+    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val scope = rememberCoroutineScope()
+    // Done slides the sheet away as a swipe does, then closes it.
+    val done: () -> Unit = { scope.launch { sheet.hide() }.invokeOnCompletion { if (!sheet.isVisible) onDismiss() } }
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet, containerColor = c.paper) {
         // The sheet already keeps its content above the navigation bar.
         Column(Modifier.fillMaxWidth()) {
             Text(
@@ -212,7 +219,7 @@ fun OptionsSheet(
                 // Not a cancel: it puts time, order and rules back, and the sheet stays open.
                 QuietButton(onClick = reset, enabled = !usual) { Text(stringResource(R.string.common_reset)) }
                 Spacer(Modifier.weight(1f))
-                PrimaryButton(onClick = onDismiss) { Text(stringResource(R.string.common_done)) }
+                PrimaryButton(onClick = done) { Text(stringResource(R.string.common_done)) }
             }
         }
     }
@@ -259,8 +266,8 @@ fun TimeDialog(kind: TimeKind, current: TimeMode, onDismiss: () -> Unit, onDone:
     var pickingDay by rememberSaveable { mutableStateOf(false) }
     val date = LocalDate.ofEpochDay(day)
     val c = polaris
-    val short = LocalWindowLayout.current.short
-    val typed = androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.5f || (!short && androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp < 700)
+    // The dial where the dialog has room for it under the day row; typed hours and minutes elsewhere.
+    val typed = !timeDialFits(above = 48.dp)
     HalfDialog(
         onDismissRequest = onDismiss,
         title = if (kind == TimeKind.Depart) stringResource(R.string.time_depart_at) else stringResource(R.string.time_arrive_by),
@@ -271,7 +278,6 @@ fun TimeDialog(kind: TimeKind, current: TimeMode, onDismiss: () -> Unit, onDone:
             }) { Text(stringResource(R.string.common_done)) }
         },
         dismissButton = { QuietButton(onDismiss) { Text(stringResource(R.string.common_cancel)) } },
-        scrollsWhole = short && !typed,
     ) {
             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                 Row(
@@ -281,11 +287,8 @@ fun TimeDialog(kind: TimeKind, current: TimeMode, onDismiss: () -> Unit, onDone:
                     Text(stringResource(R.string.time_day), Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, color = c.inkSoft)
                     Text(dayLabel(date), style = MaterialTheme.typography.bodyLarge, color = c.tint, fontWeight = FontWeight.SemiBold)
                 }
-                // The dial's numbers crowd at large text sizes, and an upright window under 700 dp tall
-                // has no room for it above the buttons: typed hours and minutes there. The dial is
-                // upright always: Material lays it beside the digits whenever the window is wider than
-                // tall, which a half-width dialog has no room for. On a short window (a phone on its
-                // side) the whole dialog scrolls to it.
+                // The dial is upright always: Material lays it beside the digits whenever the window is
+                // wider than tall, which a half-width dialog has no room for.
                 if (typed) androidx.compose.material3.TimeInput(time) else TimePicker(time, layoutType = TimePickerLayoutType.Vertical)
             }
     }
@@ -296,7 +299,7 @@ fun TimeDialog(kind: TimeKind, current: TimeMode, onDismiss: () -> Unit, onDone:
             title = null,
             contentPadding = 0.dp,
             // A calendar needs more than a short window leaves between pinned buttons and its edge.
-            scrollsWhole = short,
+            scrollsWhole = LocalWindowLayout.current.short,
             confirmButton = {
                 QuietButton(onClick = {
                     picker.selectedDateMillis?.let { day = Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC).toLocalDate().toEpochDay() }

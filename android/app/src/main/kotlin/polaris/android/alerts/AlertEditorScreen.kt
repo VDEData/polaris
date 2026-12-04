@@ -48,7 +48,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
@@ -66,6 +65,8 @@ import polaris.android.R
 import polaris.android.settings.CoverPage
 import polaris.android.settings.coverKeyboardPadding
 import polaris.android.ui.HalfDialog
+import polaris.android.shell.LocalWindowLayout
+import polaris.android.ui.timeDialFits
 import polaris.android.ui.LinePill
 import polaris.android.ui.SectionHeader
 import polaris.android.ui.Symbol
@@ -434,12 +435,12 @@ private fun TimeRow(
     }
 }
 
-/** Material's time picker in a dialog: the dial where there is room for it, the two fields on a short window (a folded cover turned sideways, a phone in landscape). */
+/** Material's time picker in a dialog: the dial where there is room for it ([timeDialFits], the rule every time dialog shares), the two fields where there isn't (a small phone, a folded cover turned sideways, a phone in landscape) and at large text. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun TimeDialog(title: String, minutes: Int, onDismiss: () -> Unit, onSet: (Int) -> Unit) {
     val picker = rememberTimePickerState(initialHour = (minutes / 60) % 24, initialMinute = minutes % 60, is24Hour = true)
-    val short = LocalConfiguration.current.screenHeightDp < 620 || LocalDensity.current.fontScale >= 1.5f
+    val short = !timeDialFits()
     val set = { onSet(picker.hour * 60 + picker.minute) }
     if (short) {
         // The two fields bring the number keyboard up at once, which on a short window covers a
@@ -453,7 +454,7 @@ private fun TimeDialog(title: String, minutes: Int, onDismiss: () -> Unit, onSet
                 }
                 // On a window too short for them, the fields' "Hour" and "Minute" captions would hang over the
                 // keyboard: the box ends under the fields (each is still named to a screen reader, and the title says what is being set).
-                val cramped = LocalConfiguration.current.screenHeightDp < 480
+                val cramped = LocalWindowLayout.current.short
                 Box(
                     Modifier.fillMaxWidth().then(if (cramped) Modifier.height(76.dp).clipToBounds() else Modifier),
                     contentAlignment = if (cramped) Alignment.TopCenter else Alignment.Center,
