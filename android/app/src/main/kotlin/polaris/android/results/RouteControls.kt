@@ -41,6 +41,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import polaris.android.ui.QuietButton
 import androidx.compose.material3.TimePicker
+import androidx.compose.material3.TimePickerLayoutType
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.rememberTimePickerState
@@ -303,8 +304,10 @@ fun TimeDialog(kind: TimeKind, current: TimeMode, onDismiss: () -> Unit, onDone:
                     Text(stringResource(R.string.time_day), Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, color = c.inkSoft)
                     Text(dayLabel(date), style = MaterialTheme.typography.bodyLarge, color = c.tint, fontWeight = FontWeight.SemiBold)
                 }
-                // The dial's numbers crowd at large text sizes: typed hours and minutes there.
-                if (androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.5f) androidx.compose.material3.TimeInput(time) else TimePicker(time)
+                // The dial's numbers crowd at large text sizes: typed hours and minutes there. The dial is
+                // upright always: Material lays it beside the digits whenever the window is wider than tall,
+                // which a half-width dialog has no room for. On a short window the dialog scrolls to it.
+                if (androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.5f) androidx.compose.material3.TimeInput(time) else TimePicker(time, layoutType = TimePickerLayoutType.Vertical)
             }
     }
     if (pickingDay) {
