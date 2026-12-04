@@ -81,6 +81,8 @@ class ResultsViewModel(
         val shown: RouteOption? get() = (ranked.top + ranked.more).firstOrNull { it.id == selectedId } ?: best
         /** Everything TfL reports about these routes, worst first, each once. */
         val notices: List<ServiceNotice> get() = notices(ranked)
+        /** Leaving now, the best first, nothing filtered: Options has nothing to put back. */
+        val usualOptions: Boolean get() = query.time == TimeMode.LeaveNow && sort == SortOrder.best && filter.activeCount == 0
     }
 
     private val _ui = MutableStateFlow(restore(initial))
@@ -175,6 +177,16 @@ class ResultsViewModel(
     fun setFilter(filter: RouteFilter) {
         graph.settings.routeFilter = filter
         _ui.value = _ui.value.copy(filter = filter)
+    }
+
+    /**
+     * Options' Reset, as on iOS: the order and the filters back to the usual (no request), and
+     * the time back to Leave now, which is a new time and so one search, only if a time was set.
+     */
+    fun resetOptions() {
+        setSort(SortOrder.best)
+        setFilter(RouteFilter())
+        setTime(TimeMode.LeaveNow)
     }
 
     fun select(journeyId: String) {

@@ -57,7 +57,7 @@ class MapScene {
 
     fun of(key: NavKey?): Content = key?.let { contents[it] } ?: Content()
 
-    /** A card the page docks at the foot of the map half when the window is wide (sort and filters). */
+    /** A card the page docks at the foot of the map half when the window is wide (a stop's departures). */
     fun dock(key: NavKey, card: (@Composable () -> Unit)?) {
         if (card == null) docks.remove(key) else docks[key] = card
     }

@@ -4,6 +4,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
@@ -23,6 +24,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -33,7 +36,7 @@ import polaris.android.shell.LocalWindowLayout
 /**
  * The app's dialogs. On a phone, Material's centred dialog. When the window is wide (an unfolded
  * phone), it opens on the leading half, over the card it belongs to, so its text never runs
- * across the fold.
+ * across the fold. The title and the buttons stay put and the content between them scrolls.
  */
 @Composable
 fun HalfDialog(
@@ -43,11 +46,13 @@ fun HalfDialog(
     dismissButton: (@Composable () -> Unit)? = null,
     /** Inside the dialog's edge; 0 for content that needs the full width (the date picker). */
     contentPadding: androidx.compose.ui.unit.Dp = 24.dp,
+    /** For content too tall to scroll in what a short window leaves between the title and the buttons (the time dial): the whole dialog scrolls. */
+    scrollsWhole: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     val layout = LocalWindowLayout.current
     Dialog(onDismissRequest, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        Box(
+        BoxWithConstraints(
             Modifier
                 .fillMaxSize()
                 // A plain tap outside dismisses; not a clickable, so TalkBack doesn't offer an unlabelled
@@ -65,11 +70,30 @@ fun HalfDialog(
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
                 tonalElevation = 6.dp,
             ) {
-                Column(Modifier.verticalScroll(rememberScrollState()).padding(vertical = 24.dp, horizontal = contentPadding)) {
+                // Only the content scrolls, so the title and the buttons stay in view on a short window.
+                // With too little height even for that (a phone on its side with the keyboard up),
+                // the whole dialog scrolls instead.
+                val pinned = !scrollsWhole && this@BoxWithConstraints.maxHeight >= 300.dp
+                val scroll = rememberScrollState()
+                val line = MaterialTheme.colorScheme.outline
+                Column((if (pinned) Modifier else Modifier.verticalScroll(scroll)).padding(vertical = 24.dp, horizontal = contentPadding)) {
                     title?.let {
                         Text(it, Modifier.padding(bottom = 16.dp).semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
                     }
-                    content()
+                    // One place for the content whichever part scrolls, so what is in it (a field with
+                    // the keyboard up) is kept when the height changes. A line where more is above or
+                    // below is the only sign that it scrolls.
+                    Box(
+                        if (pinned) Modifier.weight(1f, fill = false)
+                            .drawWithContent {
+                                drawContent()
+                                val stroke = 1.dp.toPx()
+                                if (scroll.canScrollBackward) drawLine(line, Offset(0f, stroke / 2), Offset(size.width, stroke / 2), stroke)
+                                if (scroll.canScrollForward) drawLine(line, Offset(0f, size.height - stroke / 2), Offset(size.width, size.height - stroke / 2), stroke)
+                            }
+                            .verticalScroll(scroll)
+                        else Modifier,
+                    ) { content() }
                     Row(Modifier.fillMaxWidth().padding(top = 16.dp, end = if (contentPadding == 0.dp) 16.dp else 0.dp), horizontalArrangement = androidx.compose.foundation.layout.Arrangement.End) {
                         dismissButton?.invoke()
                         confirmButton()
