@@ -65,8 +65,8 @@ import polaris.android.R
 import polaris.android.settings.CoverPage
 import polaris.android.settings.coverKeyboardPadding
 import polaris.android.ui.HalfDialog
-import polaris.android.shell.LocalWindowLayout
 import polaris.android.ui.timeDialFits
+import polaris.android.ui.windowHeightInsideBars
 import polaris.android.ui.LinePill
 import polaris.android.ui.SectionHeader
 import polaris.android.ui.Symbol
@@ -454,7 +454,7 @@ private fun TimeDialog(title: String, minutes: Int, onDismiss: () -> Unit, onSet
                 }
                 // On a window too short for them, the fields' "Hour" and "Minute" captions would hang over the
                 // keyboard: the box ends under the fields (each is still named to a screen reader, and the title says what is being set).
-                val cramped = LocalWindowLayout.current.short
+                val cramped = windowHeightInsideBars() < 480.dp
                 Box(
                     Modifier.fillMaxWidth().then(if (cramped) Modifier.height(76.dp).clipToBounds() else Modifier),
                     contentAlignment = if (cramped) Alignment.TopCenter else Alignment.Center,

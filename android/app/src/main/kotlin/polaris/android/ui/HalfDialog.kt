@@ -30,8 +30,9 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.isSpecified
 import androidx.compose.foundation.layout.asPaddingValues
-import androidx.compose.foundation.layout.exclude
-import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
@@ -121,23 +122,36 @@ fun HalfDialog(
 }
 
 /**
+ * The window's measured height (the one the shell lays out from) less the system bars and any
+ * cutout. The keyboard is left out on purpose, so the figure is the same with it up or down.
+ */
+@Composable
+fun windowHeightInsideBars(): Dp {
+    val layout = LocalWindowLayout.current
+    val bars = WindowInsets.systemBars.union(WindowInsets.displayCutout).asPaddingValues()
+    val height = layout.height.takeIf { it.isSpecified } ?: androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp.dp
+    return height - bars.calculateTopPadding() - bars.calculateBottomPadding()
+}
+
+/**
  * Whether a [HalfDialog] in this window has room for Material's upright time dial above its
- * buttons, with [above] of other content over it: one rule for every time dialog. It goes by the
- * window's measured height (the one the shell lays out from) less the system bars, the dialog's
- * own edges, its title and its buttons. Where it doesn't fit, and at large text, where the dial's
- * numbers crowd, the dialog asks for typed hours and minutes instead.
+ * buttons, with [above] of other content over it: one rule for every time dialog. It goes by
+ * [windowHeightInsideBars] less the dialog's own edges, its title and its buttons. Where it
+ * doesn't fit, and at large text, where the dial's numbers crowd, the dialog asks for typed hours
+ * and minutes instead. The answer is taken once, when the dialog opens, and kept while it is
+ * open: swapping the fields for the dial under someone's fingers would lose their place.
  */
 @Composable
 fun timeDialFits(above: Dp = 0.dp): Boolean {
     val layout = LocalWindowLayout.current
     val fontScale = LocalDensity.current.fontScale
-    if (fontScale >= 1.5f) return false
-    // The bars and cutouts, not the keyboard: the answer must not change as the keyboard comes and goes.
-    val bars = WindowInsets.safeDrawing.exclude(WindowInsets.ime).asPaddingValues()
-    val height = layout.height.takeIf { it.isSpecified } ?: androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp.dp
     val around = (if (layout.wide) 0.dp else 48.dp) + 48.dp // outside the dialog on a phone, and inside its edge
     val title = 32.dp * fontScale + 16.dp
     val buttons = 16.dp + 48.dp
-    // The digits, the gap and the dial are 372 dp tall; a little over, so it is never a tight fit.
-    return height - bars.calculateTopPadding() - bars.calculateBottomPadding() - around - title - buttons - above >= 400.dp
+    val room = windowHeightInsideBars() - around - title - buttons - above
+    return remember { fontScale < 1.5f && room >= TimeDialHeight }
 }
+
+// Material's upright picker measures 396 dp: the digits 80, a gap of 36, the dial 256 and 24 beneath.
+// 8 more, so it is never a tight fit.
+private val TimeDialHeight = 396.dp + 8.dp
