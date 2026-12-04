@@ -944,21 +944,61 @@ test("cron: six lines to none: no longer listed, on a later look", async () => {
   assert.deepEqual([s.said().slice(1), s.state().strikes], [["Tube strike no longer listed: Thu 17 Dec"], undefined]);
 });
 
-test("cron: a wide strike narrowed to your own line is your line's strike, and goes with your alert on it", async () => {
+test("cron: a wide strike told stays told while any Tube line lists it, your own line among them or not", async () => {
+  // A Jubilee line alert, Tuesday to Friday, and an Elizabeth line alert on Thursdays.
+  const thursdays = { ...elizabeth, days: [4] };
+  const six = tube(thursday17, TUBE_LINES.slice(0, 6)), five = tube(thursday17, TUBE_LINES.slice(0, 5));
+  assert.ok(TUBE_LINES.slice(0, 6).includes("jubilee") && !TUBE_LINES.slice(0, 5).includes("jubilee"));
+  const s = await server([commute, thursdays]);
+  s.tfl.ahead = six;
+  await s.at("2026-12-04T19:04:00Z");
+  assert.deepEqual([s.said(), s.told(), s.state().strikes["2026-12-17"].lines], [["Tube strike planned: Thu 17 and Fri 18 Dec"], ["2026-12-17", "2026-12-18"], ["jubilee"]]);
+  // TfL takes the Jubilee line off the strike: five lines are still out, and both alerts still travel.
+  s.tfl.ahead = five;
+  await s.every(60, "2026-12-05T19:04:00Z", "2026-12-05T22:04:00Z");
+  await s.every(60, "2026-12-06T06:04:00Z", "2026-12-06T10:04:00Z");
+  assert.deepEqual([s.pushes.length, s.told(), s.state().strikes["2026-12-17"].lines, s.state().strikes["2026-12-17"].missing], [1, ["2026-12-17", "2026-12-18"], [], undefined]);
+  // And back on.
+  s.tfl.ahead = six;
+  await s.every(60, "2026-12-06T19:04:00Z", "2026-12-06T22:04:00Z");
+  assert.deepEqual([s.pushes.length, s.state().strikes["2026-12-17"].lines], [1, ["jubilee"]]);
+  // No Tube line lists it any more: one notice, on the third look.
+  s.tfl.ahead = tube(() => false);
+  await s.at("2026-12-07T19:04:00Z", "2026-12-07T20:04:00Z");
+  assert.equal(s.pushes.length, 1);
+  await s.every(60, "2026-12-07T21:04:00Z", "2026-12-08T21:04:00Z");
+  assert.deepEqual([s.said().slice(1), s.pushes[1].aps.alert.title, s.state().strikes], [["Tube strike no longer listed: Thu 17 and Fri 18 Dec"], "Commute", undefined]);
+});
+
+test("cron: a wide strike narrowed to a few lines, then your Tube alert removed: the day stays for the alert that still travels", async () => {
   const thursdays = { ...elizabeth, days: [4] };
   const s = await server([commute, thursdays]);
   s.tfl.ahead = tube(thursday17);
   await s.at("2026-12-04T19:04:00Z");
   assert.deepEqual([s.told(), s.state().strikes["2026-12-17"].wide], [["2026-12-17", "2026-12-18"], true]);
-  // Down to three lines, the Jubilee line among them: still told, as the Jubilee line's.
+  // Down to three lines, the Jubilee line among them.
   s.tfl.ahead = tube(thursday17, ["jubilee", "northern", "waterloo-city"]);
   await s.at("2026-12-05T19:04:00Z");
-  assert.deepEqual([s.pushes.length, s.told(), s.state().strikes["2026-12-17"].wide, s.state().strikes["2026-12-17"].lines], [1, ["2026-12-17", "2026-12-18"], undefined, ["jubilee"]]);
-  // The Jubilee line alert removed: an Elizabeth line alert has no part in a three-line strike.
+  assert.deepEqual([s.pushes.length, s.told(), s.state().strikes["2026-12-17"].wide, s.state().strikes["2026-12-17"].lines], [1, ["2026-12-17", "2026-12-18"], true, ["jubilee"]]);
+  // The Jubilee line alert removed: Friday, which only it travelled, is forgotten; Thursday
+  // stays for the Elizabeth line alert, in the words for a strike not on its line.
   s.setAlerts([thursdays]);
   await s.at("2026-12-06T12:00:00Z", "2026-12-06T19:04:00Z");
-  await s.every(60, "2026-12-15T12:04:00Z", "2026-12-16T20:04:00Z");
-  assert.deepEqual([s.pushes.length, s.state().strikes], [1, undefined], "forgotten: no reminder, no \"no longer listed\"");
+  assert.deepEqual([s.pushes.length, s.told()], [1, ["2026-12-17"]]);
+  await s.every(60, "2026-12-15T12:04:00Z", "2026-12-16T19:04:00Z");
+  assert.deepEqual(s.said().slice(1), ["Tube strike tomorrow, Thu 17 Dec"]);
+  assert.match(s.pushes[1].aps.alert.body, /^Not on your line, but expect it to be busier\./);
+
+  // The mark goes when no Tube line lists a strike that day, though the phone's own line still does.
+  const own = { statusSeverity: 0, statusSeverityDescription: "Special Service", reason: "ELIZABETH LINE STRIKE: Strike action is planned on Thursday 17 December.", validityPeriods: [{ fromDate: "2026-12-17T00:00:00Z", toDate: "2026-12-17T23:59:00Z" }], disruption: { category: "Information" } };
+  const withOwn = (feed: any[]) => feed.map((l: any) => (l.id === "elizabeth" ? { ...l, lineStatuses: [...l.lineStatuses, own] } : l));
+  const mark = await server([thursdays]);
+  mark.tfl.ahead = withOwn(tube(thursday17));
+  await mark.at("2026-12-04T19:04:00Z");
+  assert.deepEqual([mark.said(), mark.state().strikes["2026-12-17"].wide], [["Strike planned: Thu 17 Dec"], true]);
+  mark.tfl.ahead = withOwn(tube(() => false));
+  await mark.at("2026-12-05T19:04:00Z");
+  assert.deepEqual([mark.pushes.length, mark.told(), mark.state().strikes["2026-12-17"].wide, mark.state().strikes["2026-12-17"].what], [1, ["2026-12-17"], undefined, "Elizabeth line strike"]);
 });
 
 test("cron: a wide Tube strike and a strike on your own line that isn't the Tube's, on one day: a strike, not the Tube's alone", async () => {

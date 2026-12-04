@@ -102,10 +102,11 @@ export interface StrikeDay {
   what: string;
   /** TfL's words, for the reminder. */
   text: string;
-  /** Told on the Tube's account: strikes on half its lines or more that day, which alerts on
-   * other TfL lines are told of too. With one of the phone's own lines struck (`lines`) it
-   * follows TfL's listing; with none, the day stays told while any Tube line lists a strike on
-   * it. Absent on days told before that was so, until the next look that finds them listed. */
+  /** Told on the Tube's account: strikes on half its lines or more that day when it was told,
+   * which every alert on a TfL line travelling that day is told of, whether or not one of the
+   * phone's own lines (`lines`) is struck. The day then stays told while any Tube line lists
+   * a strike on it, and the mark goes when none does. Absent on days told before that was
+   * so, until the next look that finds them wide. */
   wide?: boolean;
   /** The evening before has been dealt with: reminded, or named in a notice sent that evening. */
   eve?: boolean;
@@ -183,13 +184,14 @@ const STRIKE_RUNS = 7;
  * - A day a strike touches on which an alert with one of its lines travels, whatever the hour
  *   (a strike from noon upsets the morning too).
  * - A wide day (strikes on half the Tube's lines or more that day) on which an alert on any
- *   TfL line travels. Such a day, once told (`told`) with none of the phone's own lines struck,
- *   stays while any Tube line still lists a strike on it: a strike down from six lines to five
- *   is still on, and is neither "no longer listed" nor, back at six, news again.
+ *   TfL line travels. Such a day, once told (`told`), stays while any Tube line still lists a
+ *   strike on it, whether or not one of the phone's own lines is among them: a strike down
+ *   from six lines to five is still on, and is neither "no longer listed" nor, back at six,
+ *   news again.
  * A strike counts once its first such day is within four weeks, and then all its days do, so
  * one straddling the edge is told whole. Two strikes on a day are one day.
- * `wide` on a day: it is told on the Tube's account. With one of the phone's own lines struck
- * it follows the listing; with none, it is what keeps the day, as above. */
+ * `wide` on a day: it is told on the Tube's account, to every alert on a TfL line travelling
+ * on it, and so it stays until no Tube line lists a strike that day. */
 export function strikeDays(alerts: Alert[], listed: Listed[], now: number, timeZone: string, told: Strikes = {}): Strikes {
   const mine = strikeLines(alerts);
   const span = STRIKE_DAYS_AHEAD + STRIKE_RUNS;
@@ -199,8 +201,7 @@ export function strikeDays(alerts: Alert[], listed: Listed[], now: number, timeZ
   const tube = calendar.map((day) => new Set(listed.filter((s) => touches(s, day)).flatMap((s) => s.lines.filter((id) => TUBE_LINES.includes(id)))));
   const forAll = calendar.map((day, i) => {
     if (!alerts.some((a) => a.days.includes(day.weekday) && onTfL(a))) return false;
-    const before = told[day.key];
-    return tube[i].size >= WIDE_FROM || (tube[i].size > 0 && !!before && strikeNear(alerts, before, day.key));
+    return tube[i].size >= WIDE_FROM || (tube[i].size > 0 && !!told[day.key]?.wide);
   });
 
   const days: Strikes = {};
@@ -307,7 +308,8 @@ export function strikeLook(told: Strikes, look: StrikeLook, now: number): { told
     const watch = strikeNear(look.alerts, memo, day) ? TUBE_LINES : memo.lines;
     const live = watch.some((id) => look.live?.has(id));
     if (listed) {
-      // The mark follows the listing: a strike narrowed to the phone's own lines is no longer the Tube's at large.
+      // The mark goes when no Tube line lists a strike on the day any more (a strike on the
+      // phone's own line, not the Tube's, may still keep the day).
       const { wide, ...rest } = plain;
       next[day] = { ...rest, ...listed, ...(listed.wide || (wide && !tubeAnswered) ? { wide: true } : {}) };
     }
