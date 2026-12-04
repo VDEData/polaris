@@ -55,8 +55,9 @@ export function strikeLive(statuses: LineStatus[]): Set<string> {
 
 /** The Underground's lines, by TfL's ids. */
 export const TUBE_LINES = ["bakerloo", "central", "circle", "district", "hammersmith-city", "jubilee", "metropolitan", "northern", "piccadilly", "victoria", "waterloo-city"];
-/** A strike on at least this many of them (half) is a wide one: it crowds every other TfL
- * line too, so alerts on those are told of it. A dispute on one line or two is not. */
+/** A day with strikes on at least this many of them (half), in whatever notices and at
+ * whatever hours TfL lists them, is a wide one: it crowds every other TfL line too, so alerts
+ * on those are told of it. A dispute on one line or two is not. */
 const WIDE_FROM = Math.ceil(TUBE_LINES.length / 2);
 
 /** A strike TfL lists: its dates, the lines it is on, and TfL's words. */
@@ -66,8 +67,6 @@ export interface Listed {
   to: number;
   lines: string[];
   text: string;
-  /** On at least half the Tube's lines. */
-  wide: boolean;
 }
 
 /** A strike is known by its dates, not its words: TfL rewording a notice isn't news. */
@@ -80,12 +79,12 @@ export function listedStrikes(statuses: LineStatus[], now: number): Listed[] {
     for (const period of status.periods) {
       if (period.from <= now) continue;
       const key = strikeKey(period.from, period.to);
-      const seen = found.get(key) ?? { key, from: period.from, to: period.to, lines: [], text: words(status.reason), wide: false };
+      const seen = found.get(key) ?? { key, from: period.from, to: period.to, lines: [], text: words(status.reason) };
       if (!seen.lines.includes(status.lineId)) seen.lines.push(status.lineId);
       found.set(key, seen);
     }
   }
-  return [...found.values()].map((s) => ({ ...s, lines: s.lines.sort(), wide: s.lines.filter((id) => TUBE_LINES.includes(id)).length >= WIDE_FROM })).sort((a, b) => a.from - b.from);
+  return [...found.values()].map((s) => ({ ...s, lines: s.lines.sort() })).sort((a, b) => a.from - b.from);
 }
 
 const words = (reason: string) => {
@@ -103,8 +102,10 @@ export interface StrikeDay {
   what: string;
   /** TfL's words, for the reminder. */
   text: string;
-  /** A wide Tube strike: told to alerts on other TfL lines too. Absent on days told before
-   * that was so, until the next look that finds them listed. */
+  /** Told on the Tube's account: strikes on half its lines or more that day, which alerts on
+   * other TfL lines are told of too. With one of the phone's own lines struck (`lines`) it
+   * follows TfL's listing; with none, the day stays told while any Tube line lists a strike on
+   * it. Absent on days told before that was so, until the next look that finds them listed. */
   wide?: boolean;
   /** The evening before has been dealt with: reminded, or named in a notice sent that evening. */
   eve?: boolean;
@@ -178,39 +179,61 @@ function named(alerts: Alert[], lines: string[]): string {
 /** How far past the four weeks a strike's later days are still counted with its first. */
 const STRIKE_RUNS = 7;
 
-/** The travel days strikes fall on now: any day one touches on which an alert with one of its
- * lines travels, whatever the hour (a strike from noon upsets the morning too); for a wide Tube
- * strike, any day it touches on which an alert on any TfL line travels. A strike counts once
- * its first such day is within four weeks, and then all its days do, so one straddling the
- * edge is told whole. Two strikes on a day are one day. */
-export function strikeDays(alerts: Alert[], listed: Listed[], now: number, timeZone: string): Strikes {
-  const days: Strikes = {};
+/** The travel days strikes fall on now, each with the phone's own lines struck that day.
+ * - A day a strike touches on which an alert with one of its lines travels, whatever the hour
+ *   (a strike from noon upsets the morning too).
+ * - A wide day (strikes on half the Tube's lines or more that day) on which an alert on any
+ *   TfL line travels. Such a day, once told (`told`) with none of the phone's own lines struck,
+ *   stays while any Tube line still lists a strike on it: a strike down from six lines to five
+ *   is still on, and is neither "no longer listed" nor, back at six, news again.
+ * A strike counts once its first such day is within four weeks, and then all its days do, so
+ * one straddling the edge is told whole. Two strikes on a day are one day.
+ * `wide` on a day: it is told on the Tube's account. With one of the phone's own lines struck
+ * it follows the listing; with none, it is what keeps the day, as above. */
+export function strikeDays(alerts: Alert[], listed: Listed[], now: number, timeZone: string, told: Strikes = {}): Strikes {
   const mine = strikeLines(alerts);
+  const span = STRIKE_DAYS_AHEAD + STRIKE_RUNS;
+  const calendar = Array.from({ length: span + 1 }, (_, offset) => dayAhead(now, timeZone, offset));
+  const touches = (strike: Listed, day: (typeof calendar)[number]) => day.from < strike.to && day.to > strike.from;
+  // Each day: the Tube lines struck on it, and whether that makes it one for every TfL alert.
+  const tube = calendar.map((day) => new Set(listed.filter((s) => touches(s, day)).flatMap((s) => s.lines.filter((id) => TUBE_LINES.includes(id)))));
+  const forAll = calendar.map((day, i) => {
+    if (!alerts.some((a) => a.days.includes(day.weekday) && onTfL(a))) return false;
+    const before = told[day.key];
+    return tube[i].size >= WIDE_FROM || (tube[i].size > 0 && !!before && strikeNear(alerts, before, day.key));
+  });
+
+  const days: Strikes = {};
   for (const listing of listed) {
     // Of its lines, only the phone's own are kept: which of them are struck is what's told.
     const strike = { ...listing, lines: listing.lines.filter((id) => mine.includes(id)) };
-    const on = alerts.filter((a) => struck(a, strike.lines) || (strike.wide && onTfL(a)));
-    if (!on.length) continue;
+    const onTube = listing.lines.some((id) => TUBE_LINES.includes(id));
     const found: string[] = [];
-    for (let offset = 0; offset <= STRIKE_DAYS_AHEAD + STRIKE_RUNS; offset++) {
-      const day = dayAhead(now, timeZone, offset);
-      if (day.from >= strike.to) break;
-      if (day.to <= strike.from || !on.some((a) => a.days.includes(day.weekday))) continue;
+    for (const [offset, day] of calendar.entries()) {
+      if (!touches(strike, day)) continue;
+      const own = alerts.some((a) => a.days.includes(day.weekday) && struck(a, strike.lines));
+      if (!own && !(onTube && forAll[offset])) continue;
       if (!found.length && offset > STRIKE_DAYS_AHEAD) break;
       found.push(day.key);
     }
     for (const key of found) {
       const seen = days[key];
-      const lines = [...new Set([...(seen?.lines ?? []), ...strike.lines])].sort();
-      const wide = strike.wide || !!seen?.wide;
+      const wide = forAll[calendar.findIndex((day) => day.key === key)];
       days[key] = {
         from: Math.min(seen?.from ?? Infinity, strike.from),
-        lines,
-        what: wide ? "Tube strike" : named(travelling(alerts, lines, key), lines),
+        lines: [...new Set([...(seen?.lines ?? []), ...strike.lines])].sort(),
+        what: "",
         text: seen && seen.text !== strike.text ? `${seen.text}\n\n${strike.text}` : strike.text,
         ...(wide ? { wide } : {}),
       };
     }
+  }
+  for (const [key, day] of Object.entries(days)) {
+    // Named for the phone's own lines struck that day. With a wide Tube strike as well as a
+    // strike on a line of its own that isn't the Tube's, "Strike": it is not the Tube's alone.
+    const own = travelling(alerts, day.lines, key);
+    const name = own.length ? named(own, day.lines) : "Tube strike";
+    day.what = day.wide && name !== "Tube strike" ? "Strike" : name;
   }
   return days;
 }
@@ -268,7 +291,9 @@ export function strikeLook(told: Strikes, look: StrikeLook, now: number): { told
   const evening = minutes >= EVENING, daytime = minutes >= DAY_FROM && minutes < DAY_TO;
   const tomorrow = dayAhead(now, look.timeZone, 1).key;
   const before = strikeTidy(told, look.alerts, look.timeZone, now);
-  const current = strikeDays(look.alerts, look.listed, now, look.timeZone);
+  const current = strikeDays(look.alerts, look.listed, now, look.timeZone, before);
+  // With a Tube line left out of the answer, how wide a strike is isn't known: the mark stands.
+  const tubeAnswered = TUBE_LINES.every((id) => look.answered.has(id));
 
   const next: Strikes = {};
   const missed: string[] = [];
@@ -281,7 +306,11 @@ export function strikeLook(told: Strikes, look: StrikeLook, now: number): { told
     // The lines whose answer decides it: its own, or for a wide strike on none of them, the Tube's.
     const watch = strikeNear(look.alerts, memo, day) ? TUBE_LINES : memo.lines;
     const live = watch.some((id) => look.live?.has(id));
-    if (listed) next[day] = { ...plain, ...listed };
+    if (listed) {
+      // The mark follows the listing: a strike narrowed to the phone's own lines is no longer the Tube's at large.
+      const { wide, ...rest } = plain;
+      next[day] = { ...rest, ...listed, ...(listed.wide || (wide && !tubeAnswered) ? { wide: true } : {}) };
+    }
     else if (live) next[day] = plain;
     // Started: its notice is down. One doubted beforehand stays doubted.
     else if (memo.from <= now) next[day] = doubted ? memo : plain;
