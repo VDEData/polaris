@@ -1,15 +1,17 @@
 package polaris.android.results
 
 import android.content.Intent
-import polaris.android.ui.ButtonTrailingIcon
 import polaris.android.ui.OutlineButton
+import polaris.android.ui.ButtonIcon
 import polaris.android.ui.Dimens
 import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -28,20 +30,16 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import polaris.android.ui.QuietButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -61,7 +59,6 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.onClick
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -74,13 +71,11 @@ import polaris.android.R
 import polaris.android.go.standingText
 import polaris.android.ui.SEPARATOR
 import polaris.android.app.AppGraph
-import polaris.android.shell.LocalScene
 import polaris.android.shell.LocalSheet
 import polaris.android.shell.Rest
 import androidx.compose.ui.text.withLink
 import polaris.android.shell.LocalWindowLayout
 import polaris.android.shell.MapScene
-import polaris.android.shell.MeasuredBar
 import polaris.android.shell.SheetPage
 import polaris.android.shell.ResultsPage
 import polaris.android.shell.SceneEffect
@@ -114,9 +109,9 @@ import kotlin.math.roundToInt
 
 /**
  * The routes for one trip (iOS's `ResultsSheet`), filling in as each source answers. The trip is
- * edited in place at the top; the time, the order and the filters sit in one row under it (on
- * the map half, docked, when the window is wide). Tapping a route shows it on the map and opens
- * its page, which for now is a placeholder: the journey page comes in the next update.
+ * edited in place at the top; under it one row says the time, the order and how many filters are
+ * on, and its Options button changes all three. Tapping a route shows it on the map and opens
+ * its page.
  */
 @Composable
 fun ResultsScreen(
@@ -136,7 +131,6 @@ fun ResultsScreen(
     val model: ResultsViewModel = viewModel(factory = factory { ResultsViewModel(it, graph, key.id, initial) })
     val ui by model.ui.collectAsStateWithLifecycle()
     val sheet = LocalSheet.current
-    val scene = LocalScene.current
     val c = polaris
     val night = c.isNight
 
@@ -153,28 +147,18 @@ fun ResultsScreen(
     val content = remember(ui.ranked, ui.selectedId, night, ui.query) { sceneFor(ui, night) }
     SceneEffect(key, content)
 
-    var showFilters by rememberSaveable { mutableStateOf(false) }
+    var showOptions by rememberSaveable { mutableStateOf(false) }
     var timeKind by rememberSaveable { mutableStateOf<TimeKind?>(null) }
     var showSources by rememberSaveable { mutableStateOf(false) }
 
-    // Wide, sort and filters dock on the map half, beside the list they change.
-    // Docked only where the map half has the height for it; a short landscape window keeps them in the card.
     val layout = LocalWindowLayout.current
+    // Wide and tall enough, the list has the card's whole height beside the map.
     val docks = sheet.wide && !layout.short
     val large = androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.3f
-    // Short windows (a phone on its side): the trip in its one-row form, the controls in one row
-    // and the status on one line, so the first route card fits beside the map with a disruption showing.
+    // Short windows (a phone on its side): the trip in its one-row form and the status on one
+    // line, so the first route card fits beside the map with a disruption showing.
     val tight = layout.short
-    // At the largest text: the status on one line (the sheet's half rest sits higher too), but the
-    // trip keeps its two rows and the controls wrap, so names and Filters stay whole and in view.
-    val oneLineStatus = tight
     val belowFull = sheet.state?.rest != Rest.Full
-    if (docks) {
-        DisposableEffect(key, ui.sort, ui.filter, ui.ranked.hidden) {
-            scene.dock(key) { SortAndFilterCard(ui.sort, ui.filter, ui.ranked.hidden, model::setSort, model::setFilter) }
-            onDispose { scene.dock(key, null) }
-        }
-    }
 
     SheetPage(key, bar = { Bar(ui.query, onBack) }) {
         LazyColumn(
@@ -194,17 +178,10 @@ fun ResultsScreen(
                     searchAgain = model::searchAgain,
                 )
             }
-            item(key = "controls") {
-                Controls(
-                    ui, wide = docks, oneRow = tight,
-                    pickTime = { kind -> if (kind == null) model.setTime(TimeMode.LeaveNow) else timeKind = kind },
-                    setSort = model::setSort,
-                    openFilters = { showFilters = true },
-                )
-            }
+            item(key = "controls") { OptionsRow(ui.query.time, ui.sort, ui.filter.activeCount) { showOptions = true } }
             item(key = "status") {
                 Column {
-                    StatusLine(ui, showSources = { showSources = true }, searchAgain = model::searchAgain, oneLine = oneLineStatus, showSearchAgain = !tight)
+                    StatusLine(ui, showSources = { showSources = true }, searchAgain = model::searchAgain, oneLine = tight, showSearchAgain = !tight)
                     // While sources are still answering: a quiet line, as well as the star's points.
                     if (ui.isSearching) androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 4.dp), color = c.tint, trackColor = c.hairline)
                 }
@@ -232,7 +209,13 @@ fun ResultsScreen(
         }
     }
 
-    if (showFilters && !docks) FilterSheet(ui.filter, onChange = model::setFilter, onDismiss = { showFilters = false })
+    // Options first, so the time picker it opens is over it (after a rotation brings both back, too).
+    if (showOptions) OptionsSheet(
+        ui.query.time, ui.sort, ui.filter, usual = ui.usualOptions,
+        pickTime = { kind -> if (kind == null) model.setTime(TimeMode.LeaveNow) else timeKind = kind },
+        setSort = model::setSort, setFilter = model::setFilter, reset = model::resetOptions,
+        onDismiss = { showOptions = false },
+    )
     timeKind?.let { kind -> TimeDialog(kind, ui.query.time, onDismiss = { timeKind = null }) { model.setTime(it); timeKind = null } }
     if (showSources) SourcesDialog(ui.statuses, ui.ranked.top.size + ui.ranked.more.size) { showSources = false }
 }
@@ -396,59 +379,47 @@ private fun End(label: String, place: Place, isStart: Boolean, oneLine: Boolean 
 enum class TimeKind { Depart, Arrive }
 
 /**
- * The time, the order and the filters: one row that scrolls sideways if it must (at large text),
- * never a wrapping cloud of chips. Wide, the order and filters are docked on the map instead.
+ * The choices that shape the list, in a line, and the one button that changes them (iOS's options
+ * row). One row of controls at every width and text size: the time is said first and kept whole
+ * (on two lines where large text on a narrow phone leaves no room for one), the order gives way
+ * after it, and the number of filters rides on the button, where nothing can cut it.
  */
 @Composable
-private fun Controls(ui: ResultsViewModel.Ui, wide: Boolean, oneRow: Boolean, pickTime: (TimeKind?) -> Unit, setSort: (SortOrder) -> Unit, openFilters: () -> Unit) {
+private fun OptionsRow(time: TimeMode, sort: SortOrder, filters: Int, open: () -> Unit) {
     val c = polaris
-    var timeMenu by rememberSaveable { mutableStateOf(false) }
-    var sortMenu by rememberSaveable { mutableStateOf(false) }
-    // Wraps onto a second line rather than hiding a control off the edge (long sort names); where
-    // height is short (a short window, the largest text) one row that scrolls sideways instead.
-    val row: @Composable (@Composable () -> Unit) -> Unit = { content ->
-        if (oneRow) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) { content() }
-        else FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { content() }
-    }
-    row {
-        Box {
-            OutlineButton(onClick = { timeMenu = true }, contentPadding = Dimens.compactButton) {
-                Text(timeLabel(ui.query.time), maxLines = 1)
-                ButtonTrailingIcon(R.drawable.sym_keyboard_arrow_down)
+    val large = LocalDensity.current.fontScale >= 1.5f
+    val timeText = timeLabel(time)
+    val sortText = if (sort != SortOrder.best) stringResource(R.string.options_sort_first, sort.label) else null
+    val filtersText = if (filters > 0) pluralStringResource(R.plurals.options_filters, filters, filters) else null
+    val description = stringResource(R.string.options_description, listOfNotNull(timeText, sortText, filtersText).joinToString(", "))
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        // The line opens Options too; TalkBack hears it once, on the button.
+        BoxWithConstraints(Modifier.weight(1f).clearAndSetSemantics {}.clickable { open() }.heightIn(min = Dimens.control).padding(horizontal = 4.dp), contentAlignment = Alignment.CenterStart) {
+            val style = MaterialTheme.typography.bodyMedium
+            val measurer = rememberTextMeasurer()
+            val density = LocalDensity.current
+            val room = maxWidth - 26.dp // beside the clock and the gap after it
+            fun width(text: String) = with(density) { measurer.measure(text, style, maxLines = 1).size.width.toDp() }
+            // After the time, the order where all of it fits ("Fastest first", or just "Fastest"),
+            // never part of it; it is on the button for TalkBack and in Options either way.
+            val line = remember(timeText, sortText, sort, style, density, room) {
+                listOfNotNull(sortText?.let { timeText + SEPARATOR + it }, sortText?.let { timeText + SEPARATOR + sort.label }, timeText)
+                    .firstOrNull { width(it) <= room }
             }
-            DropdownMenu(expanded = timeMenu, onDismissRequest = { timeMenu = false }) {
-                DropdownMenuItem(text = { Text(stringResource(R.string.results_leave_now)) }, leadingIcon = { Symbol(R.drawable.sym_schedule, null) }, onClick = { timeMenu = false; pickTime(null) })
-                DropdownMenuItem(text = { Text(stringResource(R.string.results_depart_at_menu)) }, leadingIcon = { Symbol(R.drawable.sym_arrow_forward, null) }, onClick = { timeMenu = false; pickTime(TimeKind.Depart) })
-                DropdownMenuItem(text = { Text(stringResource(R.string.results_arrive_by_menu)) }, leadingIcon = { Symbol(R.drawable.sym_location_on, null) }, onClick = { timeMenu = false; pickTime(TimeKind.Arrive) })
+            if (line != null) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Symbol(R.drawable.sym_schedule, null, Modifier.size(18.dp), tint = c.inkSoft)
+                Text(line, style = style, color = c.inkSoft, maxLines = 1, softWrap = false)
             }
+            // Where even the time is wider than the room beside the button (the largest text on a
+            // narrow phone), it takes a second line rather than losing its end.
+            else Text(timeText, style = style, color = c.inkSoft, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
-        if (!wide) {
-            val sortLabel = stringResource(R.string.results_sort, ui.sort.label)
-            Box {
-                OutlineButton(onClick = { sortMenu = true }, modifier = Modifier.semantics { contentDescription = sortLabel }, contentPadding = Dimens.compactButton) {
-                    Text(sortLabel, maxLines = 1)
-                    ButtonTrailingIcon(R.drawable.sym_keyboard_arrow_down)
-                }
-                DropdownMenu(expanded = sortMenu, onDismissRequest = { sortMenu = false }) {
-                    SortOrder.entries.forEach { order ->
-                        DropdownMenuItem(
-                            text = { Text(order.label) },
-                            leadingIcon = { RadioButton(selected = order == ui.sort, onClick = null) },
-                            modifier = Modifier.semantics { selected = order == ui.sort },
-                            onClick = { sortMenu = false; setSort(order) },
-                        )
-                    }
-                }
-            }
-            val active = ui.filter.activeCount
-            val filtersLabel = stringResource(R.string.results_filters)
-            val filtersDescription = if (active > 0) stringResource(R.string.results_filters_on, active) else filtersLabel
-            OutlineButton(onClick = openFilters, modifier = Modifier.semantics { contentDescription = filtersDescription }, contentPadding = Dimens.compactButton) {
-                Text(filtersLabel, maxLines = 1)
-                if (active > 0) {
-                    Spacer(Modifier.width(6.dp))
-                    Badge(containerColor = c.tint, contentColor = if (c.isNight) c.navy else Color.White) { Text("$active") }
-                }
+        OutlineButton(onClick = open, modifier = Modifier.semantics { contentDescription = description }, contentPadding = Dimens.compactButton) {
+            if (!large) ButtonIcon(R.drawable.sym_tune)
+            Text(stringResource(R.string.results_options), maxLines = 1, softWrap = false)
+            if (filters > 0) {
+                Spacer(Modifier.width(6.dp))
+                Badge(containerColor = c.tint, contentColor = if (c.isNight) c.navy else Color.White) { Text("$filters") }
             }
         }
     }

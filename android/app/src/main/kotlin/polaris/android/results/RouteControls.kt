@@ -2,53 +2,43 @@ package polaris.android.results
 
 import androidx.compose.foundation.clickable
 import polaris.android.ui.Dimens
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.fillMaxHeight
 import polaris.android.ui.SegmentedChoice
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DatePicker
-import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import polaris.android.ui.QuietButton
+import polaris.android.ui.PrimaryButton
+import polaris.android.shell.LocalWindowLayout
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.ui.semantics.selected
 import androidx.compose.material3.TimePicker
 import androidx.compose.material3.TimePickerLayoutType
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -57,29 +47,15 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import polaris.android.R
-import polaris.android.app.AppGraph
-import polaris.android.shell.JourneyPage
-import polaris.android.shell.LocalSheet
-import polaris.android.shell.MapScene
-import polaris.android.shell.MeasuredBar
-import polaris.android.shell.SheetPage
-import polaris.android.shell.SceneEffect
-import polaris.android.shell.factory
 import polaris.android.ui.HalfDialog
+import polaris.android.ui.timeDialFits
 import polaris.android.ui.Clock
-import polaris.android.ui.LegStrip
 import polaris.android.ui.Symbol
-import polaris.android.ui.minutesText
 import polaris.android.ui.polaris
 import polaris.android.ui.surface
-import polaris.engine.JourneyMap
 import polaris.engine.ModeGroup
 import polaris.engine.RouteFilter
 import polaris.engine.SortOrder
@@ -99,25 +75,85 @@ private val walkChoices = listOf<Pair<Int?, Int>>(null to R.string.filters_any, 
 private fun List<Pair<Int?, Int>>.resolved(): List<Pair<Int?, String>> = map { (value, words) -> value to stringResource(words) }
 
 /**
- * Rules that take routes off the list (iOS's `FilterSheet`). Remembered between searches, because
- * they're usually about the person ("I don't do buses") rather than the trip.
+ * Everything that shapes the list, as iOS's Options: when (leave now, depart at or arrive by),
+ * the order, and the rules that take routes off the list. The order and rules are remembered
+ * between searches, because they're usually about the person ("I don't do buses") rather than
+ * the trip. It doesn't scroll itself: the sheet or dialog around it does.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun FilterContent(filter: RouteFilter, onChange: (RouteFilter) -> Unit, modifier: Modifier = Modifier) {
+fun OptionsContent(
+    time: TimeMode, sort: SortOrder, filter: RouteFilter,
+    pickTime: (TimeKind?) -> Unit, setSort: (SortOrder) -> Unit, setFilter: (RouteFilter) -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val c = polaris
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Label(stringResource(R.string.filters_changes))
-        Choices(changeChoices.resolved(), filter.maxChanges) { onChange(filter.copy(maxChanges = it)) }
-        Label(stringResource(R.string.filters_walking))
-        Choices(walkChoices.resolved(), filter.maxWalkMinutes) { onChange(filter.copy(maxWalkMinutes = it)) }
+    val kind = when (time) {
+        TimeMode.LeaveNow -> null
+        is TimeMode.DepartAt -> TimeKind.Depart
+        is TimeMode.ArriveBy -> TimeKind.Arrive
+    }
+    val kinds = listOf<Pair<TimeKind?, String>>(
+        null to stringResource(R.string.results_leave_now),
+        TimeKind.Depart to stringResource(R.string.time_depart_at),
+        TimeKind.Arrive to stringResource(R.string.time_arrive_by),
+    )
+    val changes = changeChoices.resolved()
+    val walks = walkChoices.resolved()
+    val setChanges = { value: Int? -> setFilter(filter.copy(maxChanges = value)) }
+    val setWalk = { value: Int? -> setFilter(filter.copy(maxWalkMinutes = value)) }
+    BoxWithConstraints(modifier) {
+    // Three segments need about 120 dp each for their words; with less (a narrow phone, large
+    // text) each choice is a menu instead, as iOS does at its largest sizes.
+    val large = maxWidth / androidx.compose.ui.platform.LocalDensity.current.fontScale < 360.dp
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (!large) {
+            Label(stringResource(R.string.options_time))
+            SegmentedChoice(kinds, kind, pick = pickTime)
+        }
+        Column(Modifier.surface(c)) {
+            if (large) {
+                MenuRow(stringResource(R.string.options_time), kinds.first { it.first == kind }.second, kinds.map { it.second }) { i -> pickTime(kinds[i].first) }
+                HorizontalDivider(color = c.hairline)
+            }
+            // The time chosen, and the way back to the picker to change it.
+            if (kind != null) {
+                val at = ((time as? TimeMode.DepartAt)?.at ?: (time as? TimeMode.ArriveBy)?.at)!!
+                val day = dayLabel(at.atZone(ZoneId.systemDefault()).toLocalDate())
+                Row(
+                    Modifier.fillMaxWidth().clickable(role = Role.Button, onClickLabel = stringResource(R.string.results_change)) { pickTime(kind) }
+                        .heightIn(min = Dimens.control).padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(
+                        stringResource(R.string.common_label_value, kinds.first { it.first == kind }.second, stringResource(R.string.options_day_and_time, day, Clock.of(at))),
+                        Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, color = c.ink,
+                    )
+                    Symbol(R.drawable.sym_edit, null, tint = c.inkSoft)
+                }
+                HorizontalDivider(color = c.hairline)
+            }
+            MenuRow(stringResource(R.string.options_sort_by), sort.label, SortOrder.entries.map { it.label }) { i -> setSort(SortOrder.entries[i]) }
+            if (large) {
+                HorizontalDivider(color = c.hairline)
+                MenuRow(stringResource(R.string.filters_changes), changes.first { it.first == filter.maxChanges }.second, changes.map { it.second }) { i -> setChanges(changes[i].first) }
+                HorizontalDivider(color = c.hairline)
+                MenuRow(stringResource(R.string.filters_walking), walks.first { it.first == filter.maxWalkMinutes }.second, walks.map { it.second }) { i -> setWalk(walks[i].first) }
+            }
+        }
+        if (!large) {
+            Label(stringResource(R.string.filters_changes))
+            SegmentedChoice(changes, filter.maxChanges, pick = setChanges)
+            Label(stringResource(R.string.filters_walking))
+            SegmentedChoice(walks, filter.maxWalkMinutes, pick = setWalk)
+        }
         Label(stringResource(R.string.filters_avoid))
         Column(Modifier.surface(c)) {
             ModeGroup.entries.forEach { group ->
                 val on = group in filter.avoided
                 Row(
                     Modifier.fillMaxWidth()
-                        .toggleable(on, role = Role.Switch) { avoid -> onChange(filter.copy(avoided = if (avoid) filter.avoided + group else filter.avoided - group)) }
+                        .toggleable(on, role = Role.Switch) { avoid -> setFilter(filter.copy(avoided = if (avoid) filter.avoided + group else filter.avoided - group)) }
                         .heightIn(min = 56.dp)
                         .padding(horizontal = 16.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -132,6 +168,7 @@ fun FilterContent(filter: RouteFilter, onChange: (RouteFilter) -> Unit, modifier
             }
         }
     }
+    }
 }
 
 @Composable
@@ -139,136 +176,80 @@ private fun Label(text: String) {
     Text(text, Modifier.padding(start = 4.dp, top = 8.dp).semantics { heading() }, style = MaterialTheme.typography.titleSmall, color = polaris.inkSoft)
 }
 
-@Composable
-private fun <T> Choices(choices: List<Pair<T, String>>, current: T, pick: (T) -> Unit) = SegmentedChoice(choices, current, pick = pick)
-
-/** Filters on a phone: Material's modal sheet, with Reset and Done. */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun FilterSheet(filter: RouteFilter, onChange: (RouteFilter) -> Unit, onDismiss: () -> Unit) {
-    val c = polaris
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = c.paper) {
-        Column(
-            Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
-                .padding(start = 16.dp, end = 16.dp, bottom = 16.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()),
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                QuietButton(onClick = { onChange(RouteFilter()) }, enabled = filter.activeCount > 0) { Text(stringResource(R.string.common_reset)) }
-                Text(stringResource(R.string.results_filters), Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleMedium, color = c.ink, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-                QuietButton(onClick = onDismiss) { Text(stringResource(R.string.common_done), fontWeight = FontWeight.SemiBold) }
-            }
-            FilterContent(filter, onChange)
-        }
-    }
-}
-
 /**
- * Wide, the order and filters dock as one card at the foot of the map half, beside the list they
- * change: change one and watch the list and the map answer together. Compact, as in the
- * mock-up: the order as segments, each filter a menu, so the map half stays mostly map.
+ * Options. On a phone, Material's modal sheet: the title, the choices (scrolling if they must)
+ * and Reset and Done kept in view under them. Where the window is wide, a dialog on the leading
+ * half, as the page's other dialogs, never a sheet across both halves.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SortAndFilterCard(sort: SortOrder, filter: RouteFilter, hidden: Int, setSort: (SortOrder) -> Unit, setFilter: (RouteFilter) -> Unit) {
+fun OptionsSheet(
+    time: TimeMode, sort: SortOrder, filter: RouteFilter, usual: Boolean,
+    pickTime: (TimeKind?) -> Unit, setSort: (SortOrder) -> Unit, setFilter: (RouteFilter) -> Unit,
+    reset: () -> Unit, onDismiss: () -> Unit,
+) {
     val c = polaris
-    Surface(shape = MaterialTheme.shapes.extraLarge, color = c.paper, shadowElevation = 6.dp) {
-        Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(stringResource(R.string.filters_sort_and_filter), Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleMedium, color = c.ink)
-                QuietButton(onClick = { setFilter(RouteFilter()) }, enabled = filter.activeCount > 0) { Text(stringResource(R.string.common_reset)) }
+    val title = stringResource(R.string.results_options)
+    if (LocalWindowLayout.current.wide) {
+        HalfDialog(
+            onDismissRequest = onDismiss,
+            title = title,
+            confirmButton = { QuietButton(onDismiss) { Text(stringResource(R.string.common_done)) } },
+            dismissButton = { QuietButton(reset, enabled = !usual) { Text(stringResource(R.string.common_reset)) } },
+        ) { OptionsContent(time, sort, filter, pickTime, setSort, setFilter) }
+        return
+    }
+    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val scope = rememberCoroutineScope()
+    // Done slides the sheet away as a swipe does, then closes it.
+    val done: () -> Unit = { scope.launch { sheet.hide() }.invokeOnCompletion { if (!sheet.isVisible) onDismiss() } }
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet, containerColor = c.paper) {
+        // The sheet already keeps its content above the navigation bar.
+        Column(Modifier.fillMaxWidth()) {
+            Text(
+                title, Modifier.fillMaxWidth().padding(start = Dimens.page, end = Dimens.page, bottom = 4.dp).semantics { heading() },
+                style = MaterialTheme.typography.titleMedium, color = c.ink, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            )
+            OptionsContent(
+                time, sort, filter, pickTime, setSort, setFilter,
+                Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(start = Dimens.page, end = Dimens.page, bottom = 12.dp),
+            )
+            HorizontalDivider(color = c.hairline)
+            Row(Modifier.fillMaxWidth().padding(horizontal = Dimens.page, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                // Not a cancel: it puts time, order and rules back, and the sheet stays open.
+                QuietButton(onClick = reset, enabled = !usual) { Text(stringResource(R.string.common_reset)) }
+                Spacer(Modifier.weight(1f))
+                PrimaryButton(onClick = done) { Text(stringResource(R.string.common_done)) }
             }
-            // Four segments across fit at ordinary sizes; at large text a menu, so no word breaks.
-            val large = androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.3f
-            if (large) Column(Modifier.surface(c)) {
-                MenuRow(stringResource(R.string.filters_sort), sort.label, SortOrder.entries.map { it.label }, keepCase = true) { i -> setSort(SortOrder.entries[i]) }
-            } else SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().height(androidx.compose.foundation.layout.IntrinsicSize.Max)) {
-                val orders = SortOrder.entries
-                orders.forEachIndexed { index, order ->
-                    SegmentedButton(
-                        selected = order == sort, onClick = { setSort(order) },
-                        shape = SegmentedButtonDefaults.itemShape(index, orders.size),
-                        modifier = Modifier.heightIn(min = Dimens.control).fillMaxHeight().semantics { contentDescription = order.label },
-                        icon = {},
-                        label = { Text(shortSort(order), maxLines = 2, textAlign = androidx.compose.ui.text.style.TextAlign.Center) },
-                    )
-                }
-            }
-            val changes = changeChoices.resolved()
-            val walks = walkChoices.resolved()
-            Column(Modifier.surface(c)) {
-                MenuRow(stringResource(R.string.filters_changes), changes.first { it.first == filter.maxChanges }.second, changes.map { it.second }) { i -> setFilter(filter.copy(maxChanges = changeChoices[i].first)) }
-                HorizontalDivider(color = c.hairline)
-                MenuRow(stringResource(R.string.filters_walking), walks.first { it.first == filter.maxWalkMinutes }.second, walks.map { it.second }) { i -> setFilter(filter.copy(maxWalkMinutes = walkChoices[i].first)) }
-                HorizontalDivider(color = c.hairline)
-                AvoidRow(filter, setFilter)
-            }
-            if (hidden > 0) Text(pluralStringResource(R.plurals.results_hidden, hidden, hidden), style = MaterialTheme.typography.bodySmall, color = c.inkSoft)
         }
     }
 }
 
+/** A choice of a few as one row: its name and value, and a menu of the others. */
 @Composable
-private fun MenuRow(label: String, value: String, choices: List<String>, keepCase: Boolean = false, pick: (Int) -> Unit) {
+private fun MenuRow(label: String, value: String, choices: List<String>, pick: (Int) -> Unit) {
     val c = polaris
     var open by rememberSaveable { mutableStateOf(false) }
     Box {
         Row(
-            Modifier.fillMaxWidth().clickable(role = Role.DropdownList) { open = true }.heightIn(min = 48.dp).padding(horizontal = 16.dp, vertical = 8.dp),
+            Modifier.fillMaxWidth().clickable(role = Role.DropdownList) { open = true }.heightIn(min = Dimens.control).padding(horizontal = 16.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(stringResource(R.string.common_label_value, label, if (keepCase) value else value.replaceFirstChar { it.lowercase() }), Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, color = c.ink)
+            Text(stringResource(R.string.common_label_value, label, value), Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, color = c.ink)
             Symbol(R.drawable.sym_keyboard_arrow_down, null, tint = c.inkSoft)
         }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            choices.forEachIndexed { i, choice ->
+            choices.forEach { choice ->
                 DropdownMenuItem(
                     text = { Text(choice) },
                     leadingIcon = { RadioButton(selected = choice == value, onClick = null) },
-                    onClick = { open = false; pick(i) },
+                    modifier = Modifier.semantics { selected = choice == value },
+                    onClick = { open = false; pick(choices.indexOf(choice)) },
                 )
             }
         }
     }
 }
-
-@Composable
-private fun AvoidRow(filter: RouteFilter, setFilter: (RouteFilter) -> Unit) {
-    val c = polaris
-    var open by rememberSaveable { mutableStateOf(false) }
-    val avoided = ModeGroup.entries.filter { it in filter.avoided }
-    Box {
-        Row(
-            Modifier.fillMaxWidth().clickable(role = Role.DropdownList) { open = true }.heightIn(min = 48.dp).padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                stringResource(R.string.filters_avoid_value, if (avoided.isEmpty()) stringResource(R.string.filters_avoid_nothing) else avoided.joinToString(", ") { it.label.lowercase() }),
-                Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, color = c.ink,
-            )
-            Symbol(R.drawable.sym_keyboard_arrow_down, null, tint = c.inkSoft)
-        }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            ModeGroup.entries.forEach { group ->
-                val on = group in filter.avoided
-                DropdownMenuItem(
-                    text = { Text(group.label) },
-                    leadingIcon = { Checkbox(checked = on, onCheckedChange = null) },
-                    // Stays open: several can be ticked in one go.
-                    onClick = { setFilter(filter.copy(avoided = if (on) filter.avoided - group else filter.avoided + group)) },
-                )
-            }
-        }
-    }
-}
-
-/** The order's name in a segment, short enough for four across. */
-@Composable
-private fun shortSort(order: SortOrder) = stringResource(when (order) {
-    SortOrder.best -> R.string.sort_best
-    SortOrder.fastest -> R.string.sort_fastest
-    SortOrder.fewestChanges -> R.string.sort_fewest_changes
-    SortOrder.leastWalking -> R.string.sort_least_walking
-})
 
 /**
  * Depart at or arrive by: Material's time picker in a dialog, with a date row for another day
@@ -285,6 +266,8 @@ fun TimeDialog(kind: TimeKind, current: TimeMode, onDismiss: () -> Unit, onDone:
     var pickingDay by rememberSaveable { mutableStateOf(false) }
     val date = LocalDate.ofEpochDay(day)
     val c = polaris
+    // The dial where the dialog has room for it under the day row; typed hours and minutes elsewhere.
+    val typed = !timeDialFits(above = 48.dp)
     HalfDialog(
         onDismissRequest = onDismiss,
         title = if (kind == TimeKind.Depart) stringResource(R.string.time_depart_at) else stringResource(R.string.time_arrive_by),
@@ -304,10 +287,9 @@ fun TimeDialog(kind: TimeKind, current: TimeMode, onDismiss: () -> Unit, onDone:
                     Text(stringResource(R.string.time_day), Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, color = c.inkSoft)
                     Text(dayLabel(date), style = MaterialTheme.typography.bodyLarge, color = c.tint, fontWeight = FontWeight.SemiBold)
                 }
-                // The dial's numbers crowd at large text sizes: typed hours and minutes there. The dial is
-                // upright always: Material lays it beside the digits whenever the window is wider than tall,
-                // which a half-width dialog has no room for. On a short window the dialog scrolls to it.
-                if (androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.5f) androidx.compose.material3.TimeInput(time) else TimePicker(time, layoutType = TimePickerLayoutType.Vertical)
+                // The dial is upright always: Material lays it beside the digits whenever the window is
+                // wider than tall, which a half-width dialog has no room for.
+                if (typed) androidx.compose.material3.TimeInput(time) else TimePicker(time, layoutType = TimePickerLayoutType.Vertical)
             }
     }
     if (pickingDay) {
@@ -316,6 +298,8 @@ fun TimeDialog(kind: TimeKind, current: TimeMode, onDismiss: () -> Unit, onDone:
             onDismissRequest = { pickingDay = false },
             title = null,
             contentPadding = 0.dp,
+            // A calendar needs more than a short window leaves between pinned buttons and its edge.
+            scrollsWhole = LocalWindowLayout.current.short,
             confirmButton = {
                 QuietButton(onClick = {
                     picker.selectedDateMillis?.let { day = Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC).toLocalDate().toEpochDay() }

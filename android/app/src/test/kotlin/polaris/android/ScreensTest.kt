@@ -165,6 +165,30 @@ class ScreensTest {
         assertEquals(total, rig.transport.total)
     }
 
+    @Test fun resettingOptionsPutsAllThreeBackAndSearchesOnlyForATimeThatWasSet() = runTest(dispatcher) {
+        val rig = Rig()
+        val model = results(rig, query = trip.copy(time = TimeMode.LeaveNow))
+        assertTrue(model.ui.value.usualOptions)
+        // Only the order and the filters differ: Reset sends nothing.
+        model.setSort(SortOrder.fastest)
+        model.setFilter(RouteFilter(maxWalkMinutes = 10))
+        assertEquals(false, model.ui.value.usualOptions)
+        val before = rig.transport.total
+        model.resetOptions(); advanceUntilIdle()
+        assertEquals(before, rig.transport.total)
+        assertTrue(model.ui.value.usualOptions)
+        assertEquals(SortOrder.best, rig.settings.sortOrder)
+        assertEquals(RouteFilter(), rig.settings.routeFilter)
+        // A set time is not the usual either, and putting it back to Leave now is one search.
+        model.setTime(TimeMode.DepartAt(java.time.Instant.parse("2026-10-28T13:00:00Z"))); advanceUntilIdle()
+        assertEquals(false, model.ui.value.usualOptions)
+        val searches = rig.transport.to("api.transitous.org")
+        model.resetOptions(); advanceUntilIdle()
+        assertEquals(searches + 1, rig.transport.to("api.transitous.org"))
+        assertEquals(TimeMode.LeaveNow, model.ui.value.query.time)
+        assertTrue(model.ui.value.usualOptions)
+    }
+
     @Test fun tflStatusIsKeptThreeMinutesAcrossSearches() = runTest(dispatcher) {
         val rig = Rig()
         val model = results(rig)

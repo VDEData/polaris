@@ -57,7 +57,7 @@ class MapScene {
 
     fun of(key: NavKey?): Content = key?.let { contents[it] } ?: Content()
 
-    /** A card the page docks at the foot of the map half when the window is wide (sort and filters). */
+    /** A card the page docks at the foot of the map half when the window is wide (a stop's departures). */
     fun dock(key: NavKey, card: (@Composable () -> Unit)?) {
         if (card == null) docks.remove(key) else docks[key] = card
     }
@@ -121,6 +121,8 @@ fun MeasuredBar(onHeight: (Int) -> Unit, content: @Composable () -> Unit) {
 data class WindowLayout(
     val wide: Boolean = false,
     val short: Boolean = false,
+    /** The window's measured height, the figure [short] is decided from. */
+    val height: androidx.compose.ui.unit.Dp = androidx.compose.ui.unit.Dp.Unspecified,
     val cardWidth: androidx.compose.ui.unit.Dp = androidx.compose.ui.unit.Dp.Unspecified,
     /** Wide: where the visible map half starts (past the fold when there is one), from the leading edge. */
     val mapStart: androidx.compose.ui.unit.Dp = androidx.compose.ui.unit.Dp.Unspecified,

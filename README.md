@@ -203,13 +203,14 @@ and the same request budgets. Around it:
   built in, else none). Nothing is backed up or moved to a new phone.
 
 - **Screens:** one map with one sheet over it, as on iOS: Home (where to, Home and Work, recent
-  places), the place search, and the routes for a trip (from and to with swap, leave now, depart
-  at or arrive by, the order and filters, remembered between searches, TfL's notices, and each
-  source's progress). The sheet rests low, at half or full height; pages push inside it, and
-  system back and predictive back return through them. Unfolded wide or on a tablet in landscape,
-  the sheet is a card on the leading half and the order and filters dock on the map. Location is
-  asked for only when you plan from where you are, tap the location button or pick Current
-  Location.
+  places), the place search, and the routes for a trip (from and to with swap, one Options button
+  for the time (leave now, depart at or arrive by) and for the order and the filters, which are
+  remembered between searches, TfL's notices, and each source's progress). The sheet rests low,
+  at half or full height; pages push inside it, and system back and predictive back return
+  through them. Unfolded wide or on a
+  tablet in landscape, the sheet is a card on the leading half and Options opens over it, not
+  across the map. Location is asked for only when you plan from where you are, tap the location
+  button or pick Current Location.
 - **Journey page:** a route's times, fare and when to leave, Share, and the itinerary with a
   departure strip under each ride (yours in gold, what missing it costs, a sooner one worth
   running for) opening the full board; who found it and the hand-off to Citymapper or Google

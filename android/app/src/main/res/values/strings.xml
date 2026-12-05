@@ -102,13 +102,9 @@
     <string name="results_open_trip_in">Open this trip in</string>
     <string name="results_change">Change</string>
     <string name="results_leave_now">Leave now</string>
-    <string name="results_depart_at_menu">Depart at…</string>
-    <string name="results_arrive_by_menu">Arrive by…</string>
     <string name="results_depart_time">Depart %1$s</string>
     <string name="results_arrive_by_time">Arrive by %1$s</string>
-    <string name="results_sort">Sort: %1$s</string>
-    <string name="results_filters">Filters</string>
-    <string name="results_filters_on">Filters, %1$s on</string>
+    <string name="results_options">Options</string>
     <string name="results_show_sources">Show sources</string>
     <plurals name="results_hidden">
         <item quantity="one">%1$s route hidden by your filters</item>
@@ -183,23 +179,27 @@
     </plurals>
     <string name="route_walk">%1$s min walk</string>
 
-    <!-- Sort and filters -->
-    <string name="filters_sort_and_filter">Sort and filter</string>
-    <string name="filters_sort">Sort</string>
+    <!-- Options: the time, the order and the filters -->
+    <string name="options_time">Time</string>
+    <string name="options_sort_by">Sort by</string>
+    <!-- A day and a time, as "Today, 10:31". -->
+    <string name="options_day_and_time">%1$s, %2$s</string>
+    <!-- The order when it isn't Best, as "Fastest first". -->
+    <string name="options_sort_first">%1$s first</string>
+    <plurals name="options_filters">
+        <item quantity="one">%1$s filter</item>
+        <item quantity="other">%1$s filters</item>
+    </plurals>
+    <!-- What TalkBack says for the Options button, as "Options: Arrive by 10:31, Fastest first, 2 filters". -->
+    <string name="options_description">Options: %1$s</string>
     <string name="filters_changes">Changes</string>
     <string name="filters_walking">Walking</string>
     <string name="filters_avoid">Avoid</string>
-    <string name="filters_avoid_value">Avoid: %1$s</string>
-    <string name="filters_avoid_nothing">nothing</string>
     <string name="filters_any">Any</string>
     <string name="filters_up_to_one_change">Up to 1</string>
     <string name="filters_direct_only">Direct only</string>
     <string name="filters_up_to_10_min">Up to 10 min</string>
     <string name="filters_up_to_5_min">Up to 5 min</string>
-    <string name="sort_best">Best</string>
-    <string name="sort_fastest">Fastest</string>
-    <string name="sort_fewest_changes">Fewest changes</string>
-    <string name="sort_least_walking">Least walking</string>
 
     <!-- Time -->
     <string name="time_depart_at">Depart at</string>

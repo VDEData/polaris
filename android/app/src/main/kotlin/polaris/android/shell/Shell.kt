@@ -284,7 +284,7 @@ fun PolarisApp(
     // and what it frames stay clear of a hinge there. On a tablet this only nudges the map's start.
     val middle = maxWidth / 2
     val mapStart: Dp = if (wide && hinge == null && besideCard > middle - 24.dp && besideCard < middle + 24.dp) middle + 24.dp else besideCard
-    val layout = WindowLayout(wide = wide, short = maxHeight < 480.dp, cardWidth = cardWidth, mapStart = mapStart, safeStart = safeStart, foldBottomPx = foldBottom ?: if (turnedOpen) constraints.maxHeight / 2f else null)
+    val layout = WindowLayout(wide = wide, short = maxHeight < 480.dp, height = maxHeight, cardWidth = cardWidth, mapStart = mapStart, safeStart = safeStart, foldBottomPx = foldBottom ?: if (turnedOpen) constraints.maxHeight / 2f else null)
     CompositionLocalProvider(LocalWindowLayout provides layout) {
     NavDisplay(
         backStack = window,
