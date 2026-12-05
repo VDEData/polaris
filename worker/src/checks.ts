@@ -9,7 +9,7 @@ import { hash, issuesFor, issuesInRanges, linesToPlace, troubled, type LineMaps 
 import { follow, following, forget, MAX_RETRIES, place, plannedStep, step, type AlertState, type Context, type DeviceState, type Ways } from "./policy.ts";
 import { clearPush, endsQuietly, issuesPush, plannedPush, strikePush, type Push } from "./push.ts";
 import { activeWindows, dateKey, during, eachWay, localTime, PLANNED_CHECK_AT, travelRanges } from "./schedule.ts";
-import { listedStrikes, STRIKE_DAYS_AHEAD, STRIKE_RECHECK, STRIKE_RETRY, strikeLines, strikeLive, strikeLook, strikeReminder, strikeSoon, strikeTidy } from "./strikes.ts";
+import { listedStrikes, STRIKE_DAYS_AHEAD, STRIKE_RECHECK, STRIKE_RETRY, strikeAsk, strikeLines, strikeLive, strikeLook, strikeReminder, strikeSoon, strikeTidy } from "./strikes.ts";
 import { answeredLines, fetchTfL, lineStatusURL, parseLineStatuses, parseStationDisruptions, stationDisruptionsURL, type LineStatus, type StationDisruption } from "./tfl.ts";
 import type { Alert, Device, Direction } from "./types.ts";
 
@@ -271,7 +271,8 @@ export async function runChecks(env: Env, now = Date.now()): Promise<{ devices: 
     return sent;
 
     /** The look ahead for strikes: one small request (no stations or routes) for every TfL line
-     * on the phone's alerts, over whole days so phones with the same lines share the answer.
+     * on the phone's alerts and every Tube line (a wide Tube strike is told to alerts on other
+     * TfL lines too), over whole days, so phones whose alerts are all on the Tube share the answer.
      * At most one notice comes of it, and the days told change only once that has gone. TfL
      * failing changes nothing: the look is owed, to be tried again in a quarter of an hour. */
     async function checkStrikes(): Promise<void> {
@@ -280,7 +281,7 @@ export async function runChecks(env: Env, now = Date.now()): Promise<{ devices: 
       let answer: unknown;
       try {
         // Nine days over the four weeks: a strike's later days, and a phone's own days starting and ending either side of these.
-        answer = await fetchTfL(lineStatusURL(strikeLines(device.alerts), { from, to: from + (STRIKE_DAYS_AHEAD + 9) * DAY }, false), 900, env.TFL_APP_KEY);
+        answer = await fetchTfL(lineStatusURL(strikeAsk(device.alerts), { from, to: from + (STRIKE_DAYS_AHEAD + 9) * DAY }, false), 900, env.TFL_APP_KEY);
       } catch (error) {
         console.error("TfL unavailable for strikes", String(error));
         state.strikesTried = now;

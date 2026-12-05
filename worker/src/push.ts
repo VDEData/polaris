@@ -174,13 +174,17 @@ export function plannedPush(alert: Alert, issues: Issue[], now: number): Push {
  * - "planned": every travel day a strike falls on now; "changed": the same, when days told
  *   have gone as others came (the notice it replaces named the old ones).
  * - "tomorrow": the evening before.
- * - "off": days told that TfL no longer lists, and the days told that stand. */
+ * - "off": days told that TfL no longer lists, and the days told that stand.
+ * A wide Tube strike is told to alerts on other TfL lines as well, under the same headings. */
 export function strikePush(notice: StrikeNotice, now: number): Push {
   const days = dayWords(notice.days);
+  // A wide Tube strike told to an alert on another line: said first, so nobody takes their own
+  // line to be on strike. With some days on their line and some not, which.
+  const near = !notice.near.length ? "" : notice.near.length === notice.days.length ? "Not on your line, but expect it to be busier.\n\n" : `Not on your line on ${dayWords(notice.near)}, but expect it to be busier.\n\n`;
   const [subtitle, body, suffix] =
-    notice.kind === "planned" ? [`${notice.what} planned: ${days}`, notice.text, "-strike"]
-    : notice.kind === "changed" ? [`${notice.what} dates changed: ${days}`, notice.text, "-strike"]
-    : notice.kind === "tomorrow" ? [`${notice.what} tomorrow, ${days}`, notice.text, "-strike-eve"]
+    notice.kind === "planned" ? [`${notice.what} planned: ${days}`, near + notice.text, "-strike"]
+    : notice.kind === "changed" ? [`${notice.what} dates changed: ${days}`, near + notice.text, "-strike"]
+    : notice.kind === "tomorrow" ? [`${notice.what} tomorrow, ${days}`, near + notice.text, "-strike-eve"]
     : [
         `${notice.what} no longer listed: ${days}`,
         `TfL's feed no longer lists a strike on ${notice.days.length > 1 ? "these days" : "this day"}. It may have been called off or changed: check before you travel.${notice.still.length ? ` Still listed: ${dayWords(notice.still)}.` : ""}`,
