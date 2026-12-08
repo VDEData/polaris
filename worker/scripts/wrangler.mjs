@@ -2,6 +2,8 @@
 // Runs wrangler with this checkout's config: wrangler.jsonc, with wrangler.local.jsonc
 // (git-ignored: your route, D1 database id, APNs team and topic) laid over it when it exists.
 // The merged file is written to wrangler.resolved.jsonc (git-ignored) and passed as --config.
+// A real deploy or upload also needs worker/ committed and the dependency security gate passed
+// (.github/scripts/osv-gate.py: python3 and osv-scanner), and is tagged with the commit.
 //   node scripts/wrangler.mjs deploy            node scripts/wrangler.mjs --print
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -59,6 +61,11 @@ export function deployProblems(config) {
   return problems;
 }
 
+/** The deploy's message, one word because wrangler splits it on spaces: git-<commit>-<branch>. */
+export function deployMessage(sha, branch) {
+  return `git-${sha.slice(0, 12)}-${branch.replace(/[^A-Za-z0-9._-]/g, "-")}`;
+}
+
 const read = (name) => (existsSync(join(root, name)) ? parseJSONC(readFileSync(join(root, name), "utf8")) : undefined);
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -72,12 +79,26 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   console.error(local ? "wrangler: wrangler.jsonc + wrangler.local.jsonc" : "wrangler: wrangler.jsonc only (no wrangler.local.jsonc)");
   // Anything that puts code or settings on Cloudflare: deploy, versions upload or deploy, D1 --remote.
   const uploads = args[0] === "deploy" || (args[0] === "versions" && ["upload", "deploy"].includes(args[1]));
-  const remote = (uploads && !args.includes("--dry-run")) || args.includes("--remote");
-  const problems = remote ? deployProblems(config) : [];
-  if (problems.length) {
-    console.error(`Refusing: ${problems.join("; ")}.`);
-    process.exit(1);
+  const live = uploads && !args.includes("--dry-run");
+  const remote = live || args.includes("--remote");
+  const refuse = (why) => { console.error(`Refusing: ${why}.`); process.exit(1); };
+  if (live) {
+    // Code going live: committed code only, nothing with a fixable high or critical advisory,
+    // and tagged with the commit so `wrangler deployments list` shows which one is live.
+    const git = (...a) => spawnSync("git", a, { cwd: root, encoding: "utf8" });
+    const status = git("status", "--porcelain", "--", ".");
+    if (status.status !== 0) refuse("this isn't a git checkout, so the deploy can't be tied to a commit");
+    if (status.stdout.trim()) refuse("worker/ has uncommitted changes: commit or stash them first");
+    const top = git("rev-parse", "--show-toplevel").stdout.trim();
+    const gate = spawnSync("python3", [join(top, ".github", "scripts", "osv-gate.py"), root], { stdio: "inherit" });
+    if (gate.error) refuse(`the security gate needs python3 (${gate.error.message})`);
+    if (gate.status !== 0) refuse("the security gate failed (above)");
+    if (!args.some((a) => a === "--message" || a.startsWith("--message="))) {
+      args.push("--message", deployMessage(git("rev-parse", "HEAD").stdout.trim(), git("rev-parse", "--abbrev-ref", "HEAD").stdout.trim()));
+    }
   }
+  const problems = remote ? deployProblems(config) : [];
+  if (problems.length) refuse(problems.join("; "));
   const resolved = join(root, "wrangler.resolved.jsonc");
   writeFileSync(resolved, `// Written by scripts/wrangler.mjs from wrangler.jsonc${local ? " and wrangler.local.jsonc" : ""}. Don't edit.\n${JSON.stringify(config, null, 2)}\n`);
   const bin = join(root, "node_modules", ".bin", process.platform === "win32" ? "wrangler.cmd" : "wrangler");

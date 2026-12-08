@@ -1,0 +1,57 @@
+name: Security
+
+# Dependency security gate: fails when any dependency has a high or critical
+# advisory with a fix available (.github/scripts/osv-gate.py). This repo has no
+# self-hosted runner, so it runs on a GitHub-hosted one (about 20 seconds).
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    name: Security gate
+    runs-on: ${{ fromJSON(vars.RUNNER_LABELS || '["ubuntu-latest"]') }}
+    timeout-minutes: 5
+    steps:
+      # A pull request from a fork fails here instead of being skipped: a skipped
+      # job counts as a pass, so the check would go green without a scan. This
+      # runs before checkout, so none of the fork's code runs.
+      - name: Refuse pull requests from forks
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
+        run: |
+          echo "::error::Pull requests from forks are not scanned. Push the branch to this repository instead."
+          exit 1
+
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      # Pinned, checksum-checked binary, cached in the runner's tool cache.
+      - name: Install OSV-Scanner
+        env:
+          OSV_VERSION: 2.7.1
+        run: |
+          case "$(uname -s)-$(uname -m)" in
+            Linux-x86_64)  a=linux_amd64;  sum=fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8 ;;
+            Linux-aarch64) a=linux_arm64;  sum=983d22fbad9724514e3fcc6acc83b5fa64c5ffa6b0d9f510028f22c1b223ff81 ;;
+            Darwin-arm64)  a=darwin_arm64; sum=b22c02877a811c8f78956e8643efa554932b7378f590d13f8e97d4e9448a29f3 ;;
+            Darwin-x86_64) a=darwin_amd64; sum=b8420d5485ba792626315f1bf9a5a2046e971d38eea75bf9090c38852dbc3b1b ;;
+            *) echo "No pinned OSV-Scanner for $(uname -s)-$(uname -m)"; exit 1 ;;
+          esac
+          dir="${RUNNER_TOOL_CACHE:-$RUNNER_TEMP}/osv-scanner/$OSV_VERSION"
+          bin="$dir/osv-scanner"
+          check() { if command -v sha256sum >/dev/null; then echo "$sum  $bin" | sha256sum -c "$@" -; else echo "$sum  $bin" | shasum -a 256 -c "$@" -; fi; }
+          if ! check --status 2>/dev/null; then
+            mkdir -p "$dir"
+            curl -fsSL -o "$bin" "https://github.com/google/osv-scanner/releases/download/v$OSV_VERSION/osv-scanner_$a"
+            check
+          fi
+          chmod +x "$bin"
+          echo "OSV_SCANNER=$bin" >> "$GITHUB_ENV"
+
+      - name: Security gate (OSV-Scanner)
+        run: python3 .github/scripts/osv-gate.py

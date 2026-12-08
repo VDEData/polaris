@@ -367,7 +367,12 @@ above). Either can be left out: phones of the other kind are still told.
    pnpm exec wrangler secret put APNS_KEY_ID                         # the key's 10-character ID
    pnpm exec wrangler secret put TFL_APP_KEY                         # optional
    ```
-7. `pnpm run deploy`. Check `https://<your worker>/health` says `"pushes":true` (iPhones) and,
+7. `pnpm run deploy`. It deploys only committed code in `worker/`, runs the dependency security
+   check first and refuses while a dependency has a high or critical advisory with a fix
+   available (it needs python3 and osv-scanner: `brew install osv-scanner`, or a release from
+   github.com/google/osv-scanner), and tags the deploy with the commit, so
+   `pnpm exec wrangler deployments list` shows which one is live. Check
+   `https://<your worker>/health` says `"pushes":true` (iPhones) and,
    if you set up step 9, `"android":true`. `"pushes":false` means one of `APNS_KEY`,
    `APNS_KEY_ID`, `APNS_TEAM_ID` or `APNS_TOPIC` is missing; `"android":false` that
    `FCM_SERVICE_ACCOUNT` is missing or isn't the service-account file. Until iPhones can be
