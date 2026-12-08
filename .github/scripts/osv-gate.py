@@ -6,8 +6,10 @@ before anything goes live.
 It fails closed: no scanner, a scanner error or no lockfile at all is a failure,
 so a broken gate can never look like a clean one.
 
-Accepting a risk: add it to osv-scanner.toml at the repo root, with a reason and
-an expiry, and say so in the PR:
+Accepting a risk: add it to osv-scanner.toml in the same folder as the lockfile it
+covers, with a reason and an expiry, and say so in the PR. osv-scanner reads that
+file only from each lockfile's own folder: a file at the repo root does not cover
+mobile/pnpm-lock.yaml.
 
     [[IgnoredVulns]]
     id = "GHSA-xxxx-xxxx-xxxx"
