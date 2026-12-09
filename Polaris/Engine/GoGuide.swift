@@ -1,0 +1,423 @@
+import Foundation
+
+/// What Go is doing now. Worked out in one place, so the banner over the map, the sheet's one
+/// card, its step button and the Lock Screen all say the same thing.
+enum GoPhase: Equatable, Sendable {
+    /// Set for later: the first ride is more than an hour off ("Tomorrow 09:12"). Go doesn't
+    /// follow you (location, Lock Screen) until it's near.
+    case upcoming
+    /// On foot: to a ride's stop, or the last walk.
+    case walking
+    /// A walk between two rides inside one station: "Change here for the Circle line".
+    case changing
+    /// At a ride's stop and not on it. Only a tap, or being seen riding, says you're on.
+    case waiting
+    case riding
+    /// At the destination.
+    case arrived
+}
+
+/// The banner across the top of the map during Go, in words.
+struct GoBanner: Equatable {
+    enum Icon: Equatable {
+        /// The ride's line colour and mode.
+        case ride(Leg)
+        /// A turn on a walk (the instruction picks the arrow).
+        case maneuver(String?)
+        case arrived
+    }
+
+    enum Headline: Equatable {
+        case text(String)
+        /// The last two minutes before a departure count down in seconds.
+        case countdown(to: Date)
+    }
+
+    var icon: Icon
+    var headline: Headline
+    var detail: String
+    /// What comes after this step, if it's worth saying.
+    var then: String?
+}
+
+/// The one card under Go's header: what matters now, said once.
+struct GoCard: Equatable {
+    enum Tone: Equatable {
+        case calm, good, warning, done
+    }
+
+    /// Buttons on the card itself.
+    enum Action: Equatable {
+        /// "I'm on it": the ride whose train just left.
+        case boarded(Leg)
+        /// "I missed it".
+        case missed
+    }
+
+    var title: String
+    var detail: String?
+    var symbol: String
+    var tone: Tone
+    var actions: [Action] = []
+
+    /// Worth showing over a passing reply from "Find a faster way".
+    var leads: Bool { tone == .warning || tone == .done || !actions.isEmpty }
+}
+
+/// How Go says times and places.
+enum GoWords {
+    /// The day, when it isn't today: "Tomorrow", "Thu", "10 Dec".
+    static func day(_ date: Date, now: Date, calendar: Calendar = .current) -> String? {
+        if calendar.isDate(date, inSameDayAs: now) { return nil }
+        let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: now), to: calendar.startOfDay(for: date)).day ?? 0
+        if days == 1 { return "Tomorrow" }
+        if days > 1 && days < 7 { return date.formatted(.dateTime.weekday(.abbreviated)) }
+        return date.formatted(.dateTime.day().month(.abbreviated))
+    }
+
+    /// "Tomorrow 09:12", "Today 18:20": a time that isn't soon, with its day.
+    static func when(_ date: Date, now: Date, calendar: Calendar = .current) -> String {
+        "\(day(date, now: now, calendar: calendar) ?? "Today") \(date.clock)"
+    }
+
+    /// The same inside a sentence: "tomorrow at 09:12", "at 18:20".
+    static func inSentence(_ date: Date, now: Date, calendar: Calendar = .current) -> String {
+        guard let day = day(date, now: now, calendar: calendar) else { return "at \(date.clock)" }
+        return "\(day == "Tomorrow" ? "tomorrow" : day) at \(date.clock)"
+    }
+
+    /// The service by name, as you'd say it: "the Circle line", "the 277", "the DLR", "the SWR".
+    static func service(_ leg: Leg) -> String {
+        let name = LinePill.shortName(leg.line ?? leg.mode.label)
+        switch leg.mode {
+        case .tube, .overground, .elizabeth:
+            return name.lowercased().hasSuffix("line") || name.lowercased().hasSuffix("overground") ? "the \(name)" : "the \(name) line"
+        case .dlr: return "the DLR"
+        default: return "the \(name)"
+        }
+    }
+
+    /// A walking instruction with the place it means: MapKit's "The destination is on your left"
+    /// becomes "Liverpool Street is on your left" (on a walk to a ride it's the stop, not where
+    /// you're going).
+    static func instruction(_ text: String, place: String) -> String {
+        text.replacingOccurrences(of: "The destination", with: place)
+            .replacingOccurrences(of: "the destination", with: place)
+            .replacingOccurrences(of: "Proceed to the route", with: "Head for the route")
+    }
+
+    /// "2 min early", "on time", "4 min late": an arrival against the plan's.
+    static func againstPlan(_ arrival: Date, planned: Date) -> String {
+        let minutes = Int((arrival.timeIntervalSince(planned) / 60).rounded())
+        if minutes == 0 { return "on time" }
+        return minutes < 0 ? "\(-minutes) min early" : "\(minutes) min late"
+    }
+}
+
+extension LiveTrip {
+    /// Set for later: more than this before the first ride, Go waits to follow you.
+    static let followLead: TimeInterval = 60 * 60
+
+    /// The first ride more than `followLead` off, and nothing done yet.
+    var isUpcoming: Bool {
+        guard !arrived, log.boardings.isEmpty, log.ended.isEmpty,
+              let first = journey.legs.firstIndex(where: \.mode.isTransit), legIndex <= first,
+              let leaves = timeline.steps[safe: first]?.departure else { return false }
+        return leaves.timeIntervalSince(now) > Self.followLead
+    }
+
+    var phase: GoPhase {
+        if arrived { return .arrived }
+        if isUpcoming { return .upcoming }
+        if leg.mode.isTransit { return boarded ? .riding : .waiting }
+        return isChange(at: legIndex) ? .changing : .walking
+    }
+
+    /// A walk between two rides inside one station: the same station by name (TfL and the other
+    /// sources spell them differently) or the two stops beside each other. Not where a bus is
+    /// involved: a bus stop is outside, and the walk needs its directions.
+    func isChange(at index: Int) -> Bool {
+        let legs = journey.legs
+        guard legs.indices.contains(index), !legs[index].mode.isTransit, index > 0, index + 1 < legs.count else { return false }
+        let before = legs[index - 1], after = legs[index + 1]
+        guard before.mode.isTransit, after.mode.isTransit else { return false }
+        if let end = before.end, let start = after.start, end.distance(to: start) < 100 { return true }
+        let street: Set<LegMode> = [.bus, .coach]
+        guard !street.contains(before.mode), !street.contains(after.mode) else { return false }
+        return NetworkStatus.stationKey(before.toName) == NetworkStatus.stationKey(after.fromName)
+    }
+
+    /// When you got there, once you have.
+    var arrivedAt: Date? { log.ended[journey.legs.count - 1] }
+
+    /// You've been seen at the stop since the one you were at left: you missed it.
+    var missedSeen: Bool {
+        guard let gone, gone.leg == legIndex, !boarded, let fix = latestFix, fix.at > gone.departure,
+              let start = leg.start else { return false }
+        return fix.coordinate.distance(to: start) < 150
+    }
+
+    // MARK: Banner
+
+    var banner: GoBanner {
+        let leg = leg
+        switch phase {
+        case .arrived:
+            let at = arrivedAt ?? eta
+            return GoBanner(icon: .arrived, headline: .text("You've arrived"), detail: query.destination.name,
+                            then: "\(at.clock), \(GoWords.againstPlan(at, planned: journey.arrival))")
+        case .upcoming:
+            let first = journey.legs.firstIndex(where: \.mode.isTransit) ?? legIndex
+            let ride = journey.legs[first]
+            let leaves = timeline.steps[first].departure
+            // When to leave is the card's; the banner is the ride.
+            return GoBanner(icon: .ride(ride), headline: .text(GoWords.when(leaves, now: now)), detail: self.leaves(ride, index: first), then: nil)
+        case .changing:
+            guard let ride = nextRide else { break }
+            return GoBanner(icon: .ride(ride), headline: .text("Change here for \(GoWords.service(ride))"),
+                            detail: changeLeaves(ride), then: ride.headsign.map { towards($0) })
+        case .waiting:
+            let step = timeline.steps[legIndex]
+            let line = Replan.ride(leg)
+            let left = step.departure.timeIntervalSince(now)
+            let headline: GoBanner.Headline
+            if step.isEstimate && left < 60 {
+                headline = .text("Next \(line)")
+            } else if left <= 0 {
+                headline = .text("Now")
+            } else if left < 120 {
+                headline = .countdown(to: step.departure)
+            } else if left < Self.followLead {
+                // In minutes, as the boards say it: "18:20" would read as a time of day beside the clock.
+                headline = .text("\(Int(left / 60)) min")
+            } else {
+                headline = .text(GoWords.when(step.departure, now: now))
+            }
+            return GoBanner(icon: .ride(leg), headline: headline, detail: (gone?.leg == legIndex ? "Next " : "") + leaves(leg, index: legIndex), then: nil)
+        case .riding:
+            let arrival = rideArrival
+            let minutes = max(0, Int(arrival.timeIntervalSince(now) / 60))
+            let when = minutes == 0 ? "Next stop" : "In \(minutes) min, at \(arrival.clock)"
+            // The train you're on, once Go knows which, not the one the plan had.
+            let detail = yourDeparture.map { "On the \($0.expected.clock), \(when.prefix(1).lowercased() + when.dropFirst())" } ?? when
+            return GoBanner(icon: .ride(leg), headline: .text("Get off at \(leg.toName)"), detail: detail, then: afterRide)
+        case .walking:
+            break
+        }
+        // On foot.
+        let place = nextRide?.fromName ?? query.destination.name
+        if let guidance, let instruction = guidance.instruction {
+            // As Maps' banner: the turn in large type, how far under it.
+            return GoBanner(icon: .maneuver(instruction), headline: .text(GoWords.instruction(instruction, place: place)),
+                            detail: "In \(Self.distanceText(guidance.distance))", then: afterWalk)
+        }
+        return GoBanner(icon: .maneuver(isLastLeg ? "arrive" : nil), headline: .text("Walk to \(place)"),
+                        detail: walkLeftText, then: afterWalk)
+    }
+
+    /// "Northern leaves towards Morden, platform 2". "via Liverpool Street" stands alone.
+    private func leaves(_ ride: Leg, index: Int) -> String {
+        "\(Replan.ride(ride)) leaves"
+            + (ride.headsign.map { $0.lowercased().hasPrefix("via") ? " \($0)" : " towards \($0)" } ?? "")
+            + (platform(for: ride).map { ", \(ride.standing(at: $0))" } ?? "")
+    }
+
+    private func towards(_ headsign: String) -> String {
+        headsign.lowercased().hasPrefix("via") ? headsign.prefix(1).uppercased() + headsign.dropFirst() : "Towards \(headsign)"
+    }
+
+    /// "Leaves in 9 min, platform 2".
+    private func changeLeaves(_ ride: Leg) -> String {
+        let departure = nextRideDeparture ?? ride.departure
+        let left = departure.timeIntervalSince(now)
+        let when: String
+        if timeline.steps[safe: legIndex + 1]?.isEstimate == true || left >= Self.followLead {
+            when = "Leaves \(departure.clock)"
+        } else if left < 60 {
+            when = "Leaves now"
+        } else {
+            when = "Leaves in \(Int(left / 60)) min"
+        }
+        return when + (platform(for: ride).map { ", \(ride.standing(at: $0))" } ?? "")
+    }
+
+    /// The walk still ahead: "3 min walk", from where you are where Go knows.
+    private var walkLeftText: String {
+        guard let remaining = remainingWalk else { return "\(leg.duration.minutesText) walk" }
+        let minutes = max(1, Int((remaining / Connection.walkingSpeed / 60).rounded()))
+        return "\(minutes) min walk"
+    }
+
+    /// After a walk: the ride it leads to.
+    private var afterWalk: String? {
+        guard let ride = nextRide, let departure = nextRideDeparture else { return nil }
+        // The platform with it: it decides where you walk to inside the station.
+        return "Then \(Replan.ride(ride)) at \(departure.clock)" + (platform(for: ride).map { ", \(ride.standing(at: $0))" } ?? "")
+    }
+
+    /// After a ride: the walk or the ride that follows.
+    private var afterRide: String? {
+        let index = legIndex + 1
+        guard journey.legs.indices.contains(index) else { return nil }
+        let next = journey.legs[index]
+        guard next.mode.isTransit else {
+            if isChange(at: index), let ride = journey.legs[safe: index + 1] { return "Then change for \(GoWords.service(ride))" }
+            return "Then walk \(next.duration.minutesText)"
+        }
+        let step = timeline.steps[index]
+        let when = step.isEstimate ? "" : " at \(step.departure.clock)"
+        return "Then \(Replan.ride(next))\(when)" + (platform(for: next).map { ", \(next.standing(at: $0))" } ?? "")
+    }
+
+    // MARK: Header
+
+    var headerTitle: String {
+        switch phase {
+        case .arrived: return "Arrived \((arrivedAt ?? eta).clock)"
+        case .upcoming:
+            guard let day = GoWords.day(eta, now: now) else { return "Arrive \(eta.clock)" }
+            return "Arrive \(day == "Tomorrow" ? "tomorrow" : day) \(eta.clock)"
+        default: return "Arrive \(eta.clock)"
+        }
+    }
+
+    /// Where to, how long is left, and the walk still ahead when on foot.
+    var headerDetail: String {
+        let destination = query.destination.name
+        switch phase {
+        case .arrived:
+            return "\(destination) · \(GoWords.againstPlan(arrivedAt ?? eta, planned: journey.arrival))"
+        case .upcoming:
+            return "\(destination) · \(eta.timeIntervalSince(timeline.journey.departure).minutesText) journey"
+        default:
+            let left = eta.timeIntervalSince(now)
+            var parts = [destination, left > 0 ? "\(left.minutesText) to go" : "Due now"]
+            if let walk = remainingWalk, !leg.mode.isTransit { parts.append("\(Self.distanceText(walk)) walk") }
+            return parts.joined(separator: " · ")
+        }
+    }
+
+    // MARK: The card
+
+    /// The one card under the header, if there's anything to say beyond the banner.
+    var card: GoCard? {
+        switch phase {
+        case .arrived:
+            let at = arrivedAt ?? eta
+            return GoCard(title: "You're at \(query.destination.name)",
+                          detail: "Arrived \(at.clock), \(GoWords.againstPlan(at, planned: journey.arrival)).",
+                          symbol: "mappin.and.ellipse", tone: .done)
+        case .upcoming:
+            return upcomingCard
+        case .waiting:
+            return goneCard ?? statusCard
+        case .riding:
+            return statusCard
+        case .walking, .changing:
+            if let card = connectionCard { return card }
+            if let card = statusCard { return card }
+            if position == nil { return GoCard(title: "Waiting for your location", symbol: "location.slash", tone: .calm) }
+            return nil
+        }
+    }
+
+    private var upcomingCard: GoCard? {
+        guard let first = journey.legs.firstIndex(where: \.mode.isTransit) else { return nil }
+        let ride = journey.legs[first]
+        let leaves = timeline.steps[first].departure
+        let start = timeline.journey.departure
+        let detail = first > 0 && !journey.legs[0].mode.isTransit
+            ? "Walk \(journey.legs[0].duration.minutesText) to \(ride.fromName) for the \(leaves.clock) \(Replan.ride(ride))."
+            : "The \(leaves.clock) \(Replan.ride(ride)) from \(ride.fromName)."
+        return GoCard(title: "Leave \(GoWords.inSentence(start, now: now))", detail: detail, symbol: "calendar", tone: .calm)
+    }
+
+    /// The one you were at has left with no word that you're on it: did you get on, or (seen
+    /// still there, or said so) you missed it, and what the next one does.
+    private var goneCard: GoCard? {
+        guard let gone, gone.leg == legIndex, !boarded else { return nil }
+        let line = Replan.ride(leg)
+        let step = timeline.steps[legIndex]
+        let next = step.isEstimate ? "the next one" : "the \(step.departure.clock)"
+        if missedSeen || saidMissed {
+            let late = Int((eta.timeIntervalSince(journey.arrival) / 60).rounded())
+            let platform = platform(for: leg).map { ", \(leg.standing(at: $0))" } ?? ""
+            let when = step.isEstimate ? "Next one soon" : "Next at \(step.departure.clock)"
+            return GoCard(title: "Missed the \(gone.departure.clock) \(line)",
+                          detail: "\(when)\(platform): arrive \(eta.clock)" + (late > 0 ? ", \(late) min later." : "."),
+                          symbol: "arrow.clockwise", tone: .warning)
+        }
+        return GoCard(title: "Did you get on the \(gone.departure.clock)?",
+                      detail: "If not, \(next) gets you there at \(eta.clock).",
+                      symbol: "questionmark.circle", tone: .calm, actions: [.boarded(leg), .missed])
+    }
+
+    /// What the timeline already did that's worth a line: an earlier or later ride, a long wait.
+    private var statusCard: GoCard? {
+        guard let status = replanStatus else { return nil }
+        let symbol = status.title.contains("wait") ? "hourglass" : status.title.hasPrefix("Running late") ? "tortoise" : "hare"
+        return GoCard(title: status.title, detail: status.detail, symbol: symbol, tone: .calm)
+    }
+
+    /// Walking to a ride: will you make it, with what the trip's timing says folded in, so
+    /// "7 min to spare" and "Running late" are one card, not two that seem to argue.
+    private var connectionCard: GoCard? {
+        guard let connection, let ride = nextRide else { return nil }
+        let departure = nextRideDeparture ?? ride.departure
+        let line = Replan.ride(ride)
+        let platform = platform(for: ride).map { ", \(ride.standing(at: $0))" } ?? ""
+        let spare = Int((abs(connection.spare) / 60).rounded())
+        let status = Replan.status(plan: journey, timeline: timeline, log: log, current: legIndex, board: loadedBoard)
+        switch connection.verdict {
+        case .comfortable:
+            if case .longWait(let index, _) = status, index == legIndex + 1, let words = replanStatus {
+                // "10 min wait" says what "9 min to spare" would, and why.
+                return GoCard(title: words.title, detail: words.detail, symbol: "hourglass", tone: .calm)
+            }
+            var detail = earlierAdvice(ride: ride)
+            if let words = replanStatus {
+                detail = (words.title.hasPrefix("Running late") ? "Running late. " : words.title.hasPrefix("You're early") ? "You're early. " : "") + words.detail
+            }
+            return GoCard(title: "\(spare) min to spare for the \(departure.clock) \(line)\(platform)", detail: detail,
+                          symbol: "checkmark.circle.fill", tone: .good)
+        case .tight:
+            return GoCard(title: "Tight: walk briskly for the \(departure.clock) \(line)\(platform)", detail: missAdvice(ride: ride),
+                          symbol: "figure.walk.motion", tone: .warning)
+        case .missing:
+            return GoCard(title: "At this pace you'll miss the \(departure.clock) \(line)\(platform)", detail: missAdvice(ride: ride),
+                          symbol: "exclamationmark.triangle.fill", tone: .warning)
+        }
+    }
+
+    /// "You could make the 13:38: 4 min sooner at Bank."
+    private func earlierAdvice(ride: Leg) -> String? {
+        guard let board, let connection, let earlier = board.earlierThanPlanned(after: now),
+              earlier.expected > connection.ready, let gain = board.arrivalDifference(earlier), gain < -30 else { return nil }
+        return "You could make the \(earlier.expected.clock): \(Int((-gain / 60).rounded())) min sooner at \(ride.toName)."
+    }
+
+    /// What missing it does to the whole trip, not just this ride.
+    private func missAdvice(ride: Leg) -> String? {
+        let destination = query.destination.name
+        guard let missed = ifMissed else {
+            guard let board, let next = board.nextAfterPlanned else { return nil }
+            let cost = board.arrivalDifference(next).map { ", \(Int(($0 / 60).rounded())) min later at \(ride.toName)" } ?? ""
+            return "The next is \(next.expected.clock)\(cost)."
+        }
+        let next = "The next is \(missed.next.expected.clock)"
+        let change = missed.connection.map { "the \($0.departure.clock) \(LinePill.shortName($0.line ?? $0.mode.label))" }
+        let later: String? = missed.cost.map { minutes in
+            if missed.costIsFloor { return "at least \(max(minutes, 1)) min later at \(destination)" }
+            if minutes == 0 { return "no later at \(destination)" }
+            return minutes > 0 ? "\(minutes) min later at \(destination)" : "\(-minutes) min sooner at \(destination)"
+        }
+        switch (change, missed.losesConnection, later) {
+        case let (change?, true, later?): return "\(next). It misses \(change), so you'd be \(later)."
+        case let (change?, true, nil): return "\(next). It misses \(change)."
+        case let (change?, false, _) where (missed.cost ?? 0) == 0:
+            return "\(next) and still makes \(change), so you'd arrive no later."
+        case let (_, _, later?): return "\(next), \(later)."
+        default: return "\(next)."
+        }
+    }
+}

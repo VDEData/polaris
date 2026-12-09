@@ -176,12 +176,17 @@ private struct StepIcon: View {
     }
 }
 
-/// Counts down to a time, then holds at zero instead of counting up.
+/// Counts down to a time, then holds at zero instead of counting up. More than an hour off it
+/// says the time ("09:12"), as a timer would read "1:12:40"; long past (arrived) it says when.
 private struct Countdown: View {
     var to: Date
 
     var body: some View {
-        if to > .now {
+        let left = to.timeIntervalSinceNow
+        if left > 60 * 60 || left < -60 {
+            Text(to, format: .dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits))
+                .monospacedDigit()
+        } else if left > 0 {
             Text(timerInterval: Date.now...to, countsDown: true)
                 .monospacedDigit()
                 .multilineTextAlignment(.trailing)

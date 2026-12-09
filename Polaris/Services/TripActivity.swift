@@ -8,7 +8,16 @@ import os
     /// is still on the Lock Screen; carry on with that one rather than start a second.
     func start(destination: String, state: TripActivityAttributes.ContentState, adopt: Bool)
     func update(_ state: TripActivityAttributes.ContentState)
+    /// The trip is over (arrived): show `state` and let it go from the Lock Screen a little later.
+    func finish(_ state: TripActivityAttributes.ContentState)
     func end()
+}
+
+extension TripActivityDriving {
+    func finish(_ state: TripActivityAttributes.ContentState) {
+        update(state)
+        end()
+    }
 }
 
 /// Drives the trip's Live Activity. Countdowns run on the Lock Screen by
@@ -53,6 +62,16 @@ final class TripActivity: TripActivityDriving {
         // ActivityKit isn't marked Sendable, but its updates are safe from any thread.
         nonisolated(unsafe) let live = activity
         Task { await live.update(ActivityContent(state: state, staleDate: state.arrival.addingTimeInterval(30 * 60))) }
+    }
+
+    func finish(_ state: TripActivityAttributes.ContentState) {
+        guard let activity else { return }
+        self.activity = nil
+        shown = nil
+        nonisolated(unsafe) let live = activity
+        // "Arrived" stays on the Lock Screen for a few minutes, then goes by itself.
+        let content = ActivityContent(state: state, staleDate: nil)
+        Task { await live.end(content, dismissalPolicy: .after(.now.addingTimeInterval(5 * 60))) }
     }
 
     func end() {
