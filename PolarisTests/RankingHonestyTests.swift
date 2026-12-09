@@ -57,22 +57,27 @@ struct RankingHonestyTests {
             let afterwards = order[firstStopped...].allSatisfy { $0.journey.isBlocked }
             #expect(afterwards, comment)
         }
+        // The card below each one on its own list: a fare speaks only of that one.
+        var next: [UUID: Journey] = [:]
+        for list in [ranked.top, ranked.more] {
+            for (upper, lower) in zip(list, list.dropFirst()) { next[upper.journey.id] = lower.journey }
+        }
         for (i, card) in running.enumerated() {
-            let below = running[(i + 1)...].map(\.journey)
             let sooner = running[(i + 1)...].filter { JourneyRanker.shownSooner($0.journey, than: card.journey, arriveBy: arriveBy) }
             if !sooner.isEmpty {
                 #expect(!card.reasons.isEmpty, "\(comment): \(card.journey.routeSignature) above a sooner route, no reason")
                 #expect(card.note != nil, comment)
             }
             for reason in card.reasons {
-                let isTrue = Self.isTrue(reason, of: card.journey, over: sooner.map(\.journey), below: below, arriveBy: arriveBy)
+                let isTrue = Self.isTrue(reason, of: card.journey, over: sooner.map(\.journey), next: next[card.journey.id], arriveBy: arriveBy)
                 #expect(isTrue, "\(comment): \(card.journey.routeSignature) says \"\(reason.text)\"")
             }
-            // A fare only breaks a tie, and then the cheaper goes first.
-            for other in below where Self.isTied(card.journey, other, arriveBy: arriveBy) {
-                if let mine = JourneyRanker.pence(card.journey.fare), let theirs = JourneyRanker.pence(other.fare) {
-                    #expect(mine <= theirs, "\(comment): \(card.journey.routeSignature) above a tied, cheaper route")
-                }
+        }
+        // Tied neighbours on a list go cheaper first.
+        for list in [ranked.top, ranked.more] {
+            for (upper, lower) in zip(list, list.dropFirst()) {
+                #expect(Self.saving(lower.journey, over: upper.journey, arriveBy: arriveBy) == nil,
+                        "\(comment): \(upper.journey.routeSignature) above a tied, cheaper neighbour")
             }
         }
         guard let reference = arriveBy ? running.map(\.journey.departure).max() : running.map(\.journey.arrival).min() else { return }
@@ -94,26 +99,43 @@ struct RankingHonestyTests {
         return []
     }
 
-    /// Nothing on the cards tells them apart: the same time shown, and no reason either way.
+    /// Nothing on the cards tells them apart: both running, the same time shown, and no reason
+    /// either way. (Routes that aren't running say nothing, a fare included.)
     static func isTied(_ a: Journey, _ b: Journey, arriveBy: Bool) -> Bool {
         let shown = { (j: Journey) in JourneyRanker.minute(arriveBy ? j.departure : j.arrival) }
-        return shown(a) == shown(b) && JourneyRanker.reasons(a, over: b, arriveBy: arriveBy).isEmpty
+        return !a.isBlocked && !b.isBlocked && shown(a) == shown(b) && JourneyRanker.reasons(a, over: b, arriveBy: arriveBy).isEmpty
             && JourneyRanker.reasons(b, over: a, arriveBy: arriveBy).isEmpty
     }
 
-    /// The least `a` costs below a route it's tied with, when both fares are known and it's cheaper.
-    static func leastSaving(_ a: Journey, over others: [Journey], arriveBy: Bool) -> Int? {
-        others.filter { isTied(a, $0, arriveBy: arriveBy) }.compactMap { b -> Int? in
-            guard let mine = JourneyRanker.pence(a.fare), let theirs = JourneyRanker.pence(b.fare), theirs > mine else { return nil }
-            return theirs - mine
-        }.min()
+    /// How much less `a` costs than `b` when they're tied and both fares are known.
+    static func saving(_ a: Journey, over b: Journey, arriveBy: Bool) -> Int? {
+        guard isTied(a, b, arriveBy: arriveBy), let mine = JourneyRanker.pence(a.fare), let theirs = JourneyRanker.pence(b.fare),
+              theirs > mine else { return nil }
+        return theirs - mine
+    }
+
+    /// A fare only swaps routes nothing else tells apart. Ranked again without fares, every route is
+    /// on the same list, and any two the fares put the other way round are tied, the cheaper first.
+    func checkFaresOnlyBreakTies(_ ranked: JourneyRanker.Ranked, from journeys: [Journey], arriveBy: Bool, sort: Polaris.SortOrder,
+                                 _ comment: Comment) {
+        let fareless = JourneyRanker.rank(journeys.map { var j = $0; j.fare = nil; return j }, arriveBy: arriveBy, sort: sort)
+        for (list, plain) in [(ranked.top, fareless.top), (ranked.more, fareless.more)] {
+            #expect(Set(list.map(\.journey.id)) == Set(plain.map(\.journey.id)), comment)
+            let place = Dictionary(uniqueKeysWithValues: plain.enumerated().map { ($1.journey.id, $0) })
+            for (i, upper) in list.enumerated() {
+                for lower in list[(i + 1)...] where place[upper.journey.id, default: 0] > place[lower.journey.id, default: 0] {
+                    #expect(Self.saving(upper.journey, over: lower.journey, arriveBy: arriveBy) != nil,
+                            "\(comment): a fare moved \(upper.journey.routeSignature) above \(lower.journey.routeSignature)")
+                }
+            }
+        }
     }
 
     /// What a reason says holds: of the card itself, and against a route below it that the clock
-    /// shows sooner (for a fare, one it's tied with).
-    static func isTrue(_ reason: RouteReason, of a: Journey, over below: [Journey], below all: [Journey] = [], arriveBy: Bool) -> Bool {
+    /// shows sooner (for a fare, the next card on its list, which it's tied with).
+    static func isTrue(_ reason: RouteReason, of a: Journey, over below: [Journey], next: Journey? = nil, arriveBy: Bool) -> Bool {
         switch reason {
-        case .cheaper(let pence): leastSaving(a, over: all, arriveBy: arriveBy) == pence
+        case .cheaper(let pence): next.flatMap { saving(a, over: $0, arriveBy: arriveBy) } == pence
         case .delays(let lines, _): Set(lines).isSubset(of: delayedLines(a))
         case .avoids(let lines, _): delayedLines(a).isDisjoint(with: lines) && below.contains { Set(lines).isSubset(of: delayedLines($0)) }
         case .lessOf(let lines, _):
@@ -148,16 +170,22 @@ struct RankingHonestyTests {
                 let leaves = Double(Int.random(in: 0...20, using: &random)) + Double(Int.random(in: 0...59, using: &random)) / 60
                 let walk = Double(Int.random(in: 0...15, using: &random))
                 journeys.append(journey(rides, leaves: leaves, walk: walk, fare: fares.randomElement(using: &random)!))
-                // Sometimes a twin on other lines at the same times: a tie only a fare can break.
+                // Sometimes a twin on other lines, up to 40 seconds apart on the leave time or the walk:
+                // usually a tie only a fare can break, scored a little differently so that other
+                // routes can fall between the two.
                 if Int.random(in: 0..<4, using: &random) == 0 {
                     let twin = rides.map { Ride(line: $0.line + " twin", minutes: $0.minutes, delayed: $0.delayed, closed: $0.closed) }
-                    journeys.append(journey(twin, leaves: leaves, walk: walk, fare: fares.randomElement(using: &random)!))
+                    let nudge = Double(Int.random(in: 0...40, using: &random)) / 60
+                    let onWalk = Bool.random(using: &random)
+                    journeys.append(journey(twin, leaves: leaves + (onWalk ? 0 : nudge), walk: walk + (onWalk ? nudge : 0),
+                                            fare: fares.randomElement(using: &random)!))
                 }
             }
             for sort in SortOrder.allCases {
                 for arriveBy in [false, true] {
                     let ranked = JourneyRanker.rank(journeys, arriveBy: arriveBy, sort: sort)
                     checkHonest(ranked, arriveBy: arriveBy, "round \(round), \(sort), arrive by \(arriveBy)")
+                    checkFaresOnlyBreakTies(ranked, from: journeys, arriveBy: arriveBy, sort: sort, "round \(round), \(sort), arrive by \(arriveBy)")
                     fareTies += (ranked.top + ranked.more).filter { $0.reasons.contains { if case .cheaper = $0 { true } else { false } } }.count
                 }
             }
@@ -226,6 +254,19 @@ struct RankingHonestyTests {
             #expect(cards.map(\.journey.id) == [sooner.id, cheaper.id], "\(sort)")
             #expect(cards.last?.note == "+1\u{00A0}min", "\(sort)")
         }
+    }
+
+    @Test func aFareNeverMovesARoutePastAnother() {
+        // A and B are tied (12:38, 30 seconds' walking apart) and B is cheaper, but W sits between
+        // them: it gets in at 12:40 and walks 2.5 minutes less. Putting B above A would mean moving
+        // B past W, or W past A, and a fare decides only between routes nothing else tells apart.
+        let a = journey([Ride(line: "Jubilee", minutes: 28)], walk: 10, fare: "£7.00")
+        let w = journey([Ride(line: "Northern", minutes: 33.25)], walk: 7.5, fare: "£3.10")
+        let b = journey([Ride(line: "Victoria", minutes: 28)], walk: 10.5, fare: "£2.80")
+        let ranked = JourneyRanker.rank([b, w, a], arriveBy: false)
+        #expect(ranked.top.map(\.journey.id) == [a.id, w.id, b.id])
+        #expect(ranked.top.map(\.note) == [nil, "+2\u{00A0}min, less walking", nil])
+        checkHonest(ranked, arriveBy: false, "a fare tie with a route between")
     }
 
     @Test func anUnknownFareSaysNothing() {

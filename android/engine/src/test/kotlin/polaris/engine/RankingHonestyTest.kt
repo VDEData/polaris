@@ -45,22 +45,21 @@ class RankingHonestyTest {
         val firstStopped = order.indexOfFirst { it.journey.isBlocked }
         if (firstStopped >= 0) assertTrue(order.drop(firstStopped).all { it.journey.isBlocked }, comment)
         val running = order.filter { !it.journey.isBlocked }
+        // The card below each one on its own list: a fare speaks only of that one.
+        val next = listOf(ranked.top, ranked.more).flatMap { list -> list.zipWithNext { upper, lower -> upper.journey.id to lower.journey } }.toMap()
         running.forEachIndexed { i, card ->
-            val below = running.drop(i + 1).map { it.journey }
             val sooner = running.drop(i + 1).filter { JourneyRanker.shownSooner(it.journey, card.journey, arriveBy) }
             if (sooner.isNotEmpty()) {
                 assertTrue(card.reasons.isNotEmpty(), "$comment: ${card.journey.routeSignature} above a sooner route, no reason")
                 assertNotNull(card.note, comment)
             }
             for (reason in card.reasons) {
-                assertTrue(isTrue(reason, card.journey, sooner.map { it.journey }, below, arriveBy), "$comment: ${card.journey.routeSignature} says \"${reason.text}\"")
+                assertTrue(isTrue(reason, card.journey, sooner.map { it.journey }, next[card.journey.id], arriveBy), "$comment: ${card.journey.routeSignature} says \"${reason.text}\"")
             }
-            // A fare only breaks a tie, and then the cheaper goes first.
-            for (other in below.filter { isTied(card.journey, it, arriveBy) }) {
-                val mine = JourneyRanker.pence(card.journey.fare) ?: continue
-                val theirs = JourneyRanker.pence(other.fare) ?: continue
-                assertTrue(mine <= theirs, "$comment: ${card.journey.routeSignature} above a tied, cheaper route")
-            }
+        }
+        // Tied neighbours on a list go cheaper first.
+        for (list in listOf(ranked.top, ranked.more)) for ((upper, lower) in list.zipWithNext()) {
+            assertNull(saving(lower.journey, upper.journey, arriveBy), "$comment: ${upper.journey.routeSignature} above a tied, cheaper neighbour")
         }
         val reference = (if (arriveBy) running.maxOfOrNull { it.journey.departure } else running.minOfOrNull { it.journey.arrival }) ?: return
         for (card in running) {
@@ -73,19 +72,41 @@ class RankingHonestyTest {
 
     private fun delayedLines(journey: Journey): Set<String> = (JourneyRanker.delays(journey) as? RouteReason.Delays)?.lines?.toSet() ?: emptySet()
 
-    /** Nothing on the cards tells them apart: the same time shown, and no reason either way. */
+    /** Nothing on the cards tells them apart: both running, the same time shown, and no reason either way. (Routes that aren't running say nothing, a fare included.) */
     private fun isTied(a: Journey, b: Journey, arriveBy: Boolean): Boolean {
         fun shown(j: Journey) = JourneyRanker.minute(if (arriveBy) j.departure else j.arrival)
-        return shown(a) == shown(b) && JourneyRanker.reasons(a, b, arriveBy).isEmpty() && JourneyRanker.reasons(b, a, arriveBy).isEmpty()
+        return !a.isBlocked && !b.isBlocked && shown(a) == shown(b) && JourneyRanker.reasons(a, b, arriveBy).isEmpty() && JourneyRanker.reasons(b, a, arriveBy).isEmpty()
     }
 
-    /** What a reason says holds: of the card itself, and against a route below it the clock shows sooner (for a fare, one it's tied with). */
-    private fun isTrue(reason: RouteReason, a: Journey, below: List<Journey>, all: List<Journey>, arriveBy: Boolean): Boolean = when (reason) {
-        is RouteReason.Cheaper -> all.filter { isTied(a, it, arriveBy) }.mapNotNull { b ->
-            val mine = JourneyRanker.pence(a.fare)
-            val theirs = JourneyRanker.pence(b.fare)
-            if (mine != null && theirs != null && theirs > mine) theirs - mine else null
-        }.minOrNull() == reason.pence
+    /** How much less `a` costs than `b` when they're tied and both fares are known. */
+    private fun saving(a: Journey, b: Journey, arriveBy: Boolean): Int? {
+        if (!isTied(a, b, arriveBy)) return null
+        val mine = JourneyRanker.pence(a.fare) ?: return null
+        val theirs = JourneyRanker.pence(b.fare) ?: return null
+        return if (theirs > mine) theirs - mine else null
+    }
+
+    /**
+     * A fare only swaps routes nothing else tells apart. Ranked again without fares, every route is
+     * on the same list, and any two the fares put the other way round are tied, the cheaper first.
+     */
+    private fun checkFaresOnlyBreakTies(ranked: JourneyRanker.Ranked, journeys: List<Journey>, arriveBy: Boolean, sort: SortOrder, comment: String) {
+        val fareless = JourneyRanker.rank(journeys.map { it.copy(fare = null) }, arriveBy, sort)
+        for ((list, plain) in listOf(ranked.top to fareless.top, ranked.more to fareless.more)) {
+            assertEquals(plain.map { it.journey.id }.toSet(), list.map { it.journey.id }.toSet(), comment)
+            val place = plain.mapIndexed { i, option -> option.journey.id to i }.toMap()
+            list.forEachIndexed { i, upper ->
+                for (lower in list.drop(i + 1)) {
+                    if ((place[upper.journey.id] ?: 0) <= (place[lower.journey.id] ?: 0)) continue
+                    assertNotNull(saving(upper.journey, lower.journey, arriveBy), "$comment: a fare moved ${upper.journey.routeSignature} above ${lower.journey.routeSignature}")
+                }
+            }
+        }
+    }
+
+    /** What a reason says holds: of the card itself, and against a route below it the clock shows sooner (for a fare, the next card on its list, which it's tied with). */
+    private fun isTrue(reason: RouteReason, a: Journey, below: List<Journey>, next: Journey?, arriveBy: Boolean): Boolean = when (reason) {
+        is RouteReason.Cheaper -> next?.let { saving(a, it, arriveBy) } == reason.pence
         is RouteReason.Delays -> delayedLines(a).containsAll(reason.lines)
         is RouteReason.Avoids -> delayedLines(a).none { it in reason.lines } && below.any { delayedLines(it).containsAll(reason.lines) }
         is RouteReason.LessOf -> delayedLines(a).containsAll(reason.lines) &&
@@ -116,15 +137,21 @@ class RankingHonestyTest {
                 val leaves = random.nextInt(0, 21) + random.nextInt(0, 60) / 60.0
                 val walk = random.nextInt(0, 16).toDouble()
                 journeys += journey(rides, leaves = leaves, walk = walk, fare = fares[random.nextInt(fares.size)])
-                // Sometimes a twin on other lines at the same times: a tie only a fare can break.
+                // Sometimes a twin on other lines, up to 40 seconds apart on the leave time or the walk:
+                // usually a tie only a fare can break, scored a little differently so that other
+                // routes can fall between the two.
                 if (random.nextInt(4) == 0) {
                     val twin = rides.map { it.copy(line = it.line + " twin") }
-                    journeys += journey(twin, leaves = leaves, walk = walk, fare = fares[random.nextInt(fares.size)])
+                    val nudge = random.nextInt(0, 41) / 60.0
+                    val onWalk = random.nextBoolean()
+                    journeys += journey(twin, leaves = leaves + if (onWalk) 0.0 else nudge, walk = walk + if (onWalk) nudge else 0.0,
+                        fare = fares[random.nextInt(fares.size)])
                 }
             }
             for (sort in SortOrder.entries) for (arriveBy in listOf(false, true)) {
                 val ranked = JourneyRanker.rank(journeys, arriveBy, sort)
                 checkHonest(ranked, arriveBy, "round $round, $sort, arrive by $arriveBy")
+                checkFaresOnlyBreakTies(ranked, journeys, arriveBy, sort, "round $round, $sort, arrive by $arriveBy")
                 fareTies += (ranked.top + ranked.more).count { card -> card.reasons.any { it is RouteReason.Cheaper } }
             }
         }
@@ -175,6 +202,19 @@ class RankingHonestyTest {
             assertEquals(listOf(sooner.id, cheaper.id), cards.map { it.journey.id }, "$sort")
             assertEquals("+1${nbsp}min", cards.last().note, "$sort")
         }
+    }
+
+    @Test fun aFareNeverMovesARoutePastAnother() {
+        // A and B are tied (12:38, 30 seconds' walking apart) and B is cheaper, but W sits between
+        // them: it gets in at 12:40 and walks 2.5 minutes less. Putting B above A would mean moving
+        // B past W, or W past A, and a fare decides only between routes nothing else tells apart.
+        val a = journey(listOf(Ride("Jubilee", 28.0)), walk = 10.0, fare = "£7.00")
+        val w = journey(listOf(Ride("Northern", 33.25)), walk = 7.5, fare = "£3.10")
+        val b = journey(listOf(Ride("Victoria", 28.0)), walk = 10.5, fare = "£2.80")
+        val ranked = JourneyRanker.rank(listOf(b, w, a), false)
+        assertEquals(listOf(a.id, w.id, b.id), ranked.top.map { it.journey.id })
+        assertEquals(listOf(null, "+2${nbsp}min, less walking", null), ranked.top.map { it.note })
+        checkHonest(ranked, false, "a fare tie with a route between")
     }
 
     @Test fun anUnknownFareSaysNothing() {

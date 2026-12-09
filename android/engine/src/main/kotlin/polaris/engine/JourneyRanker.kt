@@ -215,7 +215,7 @@ sealed interface RouteReason {
         override val text get() = "less of the ${join(lines)} $word"
     }
 
-    /** Costs this much less than a route below it that nothing else on the cards tells apart. */
+    /** Costs this much less than the next route on its list, which nothing else on the cards tells apart. */
     data class Cheaper(val pence: Int) : RouteReason {
         override val text get() = "${money(pence)} cheaper"
     }
@@ -338,13 +338,10 @@ object JourneyRanker {
 
     /**
      * `a` can't sit above `b`: `b`'s card shows a sooner time and the screen has no reason to give
-     * for `a` coming first, or nothing on the cards tells them apart and `b` costs less.
+     * for `a` coming first.
      */
-    fun mustFollow(a: Journey, b: Journey, arriveBy: Boolean): Boolean {
-        if (a.isBlocked || b.isBlocked) return false
-        if (shownSooner(b, a, arriveBy)) return reasons(a, b, arriveBy).isEmpty()
-        return saving(b, a, arriveBy) != null
-    }
+    fun mustFollow(a: Journey, b: Journey, arriveBy: Boolean): Boolean =
+        !a.isBlocked && !b.isBlocked && shownSooner(b, a, arriveBy) && reasons(a, b, arriveBy).isEmpty()
 
     /**
      * Nothing on the cards tells `a` and `b` apart: the same time shown, and no reason either way.
@@ -362,11 +359,10 @@ object JourneyRanker {
     }
 
     /**
-     * Nothing sits above a route whose card shows a sooner time unless the screen can say why, or
-     * above one it's tied with that costs less: a card under "more" that has to come before one on
-     * top joins the top, and each list then keeps its order except where a later card has to move
-     * up. (Each such move goes towards a sooner shown time, or the same time and a lower fare, so
-     * they can't go round in a circle.)
+     * Nothing sits above a route whose card shows a sooner time unless the screen can say why: a
+     * card under "more" that has to come before one on top joins the top, and each list then
+     * keeps its order except where a later card has to move up. (Each such move goes towards a
+     * sooner shown time, so they can't go round in a circle.) Last, fares break ties.
      */
     fun honour(ranked: Ranked, arriveBy: Boolean): Ranked {
         val top = ranked.top.toMutableList()
@@ -376,7 +372,27 @@ object JourneyRanker {
             if (i < 0) break
             top += more.removeAt(i)
         }
-        return ranked.copy(top = settled(top, arriveBy), more = settled(more, arriveBy))
+        return ranked.copy(top = cheaperFirst(settled(top, arriveBy), arriveBy), more = cheaperFirst(settled(more, arriveBy), arriveBy))
+    }
+
+    /**
+     * Where two neighbours on a list are tied, the cheaper known fare goes first. Only neighbours
+     * swap, so a fare never moves a route past any other: a tie with a route between stays as it is.
+     * (Each swap puts one tied pair cheaper first and leaves every other pair as it was, so it ends.)
+     */
+    fun cheaperFirst(options: List<RouteOption>, arriveBy: Boolean): List<RouteOption> {
+        val list = options.toMutableList()
+        var swapped = true
+        while (swapped) {
+            swapped = false
+            for (i in 0 until list.size - 1) {
+                if (saving(list[i + 1].journey, list[i].journey, arriveBy) != null) {
+                    list[i] = list[i + 1].also { list[i + 1] = list[i] }
+                    swapped = true
+                }
+            }
+        }
+        return list
     }
 
     /** The same cards, each as early as it was, after every card it has to follow. */
@@ -418,8 +434,9 @@ object JourneyRanker {
             ) {
                 why = mutableListOf(delays)
             }
-            // A fare decided the order against a route below that nothing else tells apart.
-            order.drop(index + 1).mapNotNull { saving(journey, it.journey, arriveBy) }.minOrNull()?.let { why += RouteReason.Cheaper(it) }
+            // A fare put it above the next route on its list, which nothing else tells apart.
+            val next = if (index < ranked.top.size) ranked.top.getOrNull(index + 1) else ranked.more.getOrNull(index - ranked.top.size + 1)
+            next?.let { saving(journey, it.journey, arriveBy) }?.let { why += RouteReason.Cheaper(it) }
             option.copy(minutesLater = minutesLater, reasons = why)
         }
         return ranked.copy(top = filled.take(ranked.top.size), more = filled.drop(ranked.top.size))

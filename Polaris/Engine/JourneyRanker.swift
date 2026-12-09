@@ -97,7 +97,7 @@ struct RouteOption: Identifiable, Hashable, Sendable {
     var minutesLater = 0
     /// Why it sits where it does when the times alone don't say: what it has over a route below
     /// it that arrives sooner, the delays that put it below one arriving later, or the fare that
-    /// put it above one nothing else tells apart.
+    /// put it above the next route on its list, which nothing else tells apart.
     var reasons: [RouteReason] = []
     /// Arriving by a time, "+N min" reads "leave N min earlier".
     var arriveBy = false
@@ -134,7 +134,7 @@ enum RouteReason: Hashable, Sendable {
     case lessOf(lines: [String], word: String)
     /// This route rides these lines, which TfL reports delayed or disrupted.
     case delays(lines: [String], word: String)
-    /// Costs this much less than a route below it that nothing else on the cards tells apart.
+    /// Costs this much less than the next route on its list, which nothing else on the cards tells apart.
     case cheaper(pence: Int)
 
     var text: String {
@@ -257,11 +257,9 @@ enum JourneyRanker {
     }
 
     /// `a` can't sit above `b`: `b`'s card shows a sooner time and the screen has no reason to give
-    /// for `a` coming first, or nothing on the cards tells them apart and `b` costs less.
+    /// for `a` coming first.
     static func mustFollow(_ a: Journey, _ b: Journey, arriveBy: Bool) -> Bool {
-        guard !a.isBlocked, !b.isBlocked else { return false }
-        if shownSooner(b, than: a, arriveBy: arriveBy) { return reasons(a, over: b, arriveBy: arriveBy).isEmpty }
-        return saving(b, over: a, arriveBy: arriveBy) != nil
+        !a.isBlocked && !b.isBlocked && shownSooner(b, than: a, arriveBy: arriveBy) && reasons(a, over: b, arriveBy: arriveBy).isEmpty
     }
 
     /// Nothing on the cards tells `a` and `b` apart: the same time shown, and no reason either way.
@@ -277,17 +275,32 @@ enum JourneyRanker {
         return theirs - mine
     }
 
-    /// Nothing sits above a route whose card shows a sooner time unless the screen can say why, or
-    /// above one it's tied with that costs less: a card under "more" that has to come before one on
-    /// top joins the top, and each list then keeps its order except where a later card has to move
-    /// up. (Each such move goes towards a sooner shown time, or the same time and a lower fare, so
-    /// they can't go round in a circle.)
+    /// Nothing sits above a route whose card shows a sooner time unless the screen can say why: a
+    /// card under "more" that has to come before one on top joins the top, and each list then
+    /// keeps its order except where a later card has to move up. (Each such move goes towards a
+    /// sooner shown time, so they can't go round in a circle.) Last, fares break ties.
     static func honour(_ ranked: inout Ranked, arriveBy: Bool) {
         while let i = ranked.more.firstIndex(where: { option in ranked.top.contains { mustFollow($0.journey, option.journey, arriveBy: arriveBy) } }) {
             ranked.top.append(ranked.more.remove(at: i))
         }
-        ranked.top = settled(ranked.top, arriveBy: arriveBy)
-        ranked.more = settled(ranked.more, arriveBy: arriveBy)
+        ranked.top = cheaperFirst(settled(ranked.top, arriveBy: arriveBy), arriveBy: arriveBy)
+        ranked.more = cheaperFirst(settled(ranked.more, arriveBy: arriveBy), arriveBy: arriveBy)
+    }
+
+    /// Where two neighbours on a list are tied, the cheaper known fare goes first. Only neighbours
+    /// swap, so a fare never moves a route past any other: a tie with a route between stays as it is.
+    /// (Each swap puts one tied pair cheaper first and leaves every other pair as it was, so it ends.)
+    static func cheaperFirst(_ options: [RouteOption], arriveBy: Bool) -> [RouteOption] {
+        var options = options
+        var swapped = true
+        while swapped {
+            swapped = false
+            for i in options.indices.dropLast() where saving(options[i + 1].journey, over: options[i].journey, arriveBy: arriveBy) != nil {
+                options.swapAt(i, i + 1)
+                swapped = true
+            }
+        }
+        return options
     }
 
     /// The same cards, each as early as it was, after every card it has to follow.
@@ -307,7 +320,7 @@ enum JourneyRanker {
         let shown = (ranked.top + ranked.more).filter { !$0.journey.isBlocked }.map(\.journey)
         guard let reference = arriveBy ? shown.map(\.departure).max() : shown.map(\.arrival).min() else { return }
         let order = ranked.top + ranked.more
-        func fill(_ option: inout RouteOption, at index: Int) {
+        func fill(_ option: inout RouteOption, at index: Int, next: RouteOption?) {
             guard !option.journey.isBlocked else { return }
             let journey = option.journey
             // Between the clock times the cards show (to the minute, seconds dropped), so "+7 min"
@@ -326,14 +339,20 @@ enum JourneyRanker {
                option.minutesLater > 0 || order[..<index].contains(where: { shownSooner(journey, than: $0.journey, arriveBy: arriveBy) }) {
                 reasons = [delays]
             }
-            // A fare decided the order against a route below that nothing else tells apart.
-            if let least = order[(index + 1)...].compactMap({ saving(journey, over: $0.journey, arriveBy: arriveBy) }).min() {
-                reasons.append(.cheaper(pence: least))
+            // A fare put it above the next route on its list, which nothing else tells apart.
+            if let next, let saved = saving(journey, over: next.journey, arriveBy: arriveBy) {
+                reasons.append(.cheaper(pence: saved))
             }
             option.reasons = reasons
         }
-        for i in ranked.top.indices { fill(&ranked.top[i], at: i) }
-        for i in ranked.more.indices { fill(&ranked.more[i], at: ranked.top.count + i) }
+        for i in ranked.top.indices {
+            let next = i + 1 < ranked.top.count ? ranked.top[i + 1] : nil
+            fill(&ranked.top[i], at: i, next: next)
+        }
+        for i in ranked.more.indices {
+            let next = i + 1 < ranked.more.count ? ranked.more[i + 1] : nil
+            fill(&ranked.more[i], at: ranked.top.count + i, next: next)
+        }
     }
 
     /// A fare in pence, when it's in pounds ("£2.80"); nil for anything else, which is never compared.
