@@ -51,6 +51,17 @@ struct Place: Codable, Hashable, Sendable, Identifiable {
     var coordinate: Coordinate
     /// Resolved from GPS at search time rather than picked from search.
     var isCurrentLocation = false
+    /// A station's lines, as search showed them, so a saved Canary Wharf still says which one.
+    /// Optional: places saved before stations had lines decode without it.
+    var lines: [Line]?
+
+    /// One line (or kind of train) calling at a station: "Jubilee" on the Underground, "DLR".
+    struct Line: Codable, Hashable, Sendable {
+        var mode: LegMode
+        var name: String
+
+        var color: RGB? { LineColors.color(line: name, mode: mode) }
+    }
 
     static func currentLocation(_ coordinate: Coordinate) -> Place {
         Place(name: "Current Location", coordinate: coordinate, isCurrentLocation: true)
