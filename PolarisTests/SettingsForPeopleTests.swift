@@ -123,7 +123,7 @@ struct SettingsForPeopleTests {
     @Test func everyReasonHasWordsAndAFix() {
         for b in [AlertBlocker.keychainUnreadable, .noServer, .refused, .unreachable, .notificationsOff] {
             #expect(!b.title.isEmpty && !b.detail.isEmpty && !b.fixTitle.isEmpty)
-            #expect(!b.title.contains("—") && !b.detail.contains("—"))
+            #expect(!b.title.contains("\u{2014}") && !b.detail.contains("\u{2014}"))
         }
     }
 
