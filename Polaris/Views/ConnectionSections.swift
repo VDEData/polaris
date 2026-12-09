@@ -46,6 +46,9 @@ enum SetupItem {
 
 /// Google, TfL, the alerts server and the Transitous contact, as Form sections.
 struct ConnectionSections: View {
+    /// Their one name, in Settings (a page of its own) and in the setup step's words.
+    static let title = "Your own keys and server"
+
     @Environment(AppSettings.self) private var settings
     var draft: AlertServerDraft
     var focus: FocusState<String?>.Binding
@@ -79,6 +82,23 @@ struct ConnectionSections: View {
         } header: {
             Text(SetupItem.contact.title)
         } footer: { SetupItem.contact.footer }
+    }
+}
+
+/// Keys and an alerts server of your own, on a page of their own off Settings' list: someone
+/// using what's built into the app never needs to open it. A server typed but not applied is
+/// dropped on leaving, as on the alerts server's own page.
+struct OwnServerPage: View {
+    @State private var draft = AlertServerDraft()
+    @FocusState private var focus: String?
+
+    var body: some View {
+        Form { ConnectionSections(draft: draft, focus: $focus) }
+            .listSectionSpacing(.compact)
+            .navigationTitle(ConnectionSections.title)
+            .navigationBarTitleDisplayMode(.inline)
+            // Typing, it stays a sheet across a fold, as Settings does.
+            .keepsSheetWhenUnfolded(focus != nil)
     }
 }
 

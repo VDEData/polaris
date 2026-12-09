@@ -53,8 +53,21 @@ final class AlertStore {
     /// The server in use: one entered in Settings (Keychain), else the one built in. Nil until
     /// the Keychain could be read: a locked phone means wait, never another server.
     private(set) var server: AlertServer?
-    private var serverLoaded = false
+    /// False while the Keychain couldn't be read: alerts wait rather than guess a server.
+    private(set) var serverLoaded = false
     var isConfigured: Bool { server != nil }
+    /// What the server in use did with the last request this phone sent it; nil until one is sent.
+    private(set) var reach: Reach?
+    private var serverCheckedAt: Date?
+
+    /// Whether a server answered: it did, it refused the token, or nothing came back.
+    enum Reach: Equatable, Sendable { case answered, refused, unreachable }
+
+    /// Why alerts can't work now, if they can't: shown beside "Add a line" with its fix.
+    var blocker: AlertBlocker? {
+        AlertBlocker.current(serverLoaded: serverLoaded, hasServer: server != nil, reach: reach,
+                             notifications: permission?.authorizationStatus)
+    }
     /// An address entered in Settings, even one that doesn't pass (then alerts are off).
     private(set) var enteredURL = ""
 
@@ -163,6 +176,8 @@ final class AlertStore {
         enteredURL = url
         server = next
         registered = nil
+        reach = nil
+        serverCheckedAt = nil
         status = [:]
         checkedAt = nil
         statusProblem = nil
@@ -289,6 +304,30 @@ final class AlertStore {
         await task.value
     }
 
+    /// With no lines yet nothing else is sent, so Alerts asks once whether the server answers and
+    /// takes the token: one status request for no alerts, which the server answers without asking
+    /// TfL. At most once a minute unless `force`; never with lines (their status check tells).
+    func checkServer(force: Bool = false) async {
+        guard alerts.isEmpty, let server = currentServer() else { return }
+        if !force, let serverCheckedAt, Date.now.timeIntervalSince(serverCheckedAt) < 60 { return }
+        serverCheckedAt = .now
+        struct Body: Encodable { var alerts: [RouteAlert.Wire]; var timeZone: String }
+        guard let body = try? JSONEncoder().encode(Body(alerts: [], timeZone: TimeZone.current.identifier)) else { return }
+        _ = try? await send("POST", path: "status", body: body, to: server)
+    }
+
+    /// "Try again" beside a problem: reads the Keychain again, then asks the server once more.
+    func retry() async {
+        if !serverLoaded { loadServer() }
+        guard currentServer() != nil else { return }
+        if alerts.isEmpty {
+            await checkServer(force: true)
+        } else {
+            sync()
+            await refreshStatus(force: true)
+        }
+    }
+
     // MARK: Server
 
     enum AlertError: Error { case server(String), keychainLocked, tooLarge }
@@ -307,9 +346,16 @@ final class AlertStore {
         if path.hasPrefix("devices/") { request.setValue(try deviceSecret(for: server), forHTTPHeaderField: "X-Device-Secret") }
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(HTTP.userAgent, forHTTPHeaderField: "User-Agent")
-        let (data, response) = try await deps.transport(request)
-        guard data.count <= Self.maxResponse else { throw AlertError.tooLarge }   // for any transport
+        let data: Data, response: URLResponse
+        do {
+            (data, response) = try await deps.transport(request)
+        } catch {
+            if !(error is CancellationError), (error as? URLError)?.code != .cancelled { noteReach(.unreachable, from: server) }
+            throw error
+        }
         let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+        noteReach(code == 401 || code == 403 ? .refused : .answered, from: server)
+        guard data.count <= Self.maxResponse else { throw AlertError.tooLarge }   // for any transport
         guard (200..<300).contains(code) else {
             struct Problem: Decodable { var error: String?; var reason: String? }
             let problem = try? JSONDecoder().decode(Problem.self, from: data)
@@ -318,6 +364,11 @@ final class AlertStore {
             throw AlertError.server(String(said.prefix(200)))
         }
         return data
+    }
+
+    /// Only the server in use counts: leaving an old one says nothing about the new.
+    private func noteReach(_ reach: Reach, from server: AlertServer) {
+        if server == self.server { self.reach = reach }
     }
 }
 

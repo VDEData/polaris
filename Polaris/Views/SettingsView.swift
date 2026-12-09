@@ -6,10 +6,6 @@ struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.paneClose) private var paneClose
     @State private var picking: SavedSlot?
-    /// A key field being typed into.
-    @FocusState private var editingKey: String?
-    /// The alerts server as typed; closing Settings without "Use this server" drops it.
-    @State private var serverDraft = AlertServerDraft()
 
     enum SavedSlot: String, Identifiable {
         case home = "Home", work = "Work"
@@ -18,7 +14,7 @@ struct SettingsView: View {
 
     var body: some View {
         NavigationStack {
-            settingsForm.keepsSheetWhenUnfolded(editingKey != nil)
+            settingsForm
         }
     }
 
@@ -45,8 +41,9 @@ struct SettingsView: View {
                     NavigationLink {
                         RouteSourcesView()
                     } label: {
+                        // Only sources a search would ask: Google without a key isn't on.
                         SettingsRow("Route sources", symbol: "arrow.triangle.branch", color: .teal,
-                                    value: "\(ProviderID.allCases.filter(settings.isEnabled).count) on")
+                                    value: settings.sourcesOnText(allowance: GoogleUsage.shared.allowance, now: .now))
                     }
                 }
 
@@ -55,7 +52,15 @@ struct SettingsView: View {
                     savedRow(.work, place: places.work)
                 }
 
-                ConnectionSections(draft: serverDraft, focus: $editingKey)
+                // Keys and an alerts server for people who build Polaris themselves, off the
+                // main list: what's built into the app needs none of it.
+                Section {
+                    NavigationLink {
+                        OwnServerPage()
+                    } label: {
+                        SettingsRow(ConnectionSections.title, symbol: "key.fill", color: .gray)
+                    }
+                }
 
                 Section("Data") {
                     // The credits each source's terms ask for. Markdown, so the links can be tapped.
@@ -168,15 +173,24 @@ struct RouteSourcesView: View {
         Form {
             Section {
                 ForEach(ProviderID.allCases, id: \.self) { provider in
-                    Toggle(isOn: Binding(get: { settings.isEnabled(provider) }, set: { settings.setEnabled(provider, $0) })) {
+                    let state = settings.sourceState(provider, allowance: GoogleUsage.shared.allowance, now: .now)
+                    // Without a key Google can't be asked, so its switch shows off and can't be
+                    // moved; it comes back as it was once a key is set.
+                    let needsKey = state == .cantRun(SourceState.needsKey)
+                    Toggle(isOn: Binding(get: { settings.isEnabled(provider) && !needsKey }, set: { settings.setEnabled(provider, $0) })) {
                         Label {
                             Text(provider.name)
-                            if let note = note(provider) {
-                                Text(note).foregroundStyle(provider == .google ? Theme.warning : .secondary)
+                            if let note = note(provider, state) {
+                                Text(note).foregroundStyle(state == .on ? AnyShapeStyle(.secondary) : AnyShapeStyle(Theme.warning))
                             }
                         } icon: {
                             SettingsIcon(symbol: Self.symbol(provider), color: Theme.color(provider))
                         }
+                    }
+                    .disabled(needsKey)
+                    if needsKey {
+                        NavigationLink("Add a Google key") { OwnServerPage() }
+                            .foregroundStyle(Theme.tint)
                     }
                 }
             }
@@ -198,14 +212,11 @@ struct RouteSourcesView: View {
         .navigationBarTitleDisplayMode(.inline)
     }
 
-    /// Only what a person couldn't guess: Google needs a key until one is set; Apple gives a time,
-    /// not a route.
-    private func note(_ provider: ProviderID) -> String? {
-        switch provider {
-        case .google: settings.isEnabled(.google) && settings.googleKey == nil ? "No key set, so not asked" : nil
-        case .apple: "Estimate only"
-        case .tfl, .transitous: nil
-        }
+    /// Only what a person couldn't guess: why a source that's on won't be asked (Google with no
+    /// key, or none of its free allowance left); Apple gives a time, not a route.
+    private func note(_ provider: ProviderID, _ state: SourceState) -> String? {
+        if case .cantRun(let why) = state { return why }
+        return provider == .apple ? "Estimate only" : nil
     }
 
     /// What each source gives, as a symbol: routes, the Underground, timetables, a time.

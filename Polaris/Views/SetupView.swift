@@ -1,7 +1,8 @@
 import SwiftUI
 
 /// Shown once, to a new install: Polaris works with nothing set, and each optional key says
-/// what it adds and where to get it. The same sections as Settings, where all of it can change.
+/// what it adds and where to get it. The same sections as Settings' "Your own keys and server"
+/// page, where all of it can change.
 struct SetupView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.paneClose) private var paneClose
@@ -18,7 +19,8 @@ struct SetupView: View {
                             FractalStar(size: 28)
                             Text("Welcome to Polaris").font(.title2.weight(.semibold)).foregroundStyle(Theme.ink)
                         }
-                        Text("Everything here is optional.")
+                        // Where the same items live afterwards, by the same name.
+                        Text("Everything here is optional. It's in Settings too, under \(ConnectionSections.title).")
                             .foregroundStyle(.secondary)
                     }
                     .font(.subheadline)
