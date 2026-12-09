@@ -83,12 +83,16 @@ struct JourneyRankerTests {
         #expect(ranked.top[0].otherDepartures == [t0 + 300, t0 + 600])
     }
 
-    @Test func cardCreditsEverySourceThatFoundTheLines() {
+    /// The badges match the journey page's "Found by": a later run another source found folds into
+    /// the card's other departures without adding its badge.
+    @Test func cardCreditsTheSourcesOfTheDepartureItShows() {
         var google = journey(["Northern", "DLR"], arrives: 29)
         google.sources = [SourceTag(provider: .google, variant: "Fastest")]
         var transitous = journey(["Northern", "DLR"], leaves: 8, arrives: 37)
         transitous.sources = [SourceTag(provider: .transitous, variant: "Fastest")]
-        #expect(JourneyRanker.rank([google, transitous], arriveBy: false).top.first?.providers == [.google, .transitous])
+        let card = JourneyRanker.rank([google, transitous], arriveBy: false).top.first
+        #expect(card?.providers == [.google])
+        #expect(card?.providers == card?.journey.providers)
     }
 
     @Test func farSlowerRoutesFoldAway() {
