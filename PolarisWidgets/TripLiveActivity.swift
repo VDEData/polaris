@@ -26,7 +26,7 @@ struct TripLiveActivity: Widget {
                 DynamicIslandExpandedRegion(.trailing) {
                     VStack(alignment: .trailing, spacing: 0) {
                         Text(state.countdownLabel).font(.caption2).foregroundStyle(.secondary)
-                        Countdown(to: state.countdownTo)
+                        Countdown(to: state.countdownTo, showsTime: state.isArrived)
                             .font(.title3.weight(.semibold))
                             .lineLimit(1)
                     }
@@ -64,7 +64,7 @@ struct TripLiveActivity: Widget {
             } compactLeading: {
                 StepIcon(state: state, size: 22)
             } compactTrailing: {
-                Countdown(to: state.countdownTo)
+                Countdown(to: state.countdownTo, showsTime: state.isArrived)
                     .font(.footnote.weight(.semibold))
                     .frame(maxWidth: 52)
             } minimal: {
@@ -73,6 +73,11 @@ struct TripLiveActivity: Widget {
             .keylineTint(Palette.gold)
         }
     }
+}
+
+extension TripActivityAttributes.ContentState {
+    /// The trip is over: Go sets this label only on arriving (`LiveTrip.activityState`).
+    var isArrived: Bool { countdownLabel == "Arrived" }
 }
 
 /// The app's star-atlas colours (`Theme`), by day and by night.
@@ -128,7 +133,7 @@ private struct LockScreenTrip: View {
                 // together they say whether to run or there's time for a coffee.
                 VStack(alignment: .trailing, spacing: 0) {
                     Text(state.countdownLabel).font(.caption).foregroundStyle(Palette.ink.opacity(0.65))
-                    Countdown(to: state.countdownTo).font(.title3.weight(.semibold))
+                    Countdown(to: state.countdownTo, showsTime: state.isArrived).font(.title3.weight(.semibold))
                     if !isStale, let cost = state.missCostText {
                         Text("If missed").font(.caption).foregroundStyle(Palette.ink.opacity(0.65)).padding(.top, 3)
                         Text(cost)
@@ -177,13 +182,14 @@ private struct StepIcon: View {
 }
 
 /// Counts down to a time, then holds at zero instead of counting up. More than an hour off it
-/// says the time ("09:12"), as a timer would read "1:12:40"; long past (arrived) it says when.
+/// says the time ("09:12"), as a timer would read "1:12:40"; once you've arrived, when.
 private struct Countdown: View {
     var to: Date
+    var showsTime = false
 
     var body: some View {
         let left = to.timeIntervalSinceNow
-        if left > 60 * 60 || left < -60 {
+        if showsTime || left > 60 * 60 {
             Text(to, format: .dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits))
                 .monospacedDigit()
         } else if left > 0 {

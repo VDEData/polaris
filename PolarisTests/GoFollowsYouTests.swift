@@ -145,6 +145,65 @@ struct GoFollowsYouTests {
         #expect(trip.yourDeparture?.expected == Self.at("06:44:00"))
     }
 
+    /// Missed one (seen), then the next leaves with nothing new from the phone: Go asks about that
+    /// one, and the card, the step, the Lock Screen and the tap all agree on it.
+    @Test func afterAMissTheNextOneIsAskedAboutTheSameWayEverywhere() throws {
+        let journey = T.bakerloo
+        let drive = T.Drive(journey, at: Self.at("06:38:00"), boards: T.bakerlooBoards(journey), fix: T.paddington)
+        let trip = drive.trip!
+        drive.tick("06:38:00", at: T.paddington)
+        drive.tick("06:43:00", at: T.paddington)
+        #expect(trip.card?.title == "Missed the 06:41 Bakerloo")
+        drive.tick("06:46:00")
+        #expect(trip.gone?.departure == Self.at("06:44:00"))
+        #expect(!trip.missedRide)
+        let card = try #require(trip.card)
+        #expect(card.title == "Did you get on the 06:44?")
+        #expect(card.actions == [.boarded(journey.legs[1]), .missed])
+        #expect(trip.manualStep == nil)
+        #expect(trip.activityState().detail == "On the 06:44? Open Polaris to say")
+        drive.clock = Self.at("06:46:10")
+        trip.take(.boarded(journey.legs[1]))
+        #expect(trip.yourDeparture?.expected == Self.at("06:44:00"))
+    }
+
+    /// No taps at all, and no fix underground: seen at Paddington, then next out at Canary Wharf,
+    /// then at the door. Go follows from the fixes alone and arrives; it never offers "I've got
+    /// off" to someone it hasn't seen get on.
+    @Test func fixesAloneCarryTheTripThrough() {
+        let journey = T.bakerloo
+        let drive = T.Drive(journey, at: Self.at("06:30:00"), boards: T.bakerlooBoards(journey), fix: T.start)
+        let trip = drive.trip!
+        var steps: [LiveTrip.Step?] = []
+        drive.tick("06:30:00", at: T.start)
+        steps.append(trip.manualStep)
+        drive.tick("06:39:00", at: T.paddington)
+        #expect(trip.legIndex == 1)
+        steps.append(trip.manualStep)
+        drive.tick("06:43:00")
+        steps.append(trip.manualStep)
+        drive.tick("06:55:00")
+        #expect(trip.legIndex == 1)
+        steps.append(trip.manualStep)
+        drive.tick("07:16:00", at: T.canaryWharf)
+        #expect(trip.legIndex == 4 && trip.phase == .walking)
+        steps.append(trip.manualStep)
+        drive.tick("07:20:00", at: T.canadaSquare)
+        #expect(trip.arrived)
+        #expect(!steps.contains { if case .gotOff = $0 { true } else { false } })
+    }
+
+    /// A fix at a later station on the walk to the first one (a route that doubles back) isn't
+    /// taken as having got there: that ride hasn't left yet.
+    @Test func passingALaterStationEarlyIsNotGettingThere() {
+        let journey = T.bakerloo
+        let drive = T.Drive(journey, at: Self.at("06:30:00"), boards: T.bakerlooBoards(journey), fix: T.start)
+        let trip = drive.trip!
+        drive.tick("06:30:00", at: T.start)
+        drive.tick("06:31:00", at: T.bakerStreet)
+        #expect(trip.legIndex == 0)
+    }
+
     /// "I missed it", with no fix to see it by: the card says so, and with the 277 lost too
     /// (twenty minutes late) it's the event for a re-plan. One search, from Paddington, and the
     /// faster way is offered.
@@ -228,6 +287,47 @@ struct GoFollowsYouTests {
         #expect(card.detail == "Running late. Arrive 07:24, 4 min later.")
     }
 
+    /// Two stations of one name a street apart aren't a change (TfL's brackets tell them apart);
+    /// one station's lines by different names a short way apart are; nor is a bus.
+    @Test func whatCountsAsAChangeInsideAStation() {
+        let edgwareBakerloo = Coordinate(latitude: 51.5200, longitude: -0.1700)
+        let edgwareCircle = Coordinate(latitude: 51.5203, longitude: -0.1724)
+        let central = Coordinate(latitude: 51.5178, longitude: -0.0823)
+        let elizabeth = Coordinate(latitude: 51.5185, longitude: -0.0805)
+        let t = Self.at("08:00:00")
+        func trip(_ legs: [Leg]) -> LiveTrip {
+            T.Drive(Journey(departure: t, arrival: t.addingTimeInterval(3600), legs: legs, sources: [SourceTag(provider: .tfl, variant: "Fastest")]),
+                    at: t, boards: [:], fix: nil).trip
+        }
+        let edgware = trip([
+            Leg(mode: .tube, line: "Bakerloo", fromName: "Paddington", toName: "Edgware Road (Bakerloo) Underground Station",
+                departure: t, arrival: t.addingTimeInterval(120), path: [T.paddington, edgwareBakerloo]),
+            Leg(mode: .walk, fromName: "Edgware Road (Bakerloo) Underground Station", toName: "Edgware Road (Circle Line) Underground Station",
+                departure: t.addingTimeInterval(120), arrival: t.addingTimeInterval(420), path: [edgwareBakerloo, edgwareCircle]),
+            Leg(mode: .tube, line: "Circle", fromName: "Edgware Road (Circle Line) Underground Station", toName: "Baker Street",
+                departure: t.addingTimeInterval(600), arrival: t.addingTimeInterval(900), path: [edgwareCircle, T.bakerStreet]),
+        ])
+        #expect(!edgware.isChange(at: 1))
+        let liverpoolStreet = trip([
+            Leg(mode: .elizabeth, line: "Elizabeth", fromName: "Paddington", toName: "Liverpool Street",
+                departure: t, arrival: t.addingTimeInterval(600), path: [T.paddington, elizabeth]),
+            Leg(mode: .walk, fromName: "Liverpool Street", toName: "Liverpool Street",
+                departure: t.addingTimeInterval(600), arrival: t.addingTimeInterval(900), path: [elizabeth, central]),
+            Leg(mode: .tube, line: "Central", fromName: "Liverpool Street Underground Station", toName: "Bank",
+                departure: t.addingTimeInterval(1000), arrival: t.addingTimeInterval(1200), path: [central, T.bakerStreet]),
+        ])
+        #expect(liverpoolStreet.isChange(at: 1))
+        let toTheBus = trip([
+            Leg(mode: .tube, line: "Jubilee", fromName: "Baker Street", toName: "Canary Wharf",
+                departure: t, arrival: t.addingTimeInterval(600), path: [T.bakerStreet, T.canaryWharf]),
+            Leg(mode: .walk, fromName: "Canary Wharf", toName: "Canary Wharf Station",
+                departure: t.addingTimeInterval(600), arrival: t.addingTimeInterval(720), path: [T.canaryWharf, R.busStop]),
+            Leg(mode: .bus, line: "277", fromName: "Canary Wharf Station", toName: "Crossharbour",
+                departure: t.addingTimeInterval(900), arrival: t.addingTimeInterval(1500), path: [R.busStop, R.crossharbour]),
+        ])
+        #expect(!toTheBus.isChange(at: 1))
+    }
+
     // MARK: Arrived
 
     /// At One Canada Square: arrived, said once, with Done. Nothing more is alerted, and the Lock
@@ -303,23 +403,10 @@ struct GoFollowsYouTests {
         #expect(card.title == "Leave tomorrow at 06:34")
         #expect(card.detail == "Walk 5 min to Paddington for the 06:41 Bakerloo.")
         #expect(trip.manualStep == nil && !trip.canFindFaster)
-    }
-
-    /// Set for later, Go waits to follow you: no location, no Lock Screen, until near.
-    @Test func aTripForLaterWaitsToFollow() throws {
-        let journey = T.bakerloo
-        let evening = try #require(Time.iso("2026-11-15T21:30:00Z"))
-        let activity = TripRestoreTests.RecordedActivity()
-        let query = JourneyQuery(origin: Place(name: "Norfolk Square", coordinate: T.start),
-                                 destination: Place(name: "One Canada Square", coordinate: T.canadaSquare), time: .leaveNow)
-        let trip = LiveTrip(journey: journey, query: query, location: LocationService(), departures: DepartureStore(),
-                            clock: { evening }, fix: { nil }, boards: { _ in nil }, loadBoard: { _ in },
-                            routeWalk: { _, _ in nil }, alerts: T.RecordedAlerts(), isOnline: { false }, activity: activity)
-        trip.start()
-        #expect(activity.starts.isEmpty && activity.updates == 0)
-        trip.refresh()
-        #expect(activity.starts.isEmpty && activity.updates == 0)
-        trip.stop()
+        // The Lock Screen: the day over the time, not a timer of hours.
+        let state = trip.activityState()
+        #expect(state.countdownLabel == "Tomorrow")
+        #expect(state.countdownTo == Self.at("06:41:00"))
     }
 
     // MARK: Words

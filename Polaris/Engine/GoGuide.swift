@@ -133,18 +133,30 @@ extension LiveTrip {
         return isChange(at: legIndex) ? .changing : .walking
     }
 
-    /// A walk between two rides inside one station: the same station by name (TfL and the other
-    /// sources spell them differently) or the two stops beside each other. Not where a bus is
-    /// involved: a bus stop is outside, and the walk needs its directions.
+    /// A walk between two rides inside one station: the two stops beside each other, or the same
+    /// station by name not far apart. Names keep what's in brackets, which is how TfL tells apart
+    /// two stations of one name ("Edgware Road (Bakerloo)", "Edgware Road (Circle Line)"), a
+    /// street walk apart. Never where a bus, tram or boat is involved: their stops are outside,
+    /// and the walk needs its directions.
     func isChange(at index: Int) -> Bool {
         let legs = journey.legs
         guard legs.indices.contains(index), !legs[index].mode.isTransit, index > 0, index + 1 < legs.count else { return false }
         let before = legs[index - 1], after = legs[index + 1]
-        guard before.mode.isTransit, after.mode.isTransit else { return false }
-        if let end = before.end, let start = after.start, end.distance(to: start) < 100 { return true }
-        let street: Set<LegMode> = [.bus, .coach]
-        guard !street.contains(before.mode), !street.contains(after.mode) else { return false }
-        return NetworkStatus.stationKey(before.toName) == NetworkStatus.stationKey(after.fromName)
+        let inside: Set<LegMode> = [.tube, .rail, .overground, .elizabeth, .dlr]
+        guard inside.contains(before.mode), inside.contains(after.mode) else { return false }
+        let apart = before.end.flatMap { end in after.start.map { end.distance(to: $0) } }
+        if let apart, apart < 100 { return true }
+        return Self.stationName(before.toName) == Self.stationName(after.fromName) && (apart ?? 0) < 300
+    }
+
+    /// A station's name to compare by: "Liverpool Street Underground Station" and "Liverpool
+    /// Street" alike, brackets kept.
+    static func stationName(_ name: String) -> String {
+        var name = name.lowercased().trimmingCharacters(in: .whitespaces)
+        for suffix in [" underground station", " rail station", " dlr station", " station"] where name.hasSuffix(suffix) {
+            name.removeLast(suffix.count)
+        }
+        return name.replacingOccurrences(of: "&", with: "and").filter { $0.isLetter || $0.isNumber || $0 == "(" || $0 == ")" }
     }
 
     /// When you got there, once you have.
@@ -339,7 +351,7 @@ extension LiveTrip {
         let line = Replan.ride(leg)
         let step = timeline.steps[legIndex]
         let next = step.isEstimate ? "the next one" : "the \(step.departure.clock)"
-        if missedSeen || saidMissed {
+        if missedRide {
             let late = Int((eta.timeIntervalSince(journey.arrival) / 60).rounded())
             let platform = platform(for: leg).map { ", \(leg.standing(at: $0))" } ?? ""
             let when = step.isEstimate ? "Next one soon" : "Next at \(step.departure.clock)"

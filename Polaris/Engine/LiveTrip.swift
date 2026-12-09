@@ -38,9 +38,6 @@ final class LiveTrip {
     private var waitingFor: Waited?
     /// The one you said you missed ("I missed it").
     private var missedSaid: Waited?
-    /// Set for later (`isUpcoming`): location and the Lock Screen wait until the first ride is near.
-    private var deferred = false
-
     /// Re-planning, as a satnav does: looking for a faster way, offering one, or saying why not.
     enum ReplanState: Equatable {
         case idle
@@ -338,12 +335,11 @@ final class LiveTrip {
         return Connection.make(remaining: remaining, speed: speed, now: now, departure: departure, mode: ride.mode)
     }
 
-    /// Missed the ride you were at: seen still at the stop after it left, or you said so.
+    /// Missed the departure you were at the stop for (`gone`): seen still there after it left, or
+    /// you said so. One answer for the card, the step, the Lock Screen and re-planning.
     var missedRide: Bool {
-        guard !boarded, leg.mode.isTransit else { return false }
-        if saidMissed || missedSeen { return true }
-        guard let fix = fixSource(), fix.at > plannedRideDeparture else { return false }
-        return TripProgress.missed(leg, now: now, location: fix.coordinate, departure: plannedRideDeparture)
+        guard !boarded, leg.mode.isTransit, let gone, gone.leg == legIndex else { return false }
+        return saidMissed || missedSeen
     }
 
     /// What the one-tap step button does now, if anything: tell Go you're on the ride
@@ -428,7 +424,7 @@ final class LiveTrip {
         alerts.offer(nil)
         sentAlerts = []
         retime()
-        if !deferred { activity.finish(activityState()) }
+        activity.finish(activityState())
         store?.clear()
         lastSaved = nil
     }
@@ -445,6 +441,22 @@ final class LiveTrip {
         // Where the route's end sits off the pin (a road's end), its last few metres count too.
         if let progress = walkProgress, progress.remaining < 25, progress.distanceFromPath < Self.offRouteDistance { return true }
         return false
+    }
+
+    /// Seen at the end of a leg further on with nothing seen in between (underground, no taps):
+    /// you got that far. Not while you're on a ride (its own end decides), not from the stop of
+    /// the ride you're at, and not to a leg the plan hasn't reached yet (a walk that passes a
+    /// later station on the way).
+    private func jumpAhead() {
+        guard !(leg.mode.isTransit && boarded), let fix = fixSource(), now.timeIntervalSince(fix.at) < 60 else { return }
+        if leg.mode.isTransit, let start = leg.start, fix.coordinate.distance(to: start) < 150 { return }
+        guard let reached = journey.legs.indices.dropFirst(legIndex + 1).last(where: { index in
+            let later = journey.legs[index]
+            let near = later.mode.isTransit ? TripProgress.alightedDistance(for: later.mode) : TripProgress.arrivedDistance
+            let started = min(later.departure, timeline.steps[index].departure) <= now
+            return started && (later.end.map { fix.coordinate.distance(to: $0) < near } ?? false)
+        }) else { return }
+        moveTo(min(reached + 1, journey.legs.count - 1))
     }
 
     /// Notices when the departure you were at the stop for leaves with no sign you're on it. The
@@ -468,11 +480,8 @@ final class LiveTrip {
     func start() {
         guard tick == nil else { return }
         Self.current = self
+        location.startTracking()
         now = clock()
-        retime()
-        // Set for later ("Tomorrow 09:12"): no location or Lock Screen until the first ride is near.
-        deferred = isUpcoming
-        if !deferred { location.startTracking() }
         if isResumed { catchUp() }
         retime()
         if arrived {
@@ -485,7 +494,7 @@ final class LiveTrip {
             return
         }
         // Picked up again: the Live Activity on the Lock Screen is this trip's, so carry on with it.
-        if !deferred { activity.start(destination: query.destination.name, state: activityState(), adopt: isResumed) }
+        activity.start(destination: query.destination.name, state: activityState(), adopt: isResumed)
         // A faster way on show when Polaris closed wasn't kept: its notification's Switch would do nothing.
         if isResumed { alerts.offer(nil) }
         publish()
@@ -568,12 +577,6 @@ final class LiveTrip {
     func refresh() {
         guard !arrived else { return }
         now = clock()
-        // Set for later, and now near: start following.
-        if deferred, !isUpcoming {
-            deferred = false
-            location.startTracking()
-            activity.start(destination: query.destination.name, state: activityState(), adopt: false)
-        }
         // Resumed before any fix: the first fresh one catches the trip up as the launch would have.
         if let since = awaitingFix, !catchingUp {
             if now.timeIntervalSince(since) > 120 {
@@ -606,6 +609,7 @@ final class LiveTrip {
         // for the board, for the restore's quiet minute at most.
         if advanced > legIndex, holdsUnseenRide { advanced = legIndex }
         if advanced != legIndex { moveTo(advanced) }
+        jumpAhead()
 
         if !leg.mode.isTransit {
             if let walk, let position = trustedPosition { walkProgress = PathProgress.locate(position, on: walk.path) }
@@ -645,7 +649,7 @@ final class LiveTrip {
     private func publish() {
         guard !catchingUp, !arrived else { return }
         considerReplan()
-        if !deferred { activity.update(activityState()) }
+        activity.update(activityState())
         var pending = Set((sentAlerts ?? []).map(\.id))
         if alertsMayBePending {
             alertsMayBePending = false
@@ -864,7 +868,7 @@ final class LiveTrip {
             if case .longWait = reason { checkedWaits.insert(reason.key) }
             replan = reason == .asked ? .said(Replan.nothingBetter(timeline, from: origin)) : .idle
         }
-        if !deferred { activity.update(activityState()) }
+        activity.update(activityState())
     }
 
     /// Still takeable: you haven't passed its stop or got on the ride it would replace, and its
@@ -1008,6 +1012,8 @@ final class LiveTrip {
                 state.detail = remainingWalk.map { Self.distanceText($0) } ?? leg.duration.minutesText
             }
         }
+        // Set for later: the day over the time ("Tomorrow", "06:41"), not a timer of hours.
+        if phase == .upcoming, let day = GoWords.day(state.countdownTo, now: now) { state.countdownLabel = day }
         // A faster way, or a long wait for the next ride, says so in place of the detail.
         if let offer = offerMessage {
             state.detail = offer.short
