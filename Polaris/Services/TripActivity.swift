@@ -1,6 +1,7 @@
 import ActivityKit
 import Foundation
 import os
+import UIKit
 
 /// Where a trip's Live Activity goes: ActivityKit, or a test's record.
 @MainActor protocol TripActivityDriving: AnyObject {
@@ -26,8 +27,10 @@ extension TripActivityDriving {
 final class TripActivity: TripActivityDriving {
     private var activity: Activity<TripActivityAttributes>?
     private var shown: TripActivityAttributes.ContentState?
-    /// The trip's, for a fresh Live Activity if the system ends this one.
+    /// The trip's while it wants a Live Activity (from `start` to `finish` or `end`): for asking
+    /// again when a request was refused or the system ended the last one.
     private var destination: String?
+    private var lastAsked: Date?
     static let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "Polaris", category: "trip")
 
     func start(destination: String, state: TripActivityAttributes.ContentState, adopt: Bool = false) {
@@ -50,27 +53,38 @@ final class TripActivity: TripActivityDriving {
             update(state)
             return
         }
+        lastAsked = .now
         do {
             activity = try Activity.request(
                 attributes: TripActivityAttributes(destination: destination),
                 content: ActivityContent(state: state, staleDate: state.arrival.addingTimeInterval(30 * 60)))
+            shown = state
         } catch {
             Self.log.error("Live Activity refused: \(String(describing: error), privacy: .public)")
         }
-        shown = state
         Self.log.notice("Started Live Activity \(self.activity?.id ?? "none", privacy: .public)")
     }
 
     func update(_ state: TripActivityAttributes.ContentState) {
-        guard let activity, state != shown else { return }
+        guard let activity else {
+            // None showing though the trip wants one: the request was refused (ActivityKit starts
+            // one only while Polaris is in front) or the system ended the last one. Ask again
+            // once Polaris is in front, at most once a minute.
+            if let destination, UIApplication.shared.applicationState == .active,
+               lastAsked.map({ Date.now.timeIntervalSince($0) >= 60 }) ?? true {
+                start(destination: destination, state: state)
+            }
+            return
+        }
         switch activity.activityState {
         case .ended:
-            // The system ended it (it does after eight hours): a fresh one, where the system allows
-            // it now (in front, ActivityKit's rule); otherwise the next update tries again.
+            // The system ended it (it does after eight hours): a fresh one now if Polaris is in
+            // front, else when it next is (above).
             self.activity = nil
             shown = nil
+            lastAsked = nil
             Self.log.notice("Live Activity ended by the system; starting a fresh one")
-            if let destination { start(destination: destination, state: state) }
+            update(state)
             return
         case .dismissed:
             // Swiped away from the Lock Screen: left gone.
@@ -78,6 +92,7 @@ final class TripActivity: TripActivityDriving {
         default:
             break
         }
+        guard state != shown else { return }
         shown = state
         // ActivityKit isn't marked Sendable, but its updates are safe from any thread.
         nonisolated(unsafe) let live = activity
@@ -85,6 +100,7 @@ final class TripActivity: TripActivityDriving {
     }
 
     func finish(_ state: TripActivityAttributes.ContentState) {
+        destination = nil
         guard let activity else { return }
         self.activity = nil
         shown = nil
@@ -95,6 +111,7 @@ final class TripActivity: TripActivityDriving {
     }
 
     func end() {
+        destination = nil
         guard let activity else { return }
         self.activity = nil
         shown = nil

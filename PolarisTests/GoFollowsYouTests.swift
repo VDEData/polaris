@@ -373,7 +373,7 @@ struct GoFollowsYouTests {
         #expect(!T.Drive(apart, at: Self.at("06:38:00"), boards: [:], fix: nil).trip.isChange(at: 2))
     }
 
-    /// Two stations of one name across a street, as TfL routed them on 10 December 2026: West
+    /// Two stations of one name across a street, as TfL routed them for 10 December 2026: West
     /// Hampstead's Underground and Overground, 124 m apart, and Shadwell's DLR and Overground,
     /// 80 m apart, each a walk with street directions. TfL's parser drops "Underground Station"
     /// and "Rail Station", so the names match. TfL gives an in-station change no walk at all
