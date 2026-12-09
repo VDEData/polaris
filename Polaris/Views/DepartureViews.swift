@@ -9,6 +9,8 @@ struct DepartureStrip: View {
     var reachable: Date?
     /// Ends with "All departures from …", for a strip that opens the board.
     var linksToBoard = true
+    /// The page above already says the planned train isn't running.
+    var notRunningShown = false
 
     var body: some View {
         switch state {
@@ -75,6 +77,7 @@ struct DepartureStrip: View {
     private func caption(_ departure: Departure, board: DepartureBoard, now: Date) -> String {
         if departure.notRunning != nil { return "not running" }
         if departure.isCancelled { return "cancelled" }
+        if departure.reportedClosed != nil { return "may not run" }
         if departure.id == board.plannedID { return departure.expected < now ? "gone" : "yours" }
         if departure.expected < now { return "gone" }
         let difference = board.arrivalDifference(departure)
@@ -83,11 +86,18 @@ struct DepartureStrip: View {
     }
 
     /// The cost of missing it, or the reward for running.
-    private func verdict(_ board: DepartureBoard, now: Date) -> (text: String, warn: Bool)? {
+    func verdict(_ board: DepartureBoard, now: Date) -> (text: String, warn: Bool)? {
         guard let planned = board.planned else { return nil }
         let there = leg.toName.isEmpty ? "there" : leg.toName
-        // Struck through and captioned "not running", with the reason just above: nothing to add.
-        if planned.notRunning != nil { return nil }
+        // Struck through and captioned "not running"; the reason is said once, above when the page
+        // shows it, otherwise here.
+        if let reason = planned.notRunning {
+            return notRunningShown ? nil : ("Your \(planned.scheduled.clock) isn't running. \(reason)", true)
+        }
+        // TfL said so a while ago: worth checking, not certain.
+        if let checked = planned.reportedClosed {
+            return ("TfL said at \(checked.clock) that your \(planned.scheduled.clock) wasn't running. Check before you go.", true)
+        }
         if planned.isCancelled {
             if let next = board.nextAfterPlanned {
                 return ("Your \(planned.scheduled.clock) is cancelled. The next is \(next.expected.clock).", true)
@@ -342,6 +352,7 @@ private struct BoardRow: View {
     private var status: String {
         if departure.notRunning != nil { return "Not running" }
         if departure.isCancelled { return "Cancelled" }
+        if departure.reportedClosed != nil { return "May not run" }
         let minutes = Int(departure.expected.timeIntervalSince(now) / 60)
         if isGone { return "Gone" }
         if minutes < 1 { return "Now" }

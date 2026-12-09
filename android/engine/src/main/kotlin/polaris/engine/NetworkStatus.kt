@@ -70,8 +70,8 @@ data class NetworkStatus(val lines: List<Line>, val stops: List<Stop>) {
                 // inside it, not one of the ends the notice names, has no trains on the line at all.
                 val touched = calls.toSet().intersect(keys)
                 if (touched.isEmpty()) continue
-                val named = stretches(description).flatMap { it.from + it.to }.map(::stationKey).toSet()
-                val inside = named.isNotEmpty() && ends.any { it in keys && it !in named }
+                val named = stretches(description).flatMap { it.from + it.to }
+                val inside = named.isNotEmpty() && ends.any { end -> end in keys && named.none { isCalled(it, setOf(end)) } }
                 found += ServiceNotice(
                     "Part closure on the $label", description,
                     if (touched.size >= 2 || inside) ServiceNotice.Severity.closed else ServiceNotice.Severity.delays, ProviderID.tfl, leg.id,
@@ -129,12 +129,17 @@ data class NetworkStatus(val lines: List<Line>, val stops: List<Stop>) {
          * Clapham Junction / Battersea Park" is (["surrey quays"], ["clapham junction", "battersea park"]).
          * Only the "between" that follows "no service" or "suspended" closely counts: a notice also
          * names where replacement buses run ("operates between Canada Water and Clapham Junction").
+         * "St." loses its full stop, which isn't the end of the name; "Heathrow (all terminals)" is
+         * "heathrow*", every station whose name starts so; any other bracket is an aside and goes.
          */
         fun stretches(text: String): List<Stretch> {
             val lower = text.lowercase()
+                .replace(Regex("""\bst\.\s*"""), "st ")
+                .replace(Regex("""\s*\(all [^)]*\)"""), "*")
+                .replace(Regex("""\s*\([^)]*\)"""), "")
             val stops = listOf(
                 ".", ",", ";", ":", " while", " until", " due", " because", " following", " after ", " on ", " from ",
-                " and ", " - ", " (", " except", " to allow", " for ", " with ", " at ", " via ",
+                " and ", " - ", " except", " to allow", " for ", " with ", " at ", " via ",
             )
             val found = mutableListOf<Stretch>()
             var start = 0
@@ -165,7 +170,14 @@ data class NetworkStatus(val lines: List<Line>, val stops: List<Stop>) {
         /** The ride calls at both ends of a stretch with no service, so it runs through it. */
         fun ridesThrough(text: String, calls: List<String>): Boolean {
             val keys = calls.map(::stationKey).toSet()
-            return stretches(text).any { stretch -> stretch.from.any { stationKey(it) in keys } && stretch.to.any { stationKey(it) in keys } }
+            return stretches(text).any { stretch -> stretch.from.any { isCalled(it, keys) } && stretch.to.any { isCalled(it, keys) } }
+        }
+
+        /** One end of a stretch is among a ride's calls: "heathrow*" is any Heathrow station. */
+        fun isCalled(end: String, calls: Set<String>): Boolean {
+            if (!end.endsWith("*")) return stationKey(end) in calls
+            val start = stationKey(end.dropLast(1))
+            return start.isNotEmpty() && calls.any { it.startsWith(start) }
         }
 
         const val modes = "tube,dlr,elizabeth-line,overground,tram,national-rail"

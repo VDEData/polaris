@@ -12,15 +12,17 @@ struct DepartureProvider: Sendable {
     /// stop. Tight on purpose: Cannon Street is 250 m from Bank.
     static let sameStopDistance: Double = 200
 
-    /// - Parameter network: TfL's status from the last search, to mark what can't run. Never fetched here.
-    func board(for leg: Leg, network: NetworkStatus? = nil) async throws -> DepartureBoard {
+    /// - Parameters:
+    ///   - network: TfL's status from the last search, to mark what can't run. Never fetched here.
+    ///   - checked: when TfL gave it.
+    func board(for leg: Leg, network: NetworkStatus? = nil, checked: Date? = nil) async throws -> DepartureBoard {
         guard let request = Self.boardRequest(for: leg) else { throw ProviderError.noRoutes }
-        return try Self.parseBoard(try await HTTP.data(for: request), for: leg, network: network)
+        return try Self.parseBoard(try await HTTP.data(for: request), for: leg, network: network, checked: checked)
     }
 
-    func nearby(_ coordinate: Coordinate, now: Date = .now, network: NetworkStatus? = nil) async throws -> [NearbyLine] {
+    func nearby(_ coordinate: Coordinate, now: Date = .now, network: NetworkStatus? = nil, checked: Date? = nil) async throws -> [NearbyLine] {
         try Self.parseNearby(try await HTTP.data(for: Self.nearbyRequest(coordinate, now: now)), around: coordinate, now: now,
-                             network: network)
+                             network: network, checked: checked)
     }
 
     static func boardRequest(for leg: Leg) -> URLRequest? {
@@ -70,13 +72,16 @@ struct DepartureProvider: Sendable {
     // MARK: Parsing
 
     /// With `network`, a departure whose way to the stop off runs through a stretch TfL reports
-    /// with no service is kept but marked not running (and cancelled, so no hint counts on it).
-    static func parseBoard(_ data: Data, for leg: Leg, network: NetworkStatus? = nil) throws -> DepartureBoard {
+    /// with no service is kept but marked not running (and cancelled, so no hint counts on it),
+    /// while the status is fresh (`checked`, nil for just now). Older, the signal may be fixed: the
+    /// departure only carries when TfL said it wasn't running.
+    static func parseBoard(_ data: Data, for leg: Leg, network: NetworkStatus? = nil, checked: Date? = nil, now: Date = .now) throws -> DepartureBoard {
         let response = try HTTP.decode(Response.self, from: data)
         let wantedLine = leg.line.map(Journey.normalise)
         var seen = Set<String>()
         var departures: [Departure] = []
         var alerts: [ServiceAlert] = []
+        let fresh = checked.map { SearchModel.isFresh(checked: $0, now: now) } ?? true
 
         for time in response.stopTimes where seen.insert(time.tripId ?? UUID().uuidString).inserted {
             guard var departure = departure(time) else { continue }
@@ -101,8 +106,12 @@ struct DepartureProvider: Sendable {
                                departure: departure.expected, arrival: departure.arrivalThere ?? departure.expected,
                                intermediateStops: via)
                 if let closed = network.closure(for: ride) {
-                    departure.isCancelled = true
-                    departure.notRunning = closed.reason(firstSentence: true)
+                    if fresh {
+                        departure.isCancelled = true
+                        departure.notRunning = closed.reason(firstSentence: true)
+                    } else {
+                        departure.reportedClosed = checked
+                    }
                 }
             }
             departures.append(departure)
@@ -130,17 +139,20 @@ struct DepartureProvider: Sendable {
             alerts: alerts.sorted { ($0.detail?.count ?? 0) < ($1.detail?.count ?? 0) })
     }
 
-    /// With `network`, departures TfL's closures stop (a shut station, a stretch with no service
-    /// from here to where they're headed) are left out.
-    static func parseNearby(_ data: Data, around center: Coordinate, now: Date, network: NetworkStatus? = nil) throws -> [NearbyLine] {
+    /// With a fresh `network` (`checked`, nil for just now), departures TfL's closures stop at
+    /// this stop (a shut station, a stretch with no trains on the line here) are left out. Where
+    /// they're headed doesn't count: a train towards a shut terminus still runs to the stop before.
+    static func parseNearby(_ data: Data, around center: Coordinate, now: Date, network: NetworkStatus? = nil,
+                            checked: Date? = nil) throws -> [NearbyLine] {
         let response = try HTTP.decode(Response.self, from: data)
         var groups: [String: NearbyLine] = [:]
+        let marks = (checked.map { SearchModel.isFresh(checked: $0, now: now) } ?? true) ? network : nil
         for time in response.stopTimes {
             guard let departure = departure(time), !departure.isCancelled,
                   departure.expected > now.addingTimeInterval(-30) else { continue }
-            if let network, network.closure(for: Leg(mode: departure.mode, line: departure.line, fromName: departure.stopName,
-                                                      toName: departure.headsign, departure: departure.expected,
-                                                      arrival: departure.expected)) != nil { continue }
+            if let marks, marks.closure(for: Leg(mode: departure.mode, line: departure.line, fromName: departure.stopName,
+                                                  toName: departure.stopName, departure: departure.expected,
+                                                  arrival: departure.expected)) != nil { continue }
             let distance = departure.stopCoordinate.distance(to: center)
             let key = "\(departure.line)|\(departure.headsign)"
             if var group = groups[key] {

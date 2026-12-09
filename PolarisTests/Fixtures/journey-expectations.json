@@ -1949,7 +1949,7 @@
             {
               "arrival": "2026-10-28T12:39:00Z",
               "departure": "2026-10-28T12:02:00Z",
-              "note": "+11\u00a0min",
+              "note": "+11\u00a0min, less walking",
               "otherDepartures": [],
               "providers": [
                 "google"
@@ -2034,7 +2034,7 @@
             {
               "arrival": "2026-10-28T12:39:00Z",
               "departure": "2026-10-28T12:02:00Z",
-              "note": "+11\u00a0min, fewer changes",
+              "note": "+11\u00a0min, less walking and fewer changes",
               "otherDepartures": [],
               "providers": [
                 "google"

@@ -33,7 +33,8 @@ struct JourneySheet: View {
                 } else {
                     header
                 }
-                Itinerary(journey: journey, query: query, trip: trip, boardLeg: $boardLeg)
+                Itinerary(journey: journey, query: query, trip: trip, boardLeg: $boardLeg,
+                          notRunningShown: trip == nil && notRunningReason != nil)
                 if trip == nil {
                     foundBy
                     OpenInRow(query: query)
@@ -146,10 +147,10 @@ struct JourneySheet: View {
                 }
                 JourneyMetrics(journey: journey)
                 if router.foldY == nil { LegStrip(legs: journey.legs) }
-                if let closed = journey.notRunning {
+                if let reason = notRunningReason {
                     // TfL says a ride on it has no service: why, in TfL's words, and no time to leave.
                     Label {
-                        Text("\(Text("Not running").fontWeight(.semibold)): \(closed.reason(firstSentence: true))")
+                        Text("\(Text("Not running").fontWeight(.semibold)): \(reason)")
                     } icon: {
                         Image(systemName: "nosign")
                     }
@@ -172,7 +173,7 @@ struct JourneySheet: View {
 
             // The page's one prominent button, the full width, as Maps' place card has its own. None
             // for a route that isn't running: there's nothing to follow.
-            if journey.notRunning == nil {
+            if notRunningReason == nil {
                 Button(action: start) {
                     Label("Go", systemImage: "location.north.fill")
                         .font(.headline)
@@ -185,10 +186,27 @@ struct JourneySheet: View {
         }
     }
 
-    /// When to set off. A walk all the way has no train to catch, so it never runs late.
+    /// TfL's reason a ride on this route has no service, if it has one.
+    private var notRunningReason: String? {
+        Self.notRunning(journey, boards: journey.transitLegs.map { departures.board($0)?.value })
+    }
+
+    /// TfL's reason a ride on the route has no service: from the route's own check, or from a ride's
+    /// board, whose trips come with their stops when the route's source gave none. The header, Go
+    /// and the board then all say the same.
+    nonisolated static func notRunning(_ journey: Journey, boards: [DepartureBoard?]) -> String? {
+        if let closed = journey.notRunning { return closed.reason(firstSentence: true) }
+        return boards.lazy.compactMap { $0?.planned?.notRunning }.first
+    }
+
+    /// When to set off. A walk all the way has no train to catch, so it never runs late: until its
+    /// time it says when, as the times beside it do, and after that whenever you're ready.
     static func leaveText(_ journey: Journey, now: Date) -> String {
-        if journey.isWalkOnly { return "Leave when you're ready" }
         let minutes = Int((journey.departure.timeIntervalSince(now) / 60).rounded(.down))
+        if journey.isWalkOnly {
+            if minutes >= 60 { return "Leave at \(journey.departure.clock)" }
+            return minutes >= 1 ? "Leave in \(minutes) min" : "Leave when you're ready"
+        }
         if minutes >= 60 { return "Leave at \(journey.departure.clock)" }
         if minutes >= 1 { return "Leave in \(minutes) min" }
         if minutes >= -1 { return "Leave now" }
@@ -278,6 +296,8 @@ struct Itinerary: View {
     let query: JourneyQuery
     var trip: LiveTrip?
     @Binding var boardLeg: Leg?
+    /// The header above says a ride isn't running.
+    var notRunningShown = false
 
     @Environment(MapScene.self) private var scene
     @Environment(Router.self) private var router
@@ -300,7 +320,7 @@ struct Itinerary: View {
                        isAboard: trip.map { $0.legIndex == index && leg.mode.isTransit && !$0.isWaiting && !$0.missedRide } ?? false,
                        atStop: index > 0 ? timed.legs[index - 1].arrival : timed.legs[index].departure,
                        notices: journey.notices.filter { $0.leg == leg.id },
-                       onBoard: { boardLeg = leg }, inTrip: trip != nil) {
+                       onBoard: { boardLeg = leg }, inTrip: trip != nil, notRunningShown: notRunningShown) {
                     if let trip { trip.select(index) } else {
                         scene.focus(leg)
                         router.settle(.medium)
@@ -353,6 +373,8 @@ private struct LegRow: View {
     var onBoard: () -> Void
     /// During Go: a tap moves Go to this step.
     var inTrip = false
+    /// The page's header says a ride isn't running.
+    var notRunningShown = false
     var onSelect: () -> Void
 
     @Environment(DepartureStore.self) private var departures
@@ -592,10 +614,14 @@ private struct LegRow: View {
         if state != .done, !isAboard {
             Group {
                 if router.isPane {
-                    Button(action: onBoard) { DepartureStrip(leg: leg, state: tripBoard.map { .loaded($0) } ?? departures.board(leg), reachable: reachable) }
+                    Button(action: onBoard) {
+                        DepartureStrip(leg: leg, state: tripBoard.map { .loaded($0) } ?? departures.board(leg), reachable: reachable,
+                                       notRunningShown: notRunningShown)
+                    }
                 } else {
                     NavigationLink(value: Page.board(leg)) {
-                        DepartureStrip(leg: leg, state: tripBoard.map { .loaded($0) } ?? departures.board(leg), reachable: reachable)
+                        DepartureStrip(leg: leg, state: tripBoard.map { .loaded($0) } ?? departures.board(leg), reachable: reachable,
+                                       notRunningShown: notRunningShown)
                     }
                 }
             }

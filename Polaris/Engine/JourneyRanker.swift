@@ -127,8 +127,10 @@ enum RouteReason: Hashable, Sendable {
     case free
     /// Less time on the way (it leaves later), though it arrives a little later.
     case shorterTrip
-    /// The route below arrives sooner by the timetable but rides these delayed lines.
+    /// The route below arrives sooner by the timetable but rides these delayed lines, which this one doesn't.
     case avoids(lines: [String], word: String)
+    /// Both ride these delayed lines, this one for less of the way.
+    case lessOf(lines: [String], word: String)
     /// This route rides these lines, which TfL reports delayed or disrupted.
     case delays(lines: [String], word: String)
 
@@ -140,6 +142,7 @@ enum RouteReason: Hashable, Sendable {
         case .free: "free"
         case .shorterTrip: "shorter trip"
         case .avoids(let lines, let word): "avoids \(Self.join(lines)) \(word)"
+        case .lessOf(let lines, let word): "less of the \(Self.join(lines)) \(word)"
         case .delays(let lines, let word): "\(Self.join(lines)) \(word)"
         }
     }
@@ -233,14 +236,43 @@ enum JourneyRanker {
         if let keeping, let i = ranked.top.firstIndex(where: { $0.journey.routeSignature == keeping }), i > 0 {
             let kept = ranked.top[i]
             if cost(kept.journey) <= cost(ranked.top[0].journey) + keepLeadWithin,
-               ranked.top[..<i].allSatisfy({ !reasons(kept.journey, over: $0.journey, arriveBy: arriveBy).isEmpty
-                   || !sooner($0.journey, than: kept.journey, arriveBy: arriveBy) }) {
+               ranked.top[..<i].allSatisfy({ !mustFollow(kept.journey, $0.journey, arriveBy: arriveBy) }) {
                 ranked.top.remove(at: i)
                 ranked.top.insert(kept, at: 0)
             }
         }
+        honour(&ranked, arriveBy: arriveBy)
         explain(&ranked, arriveBy: arriveBy)
         return ranked
+    }
+
+    /// `a` can't sit above `b`: `b`'s card shows a sooner time and the screen has no reason to give
+    /// for `a` coming first.
+    static func mustFollow(_ a: Journey, _ b: Journey, arriveBy: Bool) -> Bool {
+        !a.isBlocked && !b.isBlocked && shownSooner(b, than: a, arriveBy: arriveBy) && reasons(a, over: b, arriveBy: arriveBy).isEmpty
+    }
+
+    /// Nothing sits above a route whose card shows a sooner time unless the screen can say why: a
+    /// card under "more" that has to come before one on top joins the top, and each list then
+    /// keeps its order except where a later card has to move up. (Each such move goes towards a
+    /// sooner shown time, so they can't go round in a circle.)
+    static func honour(_ ranked: inout Ranked, arriveBy: Bool) {
+        while let i = ranked.more.firstIndex(where: { option in ranked.top.contains { mustFollow($0.journey, option.journey, arriveBy: arriveBy) } }) {
+            ranked.top.append(ranked.more.remove(at: i))
+        }
+        ranked.top = settled(ranked.top, arriveBy: arriveBy)
+        ranked.more = settled(ranked.more, arriveBy: arriveBy)
+    }
+
+    /// The same cards, each as early as it was, after every card it has to follow.
+    static func settled(_ options: [RouteOption], arriveBy: Bool) -> [RouteOption] {
+        var left = options
+        var placed: [RouteOption] = []
+        while !left.isEmpty {
+            let next = left.firstIndex { option in !left.contains { mustFollow(option.journey, $0.journey, arriveBy: arriveBy) } } ?? 0
+            placed.append(left.remove(at: next))
+        }
+        return placed
     }
 
     /// Fills in each running card's "+N" against the quickest running route on the list, and why
@@ -257,7 +289,7 @@ enum JourneyRanker {
             let gap = arriveBy ? minute(reference) - minute(journey.departure) : minute(journey.arrival) - minute(reference)
             option.minutesLater = max(0, gap)
             var reasons: [RouteReason] = []
-            for below in order[(index + 1)...] where !below.journey.isBlocked && sooner(below.journey, than: journey, arriveBy: arriveBy) {
+            for below in order[(index + 1)...] where !below.journey.isBlocked && shownSooner(below.journey, than: journey, arriveBy: arriveBy) {
                 for reason in Self.reasons(journey, over: below.journey, arriveBy: arriveBy).prefix(1) where !reasons.contains(reason) {
                     reasons.append(reason)
                 }
@@ -265,7 +297,7 @@ enum JourneyRanker {
             // Delays say what a "+N" is up against, or why the soonest route isn't first; the
             // first card has nothing to explain.
             if reasons.isEmpty, let delays = delays(journey),
-               option.minutesLater > 0 || order[..<index].contains(where: { sooner(journey, than: $0.journey, arriveBy: arriveBy) }) {
+               option.minutesLater > 0 || order[..<index].contains(where: { shownSooner(journey, than: $0.journey, arriveBy: arriveBy) }) {
                 reasons = [delays]
             }
             option.reasons = reasons
@@ -277,6 +309,12 @@ enum JourneyRanker {
     /// The whole minute a time falls in, as a clock shows it.
     static func minute(_ date: Date) -> Int { Int((date.timeIntervalSince1970 / 60).rounded(.down)) }
 
+    /// `a`'s card shows a sooner time than `b`'s: an earlier arrival minute (arriving by a time, a
+    /// later leave minute).
+    static func shownSooner(_ a: Journey, than b: Journey, arriveBy: Bool) -> Bool {
+        arriveBy ? minute(a.departure) > minute(b.departure) : minute(a.arrival) < minute(b.arrival)
+    }
+
     /// `a` gets you there sooner than `b` by the timetable, beyond the noise between sources
     /// (arriving by a time: lets you leave later).
     static func sooner(_ a: Journey, than b: Journey, arriveBy: Bool) -> Bool {
@@ -286,8 +324,18 @@ enum JourneyRanker {
     /// What `a` has over `b`, best reason first: what may lift it above `b` though `b` arrives sooner.
     static func reasons(_ a: Journey, over b: Journey, arriveBy: Bool) -> [RouteReason] {
         var found: [RouteReason] = []
-        // Reported delays first: on a bad day they're what the person needs to hear.
-        if allowance(b) > allowance(a), case .delays(let lines, let word)? = delays(b) { found.append(.avoids(lines: lines, word: word)) }
+        // Reported delays first: on a bad day they're what the person needs to hear. Only the lines
+        // `a` doesn't ride count as avoided; if it rides them all, it rides less of them.
+        if allowance(b) > allowance(a), case .delays(let lines, _)? = delays(b) {
+            let (mine, theirs) = (allowanceByLine(a), allowanceByLine(b))
+            let avoided = lines.filter { mine[$0] == nil }
+            let less = lines.filter { line in mine[line].map { $0 < theirs[line] ?? 0 } ?? false }
+            if !avoided.isEmpty, case .delays(let lines, let word)? = delays(b, on: avoided) {
+                found.append(.avoids(lines: lines, word: word))
+            } else if !less.isEmpty, case .delays(let lines, let word)? = delays(b, on: less) {
+                found.append(.lessOf(lines: lines, word: word))
+            }
+        }
         if a.changes < b.changes { found.append(a.changes == 0 ? .noChange : .fewerChanges) }
         if a.isWalkOnly, !b.isWalkOnly { found.append(.free) }
         if !a.isWalkOnly, b.walkingTime - a.walkingTime >= timeTolerance { found.append(.lessWalking) }
@@ -299,20 +347,26 @@ enum JourneyRanker {
     /// disruption, 30% of the ride, at least 5 minutes and at most 15. A guess, so the screen never
     /// shows it as a time, only names the lines; it only orders the list.
     static func allowance(_ journey: Journey) -> TimeInterval {
-        journey.legs.reduce(0) { total, leg in
-            guard journey.notices.contains(where: { $0.leg == leg.id && $0.severity == .delays }) else { return total }
-            return total + min(15, max(5, (leg.duration / 60 * 0.3).rounded())) * 60
+        allowanceByLine(journey).values.reduce(0, +)
+    }
+
+    /// The allowance for each delayed line a journey rides, by the name `delays` gives it.
+    static func allowanceByLine(_ journey: Journey) -> [String: TimeInterval] {
+        journey.legs.reduce(into: [:]) { found, leg in
+            guard journey.notices.contains(where: { $0.leg == leg.id && $0.severity == .delays }) else { return }
+            found[leg.line ?? leg.mode.label, default: 0] += min(15, max(5, (leg.duration / 60 * 0.3).rounded())) * 60
         }
     }
 
     /// The delayed lines a journey rides, in order: "Central delays", "Piccadilly disruption".
-    static func delays(_ journey: Journey) -> RouteReason? {
+    /// - Parameter only: just these of them.
+    static func delays(_ journey: Journey, on only: [String]? = nil) -> RouteReason? {
         var lines: [String] = []
         var allDelays = true
         for leg in journey.legs {
             let notices = journey.notices.filter { $0.leg == leg.id && $0.severity == .delays }
-            guard !notices.isEmpty else { continue }
             let line = leg.line ?? leg.mode.label
+            guard !notices.isEmpty, only?.contains(line) ?? true else { continue }
             if !lines.contains(line) { lines.append(line) }
             if !notices.contains(where: { $0.title.lowercased().contains("delay") }) { allDelays = false }
         }

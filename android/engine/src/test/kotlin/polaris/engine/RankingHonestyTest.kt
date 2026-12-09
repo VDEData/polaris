@@ -46,9 +46,13 @@ class RankingHonestyTest {
         if (firstStopped >= 0) assertTrue(order.drop(firstStopped).all { it.journey.isBlocked }, comment)
         val running = order.filter { !it.journey.isBlocked }
         running.forEachIndexed { i, card ->
-            if (running.drop(i + 1).any { JourneyRanker.sooner(it.journey, card.journey, arriveBy) }) {
+            val sooner = running.drop(i + 1).filter { JourneyRanker.shownSooner(it.journey, card.journey, arriveBy) }
+            if (sooner.isNotEmpty()) {
                 assertTrue(card.reasons.isNotEmpty(), "$comment: ${card.journey.routeSignature} above a sooner route, no reason")
                 assertNotNull(card.note, comment)
+            }
+            for (reason in card.reasons) {
+                assertTrue(isTrue(reason, card.journey, sooner.map { it.journey }, arriveBy), "$comment: ${card.journey.routeSignature} says \"${reason.text}\"")
             }
         }
         val reference = (if (arriveBy) running.maxOfOrNull { it.journey.departure } else running.minOfOrNull { it.journey.arrival }) ?: return
@@ -60,6 +64,21 @@ class RankingHonestyTest {
         for (card in order.filter { it.journey.isBlocked }) assertTrue(card.note == null && card.otherDepartures.isEmpty(), comment)
     }
 
+    private fun delayedLines(journey: Journey): Set<String> = (JourneyRanker.delays(journey) as? RouteReason.Delays)?.lines?.toSet() ?: emptySet()
+
+    /** What a reason says holds: of the card itself, and against a route below it the clock shows sooner. */
+    private fun isTrue(reason: RouteReason, a: Journey, below: List<Journey>, arriveBy: Boolean): Boolean = when (reason) {
+        is RouteReason.Delays -> delayedLines(a).containsAll(reason.lines)
+        is RouteReason.Avoids -> delayedLines(a).none { it in reason.lines } && below.any { delayedLines(it).containsAll(reason.lines) }
+        is RouteReason.LessOf -> delayedLines(a).containsAll(reason.lines) &&
+            below.any { delayedLines(it).containsAll(reason.lines) && JourneyRanker.allowance(it) > JourneyRanker.allowance(a) }
+        RouteReason.NoChange -> a.changes == 0 && below.any { it.changes > 0 }
+        RouteReason.FewerChanges -> below.any { it.changes > a.changes }
+        RouteReason.Free -> a.isWalkOnly && below.any { !it.isWalkOnly }
+        RouteReason.LessWalking -> below.any { it.walkingTime - a.walkingTime >= JourneyRanker.timeTolerance }
+        RouteReason.ShorterTrip -> !arriveBy && below.any { it.duration - a.duration > JourneyRanker.timeTolerance }
+    }
+
     @Test fun neverAboveASoonerRouteWithoutAReason() {
         val random = Random(2026)
         val lines = listOf("Central", "Jubilee", "Victoria", "Northern", "DLR", "Elizabeth", "25", "Piccadilly")
@@ -69,11 +88,34 @@ class RankingHonestyTest {
                 val rides = (0 until random.nextInt(1, 4)).map {
                     Ride(lines[random.nextInt(lines.size)], random.nextInt(4, 31).toDouble(), delayed = random.nextInt(4) == 0, closed = random.nextInt(10) == 0)
                 }
-                journey(rides, leaves = random.nextInt(0, 21).toDouble(), walk = random.nextInt(0, 16).toDouble())
+                // Seconds too: sources time to the second, the cards to the minute.
+                journey(rides, leaves = random.nextInt(0, 21) + random.nextInt(0, 60) / 60.0, walk = random.nextInt(0, 16).toDouble())
             }
             for (sort in SortOrder.entries) for (arriveBy in listOf(false, true)) {
                 checkHonest(JourneyRanker.rank(journeys, arriveBy, sort), arriveBy, "round $round, $sort, arrive by $arriveBy")
             }
+        }
+    }
+
+    @Test fun avoidsNamesOnlyLinesTheRouteDoesntRide() {
+        val short = journey(listOf(Ride("Victoria", 30.0), Ride("Central", 15.0, delayed = true)), leaves = 3.0)
+        val long = journey(listOf(Ride("Jubilee", 5.0), Ride("Central", 40.0, delayed = true)))
+        val ranked = JourneyRanker.rank(listOf(long, short), false)
+        val cards = ranked.top + ranked.more
+        assertEquals(listOf(short.id, long.id), cards.map { it.journey.id })
+        assertEquals("+3${nbsp}min, less of the Central delays", cards[0].note)
+        checkHonest(ranked, false, "shared Central")
+    }
+
+    @Test fun aLaterTimeNeverSitsAboveASoonerOneWithoutAReason() {
+        val later = journey(listOf(Ride("Victoria", 29.5)), walk = 9.5)
+        val sooner = journey(listOf(Ride("Jubilee", 28.0)), walk = 10.0)
+        for (sort in SortOrder.entries) {
+            val ranked = JourneyRanker.rank(listOf(later, sooner), false, sort)
+            val cards = ranked.top + ranked.more
+            assertEquals(listOf(sooner.id, later.id), cards.map { it.journey.id }, "$sort")
+            assertEquals("+1${nbsp}min", cards.last().note, "$sort")
+            checkHonest(ranked, false, "tie, $sort")
         }
     }
 
@@ -153,11 +195,16 @@ class RankingHonestyTest {
 
     @Test fun theLastLeadKeepsItsPlaceWhileNearlyAsGood() {
         val a = journey(listOf(Ride("Jubilee", 25.0)), walk = 5.0)
-        val b = journey(listOf(Ride("Northern", 24.0)), walk = 7.0)
+        val b = journey(listOf(Ride("Northern", 23.0)), walk = 7.0)
         assertEquals(a.id, JourneyRanker.rank(listOf(a, b), false).top.first().journey.id)
         val kept = JourneyRanker.rank(listOf(a, b), false, keeping = b.routeSignature)
         assertEquals(b.id, kept.top.first().journey.id)
         checkHonest(kept, false, "kept")
+        // A minute later on the clock with nothing to show for it, it gives way.
+        val later = journey(listOf(Ride("Northern", 24.0)), walk = 7.0)
+        val givesWay = JourneyRanker.rank(listOf(a, later), false, keeping = later.routeSignature)
+        assertEquals(a.id, givesWay.top.first().journey.id)
+        checkHonest(givesWay, false, "gives way")
     }
 
     @Test fun theLastLeadGivesWayWhenClearlyBeaten() {
@@ -196,6 +243,57 @@ class RankingHonestyTest {
         assertTrue(NetworkStatus.stretches("Replacement buses operate between Rayners Lane and Uxbridge.").isEmpty())
         assertTrue(NetworkStatus.ridesThrough("No service between Rayners Lane and Uxbridge.", listOf("Uxbridge", "Hillingdon", "Rayners Lane")))
         assertTrue(!NetworkStatus.ridesThrough("No service between Rayners Lane and Uxbridge.", listOf("Rayners Lane", "South Harrow")))
+    }
+
+    @Test fun aBracketDoesntEndTheStretchAndAllTerminalsMeansEveryOne() {
+        val text = "ELIZABETH LINE: Sunday 27 to Wednesday 30 December, no service between Paddington and Heathrow (all terminals) / Reading. Use GWR services between Slough and Reading."
+        assertTrue(NetworkStatus.ridesThrough(text, listOf("Paddington", "Hayes & Harlington", "Heathrow Terminal 4")))
+        assertTrue(NetworkStatus.ridesThrough(text, listOf("Paddington", "Slough", "Reading")))
+        assertTrue(!NetworkStatus.ridesThrough(text, listOf("Paddington", "Ealing Broadway")))
+        val weekend = "ELIZABETH LINE: Saturday 28 and Sunday 29 November, no service between Maidenhead / Heathrow (all terminals) and Abbey Wood / Shenfield. Use PICCADILLY LINE services."
+        assertTrue(NetworkStatus.ridesThrough(weekend, listOf("Heathrow Terminals 2 & 3", "Paddington", "Whitechapel", "Abbey Wood")))
+        assertEquals(listOf("langley"), NetworkStatus.stretches("No service between West Drayton and Langley (for Iver) while we fix a fault.").first().to)
+    }
+
+    @Test fun stDoesntEndAStationsName() {
+        val text = "CENTRAL LINE: No service between Bank and St. Paul's while we fix a signal failure."
+        assertEquals(listOf("stpauls"), NetworkStatus.stretches(text).first().to.map(NetworkStatus::stationKey))
+        assertTrue(NetworkStatus.ridesThrough(text, listOf("Bank", "St. Paul's")))
+        assertEquals(listOf("stpancras"), NetworkStatus.stretches("No service between St. Pancras and Farringdon.").first().from.map(NetworkStatus::stationKey))
+    }
+
+    @Test fun theRecordedHeathrowClosureStopsAWestboundRide() {
+        val status = NetworkStatus.parse(Fixtures.bytes("tfl-line-status-strikes.json"), "[]".toByteArray())
+        val at = Instant.parse("2026-12-28T12:00:00Z")
+        val west = Leg(mode = LegMode.elizabeth, line = "Elizabeth line", fromName = "Paddington", toName = "Heathrow Terminal 4", departure = at,
+            arrival = at.plusSeconds(1800), intermediateStops = listOf("Ealing Broadway", "Hayes & Harlington", "Heathrow Terminals 2 & 3"))
+        assertEquals(ServiceNotice.Severity.closed, status.closure(west)?.severity)
+        val east = Leg(mode = LegMode.elizabeth, line = "Elizabeth line", fromName = "Farringdon", toName = "Canary Wharf", departure = at,
+            arrival = at.plusSeconds(600), intermediateStops = listOf("Liverpool Street", "Whitechapel"))
+        assertNull(status.closure(east))
+    }
+
+    private val throughStops = listOf("Ealing Common", "North Ealing", "Park Royal", "Alperton", "Sudbury Town", "Sudbury Hill", "South Harrow",
+        "Rayners Lane", "Eastcote", "Ruislip Manor", "Ruislip", "Ickenham", "Hillingdon")
+
+    private fun acton(provider: ProviderID, leaves: Double, stops: List<String>): Journey {
+        val at = districtMorning.plusSeconds(leaves * 60)
+        val leg = Leg(mode = LegMode.tube, line = "Piccadilly", fromName = "Acton Town", toName = "Uxbridge", departure = at,
+            arrival = at.plusSeconds(2400), intermediateStops = stops)
+        return Journey(departure = at, arrival = leg.arrival, legs = listOf(leg), sources = listOf(SourceTag(provider, "Fastest")))
+    }
+
+    @Test fun aMergedRideTakesItsStopsFromTheCopyThatHasThem() {
+        val merged = JourneyMerger.merge(listOf(acton(ProviderID.transitous, 1.0, throughStops), acton(ProviderID.google, 0.0, emptyList())))
+        assertEquals(1, merged.size)
+        assertEquals(ProviderID.google, merged[0].sources.first().provider)
+        assertEquals(throughStops, merged[0].transitLegs[0].intermediateStops)
+    }
+
+    @Test fun aRideNoCopyGaveStopsForBorrowsThemFromTheSameRideAnotherTime() {
+        val merged = JourneyMerger.merge(listOf(acton(ProviderID.google, 0.0, emptyList()), acton(ProviderID.transitous, 20.0, throughStops)))
+        assertEquals(2, merged.size)
+        assertTrue(merged.all { it.transitLegs[0].intermediateStops == throughStops })
     }
 
     @Test fun aStationInsideTheStretchIsEnough() {

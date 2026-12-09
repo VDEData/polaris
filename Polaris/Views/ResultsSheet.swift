@@ -127,7 +127,8 @@ struct ResultsSheet: View {
         // Wide open the pane has room for the slower routes too, so they show without a tap.
         .onChange(of: router.foldX != nil, initial: true) { _, wide in if wide { showMore = true } }
         .onChange(of: ranked.top.map(\.id)) { if isOnTop { scene.showResults(self.ranked.top.map(\.journey)) } }
-        // Every source has answered: what leads now is what the next search of this trip keeps.
+        // Every source has answered and TfL's status is in: what leads now is what the next search
+        // of this trip keeps.
         .onChange(of: model.isSearching) {
             guard !model.isSearching, let lead = self.ranked.top.first else { return }
             SearchModel.remember(lead: lead.journey.routeSignature, for: query, sort: settings.sortOrder)
@@ -412,8 +413,8 @@ struct ResultsSheet: View {
     /// The best route only: one board as it is shown, kept a minute (`DepartureStore`).
     private var showsLeadBoard: Bool { router.foldY != nil && !router.inTablePose && router.detent == .large }
 
-    private func leadBoard(_ ride: Leg) -> some View {
-        DepartureStrip(leg: ride, state: departures.board(ride), linksToBoard: false)
+    private func leadBoard(_ ride: Leg, notRunningShown: Bool) -> some View {
+        DepartureStrip(leg: ride, state: departures.board(ride), linksToBoard: false, notRunningShown: notRunningShown)
             .padding(.horizontal, 16)
             .padding(.bottom, 14)
             .task { await departures.load(ride) }
@@ -432,7 +433,7 @@ struct ResultsSheet: View {
             VStack(alignment: .leading, spacing: 0) {
                 RouteRow(option: option, isLead: isLead)
                 if isLead, showsLeadBoard, let ride = option.journey.transitLegs.first {
-                    leadBoard(ride)
+                    leadBoard(ride, notRunningShown: option.journey.notRunning != nil)
                 }
             }
             .surface()

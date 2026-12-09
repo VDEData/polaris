@@ -60,7 +60,10 @@ struct ScreenTextTests {
         let walk = Journey(departure: ten31, arrival: ten31 + 20 * 60,
                            legs: [Leg(mode: .walk, fromName: "A", toName: "B", departure: ten31, arrival: ten31 + 20 * 60)], sources: [])
         #expect(JourneySheet.leaveText(walk, now: ten31 + 10 * 60) == "Leave when you're ready")
-        #expect(JourneySheet.leaveText(walk, now: ten31 - 10 * 60) == "Leave when you're ready")
+        // Planned to arrive by a time, it still says when to set off, as the times above it do.
+        #expect(JourneySheet.leaveText(walk, now: ten31 - 10 * 60) == "Leave in 10 min")
+        #expect(JourneySheet.leaveText(walk, now: ten31 - 90 * 60) == "Leave at \(ten31.clock)")
+        #expect(JourneySheet.leaveText(walk, now: ten31 - 30) == "Leave when you're ready")
         var ride = walk
         ride.legs = [Leg(mode: .bus, line: "25", fromName: "A", toName: "B", departure: ten31, arrival: ten31 + 20 * 60)]
         #expect(JourneySheet.leaveText(ride, now: ten31 - 5 * 60) == "Leave in 5 min")

@@ -47,8 +47,9 @@ struct RankingHonestyTests {
 
     // MARK: The rule, over many lists
 
-    /// Every running card above a running card that's sooner says why; nothing that runs comes
-    /// after something that doesn't; "+N" is the gap between the clock times shown.
+    /// Every running card above a running card whose shown time is sooner says why, and every reason
+    /// it gives is true; nothing that runs comes after something that doesn't; "+N" is the gap
+    /// between the clock times shown.
     func checkHonest(_ ranked: JourneyRanker.Ranked, arriveBy: Bool, _ comment: Comment) {
         let order = ranked.top + ranked.more
         let running = order.filter { !$0.journey.isBlocked }
@@ -57,10 +58,14 @@ struct RankingHonestyTests {
             #expect(afterwards, comment)
         }
         for (i, card) in running.enumerated() {
-            let sooner = running[(i + 1)...].filter { JourneyRanker.sooner($0.journey, than: card.journey, arriveBy: arriveBy) }
+            let sooner = running[(i + 1)...].filter { JourneyRanker.shownSooner($0.journey, than: card.journey, arriveBy: arriveBy) }
             if !sooner.isEmpty {
                 #expect(!card.reasons.isEmpty, "\(comment): \(card.journey.routeSignature) above a sooner route, no reason")
                 #expect(card.note != nil, comment)
+            }
+            for reason in card.reasons {
+                let isTrue = Self.isTrue(reason, of: card.journey, over: sooner.map(\.journey), arriveBy: arriveBy)
+                #expect(isTrue, "\(comment): \(card.journey.routeSignature) says \"\(reason.text)\"")
             }
         }
         guard let reference = arriveBy ? running.map(\.journey.departure).max() : running.map(\.journey.arrival).min() else { return }
@@ -77,6 +82,28 @@ struct RankingHonestyTests {
         }
     }
 
+    static func delayedLines(_ journey: Journey) -> Set<String> {
+        if case .delays(let lines, _)? = JourneyRanker.delays(journey) { return Set(lines) }
+        return []
+    }
+
+    /// What a reason says holds: of the card itself, and against a route below it that the clock
+    /// shows sooner.
+    static func isTrue(_ reason: RouteReason, of a: Journey, over below: [Journey], arriveBy: Bool) -> Bool {
+        switch reason {
+        case .delays(let lines, _): Set(lines).isSubset(of: delayedLines(a))
+        case .avoids(let lines, _): delayedLines(a).isDisjoint(with: lines) && below.contains { Set(lines).isSubset(of: delayedLines($0)) }
+        case .lessOf(let lines, _):
+            Set(lines).isSubset(of: delayedLines(a))
+                && below.contains { Set(lines).isSubset(of: delayedLines($0)) && JourneyRanker.allowance($0) > JourneyRanker.allowance(a) }
+        case .noChange: a.changes == 0 && below.contains { $0.changes > 0 }
+        case .fewerChanges: below.contains { $0.changes > a.changes }
+        case .free: a.isWalkOnly && below.contains { !$0.isWalkOnly }
+        case .lessWalking: below.contains { $0.walkingTime - a.walkingTime >= JourneyRanker.timeTolerance }
+        case .shorterTrip: !arriveBy && below.contains { $0.duration - a.duration > JourneyRanker.timeTolerance }
+        }
+    }
+
     @Test func neverAboveASoonerRouteWithoutAReason() {
         var random = SeededGenerator(seed: 2026)
         let lines = ["Central", "Jubilee", "Victoria", "Northern", "DLR", "Elizabeth", "25", "Piccadilly"]
@@ -88,7 +115,9 @@ struct RankingHonestyTests {
                     Ride(line: lines.randomElement(using: &random)!, minutes: Double(Int.random(in: 4...30, using: &random)),
                          delayed: Int.random(in: 0..<4, using: &random) == 0, closed: Int.random(in: 0..<10, using: &random) == 0)
                 }
-                return journey(rides, leaves: Double(Int.random(in: 0...20, using: &random)), walk: Double(Int.random(in: 0...15, using: &random)))
+                // Seconds too: sources time to the second, the cards to the minute.
+                let leaves = Double(Int.random(in: 0...20, using: &random)) + Double(Int.random(in: 0...59, using: &random)) / 60
+                return journey(rides, leaves: leaves, walk: Double(Int.random(in: 0...15, using: &random)))
             }
             for sort in SortOrder.allCases {
                 for arriveBy in [false, true] {
@@ -104,6 +133,40 @@ struct RankingHonestyTests {
         for sort in SortOrder.allCases {
             checkHonest(JourneyRanker.rank(routes, arriveBy: false, sort: sort), arriveBy: false, "demo, \(sort)")
         }
+    }
+
+    // MARK: What the review saw
+
+    @Test func avoidsNamesOnlyLinesTheRouteDoesntRide() throws {
+        // Both ride the delayed Central; the Victoria route rides 15 minutes of it, the Jubilee one 40.
+        let short = journey([Ride(line: "Victoria", minutes: 30), Ride(line: "Central", minutes: 15, delayed: true)], leaves: 3)
+        let long = journey([Ride(line: "Jubilee", minutes: 5), Ride(line: "Central", minutes: 40, delayed: true)])
+        let ranked = JourneyRanker.rank([long, short], arriveBy: false)
+        let cards = ranked.top + ranked.more
+        #expect(cards.map(\.journey.id) == [short.id, long.id])
+        #expect(cards[0].note == "+3\u{00A0}min, less of the Central delays")
+        checkHonest(ranked, arriveBy: false, "shared Central")
+    }
+
+    @Test func aLaterTimeNeverSitsAboveASoonerOneWithoutAReason() {
+        // 12:39 against 12:38, the same changes, 30 seconds' less walking: nothing the screen can
+        // name separates them, so the one the clock shows sooner goes first.
+        let later = journey([Ride(line: "Victoria", minutes: 29.5)], walk: 9.5)
+        let sooner = journey([Ride(line: "Jubilee", minutes: 28)], walk: 10)
+        for sort in SortOrder.allCases {
+            let ranked = JourneyRanker.rank([later, sooner], arriveBy: false, sort: sort)
+            let cards = ranked.top + ranked.more
+            #expect(cards.map(\.journey.id) == [sooner.id, later.id], "\(sort)")
+            #expect(cards.last?.note == "+1\u{00A0}min", "\(sort)")
+            checkHonest(ranked, arriveBy: false, "tie, \(sort)")
+        }
+    }
+
+    @Test func searchingLastsUntilTfLsStatusIsIn() {
+        // The top pick is remembered once searching ends; delays mustn't arrive after that.
+        #expect(SearchModel.isStillSearching([.tfl: .done(3), .transitous: .done(2)], checkingNetwork: true))
+        #expect(!SearchModel.isStillSearching([.tfl: .done(3), .transitous: .done(2)], checkingNetwork: false))
+        #expect(SearchModel.isStillSearching([.tfl: .loading, .transitous: .done(2)], checkingNetwork: false))
     }
 
     // MARK: What the critics saw
@@ -192,12 +255,17 @@ struct RankingHonestyTests {
 
     @Test func theLastLeadKeepsItsPlaceWhileNearlyAsGood() {
         let a = journey([Ride(line: "Jubilee", minutes: 25)], walk: 5)    // arrives :30, 5 min walk
-        let b = journey([Ride(line: "Northern", minutes: 24)], walk: 7)   // arrives :31, 7 min walk
+        let b = journey([Ride(line: "Northern", minutes: 23)], walk: 7)   // arrives :30 too, 7 min walk
         #expect(JourneyRanker.rank([a, b], arriveBy: false).top.first?.journey.id == a.id)
         let kept = JourneyRanker.rank([a, b], arriveBy: false, keeping: b.routeSignature)
         #expect(kept.top.first?.journey.id == b.id)
-        // Kept above one a minute sooner, it says what it has over it, or it isn't sooner at all.
         checkHonest(kept, arriveBy: false, "kept")
+        // A minute later on the clock with nothing to show for it, it gives way: "+1 min" above
+        // a card without one, and no reason, is what the list never shows.
+        let later = journey([Ride(line: "Northern", minutes: 24)], walk: 7)   // arrives :31, 7 min walk
+        let givesWay = JourneyRanker.rank([a, later], arriveBy: false, keeping: later.routeSignature)
+        #expect(givesWay.top.first?.journey.id == a.id)
+        checkHonest(givesWay, arriveBy: false, "gives way")
     }
 
     @Test func theLastLeadGivesWayWhenClearlyBeaten() {

@@ -8,7 +8,8 @@ import Foundation
 /// 3 minutes apart don't chain into one: 12:01, 12:04 and 12:07 on the same lines become 12:01
 /// (with 12:04 folded in) and 12:07, and the ranker's card then offers 12:07 as "Or leave at".
 /// A merged journey's times, legs and platforms are its leader's (the highest-priority source's
-/// earliest copy); its fare is the first one in merge order; its sources are all of them.
+/// earliest copy); its fare is the first one in merge order; its sources are all of them. A ride
+/// its source gave no stops for takes them from another copy of the same ride (`withStops`).
 /// The Android engine's `JourneyMerger` follows the same rule.
 enum JourneyMerger {
     /// Same lines boarding within this window of the leading copy are the same journey.
@@ -26,7 +27,29 @@ enum JourneyMerger {
                 merged.append(journey)
             }
         }
-        return merged
+        return merged.map { withStops($0, from: ordered) }
+    }
+
+    /// Rides with no calling points (Google gives none) take them from another copy of the same
+    /// ride, the same line between the same stations: the copies merged into it first, then the
+    /// same ride at another time. TfL's closures are checked against these stops, as a departure
+    /// board checks its trains', so the card says what the board will.
+    static func withStops(_ journey: Journey, from copies: [Journey]) -> Journey {
+        var journey = journey
+        let pool = copies.filter { isSame(journey, $0) } + copies
+        for i in journey.legs.indices where journey.legs[i].mode.isTransit && journey.legs[i].intermediateStops.isEmpty {
+            let ride = rideKey(journey.legs[i])
+            if let stops = pool.lazy.flatMap(\.legs).first(where: { !$0.intermediateStops.isEmpty && rideKey($0) == ride })?.intermediateStops {
+                journey.legs[i].intermediateStops = stops
+            }
+        }
+        return journey
+    }
+
+    /// The line and the stations at each end, as TfL's notices are matched.
+    static func rideKey(_ leg: Leg) -> String {
+        [leg.line.map(Journey.normalise) ?? leg.mode.rawValue, NetworkStatus.stationKey(leg.fromName),
+         NetworkStatus.stationKey(leg.toName)].joined(separator: "|")
     }
 
     /// The order copies are taken in, so the result doesn't depend on which source or deep-search

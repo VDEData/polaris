@@ -20,6 +20,8 @@ struct Departure: Codable, Identifiable, Hashable, Sendable {
     /// TfL's reason it can't run, when its way there crosses a stretch with no service: the
     /// timetable still lists it. Such a departure is also `isCancelled`, so nothing counts on it.
     var notRunning: String? = nil
+    /// When TfL's status, too old now to strike it, said it wasn't running.
+    var reportedClosed: Date? = nil
 
     var delay: TimeInterval { expected.timeIntervalSince(scheduled) }
     var isLate: Bool { delay >= 60 }

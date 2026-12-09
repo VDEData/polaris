@@ -106,8 +106,8 @@ struct NetworkStatus: Sendable {
                 // inside it, not one of the ends the notice names, has no trains on the line at all.
                 let touched = Set(calls).intersection(keys)
                 guard !touched.isEmpty else { continue }
-                let named = Set(Self.stretches(description).flatMap { $0.from + $0.to }.map(Self.stationKey))
-                let inside = !named.isEmpty && ends.contains { keys.contains($0) && !named.contains($0) }
+                let named = Self.stretches(description).flatMap { $0.from + $0.to }
+                let inside = !named.isEmpty && ends.contains { end in keys.contains(end) && !named.contains { Self.isCalled($0, [end]) } }
                 found.append(ServiceNotice(title: "Part closure on the \(label)", detail: description,
                                            severity: touched.count >= 2 || inside ? .closed : .delays, source: .tfl, leg: leg.id))
             } else if let stop = group.first(where: { ends.contains($0.key) }) {
@@ -153,11 +153,16 @@ struct NetworkStatus: Sendable {
 
     /// The stretches a notice says have no service, each end with its alternatives:
     /// "no service between Surrey Quays and Clapham Junction / Battersea Park" is
-    /// (["surrey quays"], ["clapham junction", "battersea park"]). Lower case, as written.
+    /// (["surrey quays"], ["clapham junction", "battersea park"]). Lower case, as written, except:
+    /// "St." loses its full stop, which isn't the end of the name; "Heathrow (all terminals)" is
+    /// "heathrow*", every station whose name starts so; any other bracket is an aside and goes.
     static func stretches(_ text: String) -> [(from: [String], to: [String])] {
         let lower = text.lowercased()
+            .replacingOccurrences(of: #"\bst\.\s*"#, with: "st ", options: .regularExpression)
+            .replacingOccurrences(of: #"\s*\(all [^)]*\)"#, with: "*", options: .regularExpression)
+            .replacingOccurrences(of: #"\s*\([^)]*\)"#, with: "", options: .regularExpression)
         let stops = [".", ",", ";", ":", " while", " until", " due", " because", " following", " after ", " on ", " from ",
-                     " and ", " - ", " (", " except", " to allow", " for ", " with ", " at ", " via "]
+                     " and ", " - ", " except", " to allow", " for ", " with ", " at ", " via "]
         var found: [(from: [String], to: [String])] = []
         var rest = Substring(lower)
         // Only the "between" that follows "no service" or "suspended" closely: a notice also names
@@ -186,8 +191,15 @@ struct NetworkStatus: Sendable {
     static func ridesThrough(_ text: String, calls: [String]) -> Bool {
         let calls = Set(calls.map(stationKey))
         return stretches(text).contains { stretch in
-            stretch.from.contains { calls.contains(stationKey($0)) } && stretch.to.contains { calls.contains(stationKey($0)) }
+            stretch.from.contains { isCalled($0, calls) } && stretch.to.contains { isCalled($0, calls) }
         }
+    }
+
+    /// One end of a stretch is among a ride's calls: "heathrow*" is any Heathrow station.
+    static func isCalled(_ end: String, _ calls: Set<String>) -> Bool {
+        guard end.hasSuffix("*") else { return calls.contains(stationKey(end)) }
+        let start = stationKey(String(end.dropLast()))
+        return !start.isEmpty && calls.contains { $0.hasPrefix(start) }
     }
 
     /// How much a line status matters to a route on that line; nil when it doesn't.

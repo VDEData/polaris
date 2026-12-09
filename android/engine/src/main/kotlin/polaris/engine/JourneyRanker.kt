@@ -14,7 +14,8 @@ import kotlin.math.abs
  * 3 minutes apart don't chain into one: 12:01, 12:04 and 12:07 on the same lines become 12:01
  * (with 12:04 folded in) and 12:07, and the ranker's card then offers 12:07 as "Or leave at".
  * A merged journey's times, legs and platforms are its leader's (the highest-priority source's
- * earliest copy); its fare is the first one in merge order; its sources are all of them.
+ * earliest copy); its fare is the first one in merge order; its sources are all of them. A ride
+ * its source gave no stops for takes them from another copy of the same ride (`withStops`).
  * Swift's `JourneyMerger` follows the same rule.
  */
 object JourneyMerger {
@@ -37,8 +38,30 @@ object JourneyMerger {
                 merged += journey
             }
         }
-        return merged
+        return merged.map { withStops(it, ordered) }
     }
+
+    /**
+     * Rides with no calling points (Google gives none) take them from another copy of the same
+     * ride, the same line between the same stations: the copies merged into it first, then the
+     * same ride at another time. TfL's closures are checked against these stops, as a departure
+     * board checks its trains', so the card says what the board will.
+     */
+    fun withStops(journey: Journey, copies: List<Journey>): Journey {
+        val pool = copies.filter { isSame(journey, it) } + copies
+        val legs = journey.legs.map { leg ->
+            if (!leg.mode.isTransit || leg.intermediateStops.isNotEmpty()) return@map leg
+            val ride = rideKey(leg)
+            val stops = pool.asSequence().flatMap { it.legs }.firstOrNull { it.intermediateStops.isNotEmpty() && rideKey(it) == ride }?.intermediateStops
+            if (stops == null) leg else leg.copy(intermediateStops = stops)
+        }
+        return if (legs == journey.legs) journey else journey.copy(legs = legs)
+    }
+
+    /** The line and the stations at each end, as TfL's notices are matched. */
+    fun rideKey(leg: Leg): String =
+        listOf(leg.line?.let(Journey::normalise) ?: leg.mode.name, NetworkStatus.stationKey(leg.fromName), NetworkStatus.stationKey(leg.toName))
+            .joinToString("|")
 
     /**
      * The order copies are taken in, so the result doesn't depend on which source or deep-search
@@ -176,9 +199,14 @@ sealed interface RouteReason {
     /** Less time on the way (it leaves later), though it arrives a little later. */
     object ShorterTrip : RouteReason { override val text get() = "shorter trip" }
 
-    /** The route below arrives sooner by the timetable but rides these delayed lines. */
+    /** The route below arrives sooner by the timetable but rides these delayed lines, which this one doesn't. */
     data class Avoids(val lines: List<String>, val word: String) : RouteReason {
         override val text get() = "avoids ${join(lines)} $word"
+    }
+
+    /** Both ride these delayed lines, this one for less of the way. */
+    data class LessOf(val lines: List<String>, val word: String) : RouteReason {
+        override val text get() = "less of the ${join(lines)} $word"
     }
 
     /** This route rides these lines, which TfL reports delayed or disrupted. */
@@ -280,14 +308,49 @@ object JourneyRanker {
             if (i > 0) {
                 val kept = top[i]
                 if (cost(kept.journey) <= cost(top[0].journey) + keepLeadWithin &&
-                    top.subList(0, i).all { reasons(kept.journey, it.journey, arriveBy).isNotEmpty() || !sooner(it.journey, kept.journey, arriveBy) }
+                    top.subList(0, i).none { mustFollow(kept.journey, it.journey, arriveBy) }
                 ) {
                     top.removeAt(i)
                     top.add(0, kept)
                 }
             }
         }
-        return explain(Ranked(top, more, hidden), arriveBy)
+        return explain(honour(Ranked(top, more, hidden), arriveBy), arriveBy)
+    }
+
+    /**
+     * `a` can't sit above `b`: `b`'s card shows a sooner time and the screen has no reason to give
+     * for `a` coming first.
+     */
+    fun mustFollow(a: Journey, b: Journey, arriveBy: Boolean): Boolean =
+        !a.isBlocked && !b.isBlocked && shownSooner(b, a, arriveBy) && reasons(a, b, arriveBy).isEmpty()
+
+    /**
+     * Nothing sits above a route whose card shows a sooner time unless the screen can say why: a
+     * card under "more" that has to come before one on top joins the top, and each list then
+     * keeps its order except where a later card has to move up. (Each such move goes towards a
+     * sooner shown time, so they can't go round in a circle.)
+     */
+    fun honour(ranked: Ranked, arriveBy: Boolean): Ranked {
+        val top = ranked.top.toMutableList()
+        val more = ranked.more.toMutableList()
+        while (true) {
+            val i = more.indexOfFirst { option -> top.any { mustFollow(it.journey, option.journey, arriveBy) } }
+            if (i < 0) break
+            top += more.removeAt(i)
+        }
+        return ranked.copy(top = settled(top, arriveBy), more = settled(more, arriveBy))
+    }
+
+    /** The same cards, each as early as it was, after every card it has to follow. */
+    fun settled(options: List<RouteOption>, arriveBy: Boolean): List<RouteOption> {
+        val left = options.toMutableList()
+        val placed = mutableListOf<RouteOption>()
+        while (left.isNotEmpty()) {
+            val next = left.indexOfFirst { option -> left.none { mustFollow(option.journey, it.journey, arriveBy) } }.coerceAtLeast(0)
+            placed += left.removeAt(next)
+        }
+        return placed
     }
 
     /**
@@ -307,14 +370,14 @@ object JourneyRanker {
             val minutesLater = maxOf(0, gap)
             var why = mutableListOf<RouteReason>()
             for (below in order.drop(index + 1)) {
-                if (below.journey.isBlocked || !sooner(below.journey, journey, arriveBy)) continue
+                if (below.journey.isBlocked || !shownSooner(below.journey, journey, arriveBy)) continue
                 for (reason in reasons(journey, below.journey, arriveBy).take(1)) if (reason !in why) why += reason
             }
             // Delays say what a "+N" is up against, or why the soonest route isn't first; the
             // first card has nothing to explain.
             val delays = delays(journey)
             if (why.isEmpty() && delays != null &&
-                (minutesLater > 0 || order.take(index).any { sooner(journey, it.journey, arriveBy) })
+                (minutesLater > 0 || order.take(index).any { shownSooner(journey, it.journey, arriveBy) })
             ) {
                 why = mutableListOf(delays)
             }
@@ -326,6 +389,10 @@ object JourneyRanker {
     /** The whole minute a time falls in, as a clock shows it. */
     fun minute(instant: Instant): Int = Math.floorDiv(instant.epochSecond, 60L).toInt()
 
+    /** `a`'s card shows a sooner time than `b`'s: an earlier arrival minute (arriving by a time, a later leave minute). */
+    fun shownSooner(a: Journey, b: Journey, arriveBy: Boolean): Boolean =
+        if (arriveBy) minute(a.departure) > minute(b.departure) else minute(a.arrival) < minute(b.arrival)
+
     /**
      * `a` gets you there sooner than `b` by the timetable, beyond the noise between sources
      * (arriving by a time: lets you leave later).
@@ -336,9 +403,19 @@ object JourneyRanker {
     /** What `a` has over `b`, best reason first: what may lift it above `b` though `b` arrives sooner. */
     fun reasons(a: Journey, b: Journey, arriveBy: Boolean): List<RouteReason> {
         val found = mutableListOf<RouteReason>()
-        // Reported delays first: on a bad day they're what the person needs to hear.
+        // Reported delays first: on a bad day they're what the person needs to hear. Only the lines
+        // `a` doesn't ride count as avoided; if it rides them all, it rides less of them.
         val delaysB = delays(b)
-        if (allowance(b) > allowance(a) && delaysB is RouteReason.Delays) found += RouteReason.Avoids(delaysB.lines, delaysB.word)
+        if (allowance(b) > allowance(a) && delaysB is RouteReason.Delays) {
+            val mine = allowanceByLine(a)
+            val theirs = allowanceByLine(b)
+            val avoided = delaysB.lines.filter { it !in mine }
+            val less = delaysB.lines.filter { line -> mine[line]?.let { it < (theirs[line] ?: 0.0) } ?: false }
+            val avoids = if (avoided.isNotEmpty()) delays(b, avoided) as? RouteReason.Delays else null
+            val lessOf = if (less.isNotEmpty()) delays(b, less) as? RouteReason.Delays else null
+            if (avoids != null) found += RouteReason.Avoids(avoids.lines, avoids.word)
+            else if (lessOf != null) found += RouteReason.LessOf(lessOf.lines, lessOf.word)
+        }
         if (a.changes < b.changes) found += if (a.changes == 0) RouteReason.NoChange else RouteReason.FewerChanges
         if (a.isWalkOnly && !b.isWalkOnly) found += RouteReason.Free
         if (!a.isWalkOnly && b.walkingTime - a.walkingTime >= timeTolerance) found += RouteReason.LessWalking
@@ -351,20 +428,28 @@ object JourneyRanker {
      * disruption, 30% of the ride, at least 5 minutes and at most 15. A guess, so the screen never
      * shows it as a time, only names the lines; it only orders the list.
      */
-    fun allowance(journey: Journey): Double = journey.legs.fold(0.0) { total, leg ->
-        if (journey.notices.none { it.leg == leg.id && it.severity == ServiceNotice.Severity.delays }) total
-        // Math.round, as Swift's `rounded()`: halves away from zero (these are never negative).
-        else total + minOf(15.0, maxOf(5.0, Math.round(leg.duration / 60 * 0.3).toDouble())) * 60
+    fun allowance(journey: Journey): Double = allowanceByLine(journey).values.sum()
+
+    /** The allowance for each delayed line a journey rides, by the name `delays` gives it. */
+    fun allowanceByLine(journey: Journey): Map<String, Double> {
+        val found = linkedMapOf<String, Double>()
+        for (leg in journey.legs) {
+            if (journey.notices.none { it.leg == leg.id && it.severity == ServiceNotice.Severity.delays }) continue
+            // Math.round, as Swift's `rounded()`: halves away from zero (these are never negative).
+            val line = leg.line ?: leg.mode.label
+            found[line] = (found[line] ?: 0.0) + minOf(15.0, maxOf(5.0, Math.round(leg.duration / 60 * 0.3).toDouble())) * 60
+        }
+        return found
     }
 
-    /** The delayed lines a journey rides, in order: "Central delays", "Piccadilly disruption". */
-    fun delays(journey: Journey): RouteReason? {
+    /** The delayed lines a journey rides, in order: "Central delays", "Piccadilly disruption"; with `only`, just those of them. */
+    fun delays(journey: Journey, only: List<String>? = null): RouteReason? {
         val lines = mutableListOf<String>()
         var allDelays = true
         for (leg in journey.legs) {
             val notices = journey.notices.filter { it.leg == leg.id && it.severity == ServiceNotice.Severity.delays }
-            if (notices.isEmpty()) continue
             val line = leg.line ?: leg.mode.label
+            if (notices.isEmpty() || (only != null && line !in only)) continue
             if (line !in lines) lines += line
             if (notices.none { "delay" in it.title.lowercase() }) allDelays = false
         }

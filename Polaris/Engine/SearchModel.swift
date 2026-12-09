@@ -19,6 +19,9 @@ final class SearchModel {
     private(set) var appleEstimate: AppleEstimate?
     /// TfL's reports on the network, checked against every source's journeys.
     private(set) var network: NetworkStatus?
+    /// TfL's status is still on its way: the search isn't over until it's in (or has failed), so
+    /// the top pick isn't remembered before delays can move it.
+    private(set) var checkingNetwork = false
     /// From and to are the same place (or within `samePlaceDistance`): nothing to plan, nothing asked.
     private(set) var alreadyThere = false
     private var found: [Journey] = []
@@ -29,20 +32,22 @@ final class SearchModel {
 
     /// The network's status is the same for every search for a few minutes.
     private static var cachedNetwork: (at: Date, status: NetworkStatus)?
-    static let networkFreshFor: TimeInterval = 3 * 60
-    /// How long the last status still marks departures on a board as not running. Boards never
-    /// ask TfL themselves: they use what the last search fetched.
+    nonisolated static let networkFreshFor: TimeInterval = 3 * 60
+    /// How long a board still mentions what the last status said. Only while it's fresh
+    /// (`networkFreshFor`) does it strike a departure as not running; after that it reports when
+    /// TfL said so. Boards never ask TfL themselves: they use what the last search fetched.
     static let networkMarksFor: TimeInterval = 30 * 60
     /// Closer than this, the start and the end are the same place.
     nonisolated static let samePlaceDistance: Double = 100
 
-    /// The network status a board marks its departures with, if a search fetched one lately.
-    static func networkForBoards(now: Date = .now) -> NetworkStatus? {
+    /// The network status a board marks its departures with, and when TfL gave it, if a search
+    /// fetched one lately.
+    static func networkForBoards(now: Date = .now) -> (status: NetworkStatus, checked: Date)? {
         #if DEBUG
-        if Demo.disrupted { return Demo.disruptedNetwork }
+        if Demo.disrupted { return (Demo.disruptedNetwork, now) }
         #endif
         guard let cached = cachedNetwork, now.timeIntervalSince(cached.at) < networkMarksFor else { return nil }
-        return cached.status
+        return (cached.status, cached.at)
     }
 
     /// Nothing to plan: the trip starts where it ends.
@@ -75,7 +80,14 @@ final class SearchModel {
         leads[leadKey(query, sort: sort)] = (signature, now)
     }
 
-    var isSearching: Bool { statuses.values.contains(.loading) }
+    var isSearching: Bool { Self.isStillSearching(statuses, checkingNetwork: checkingNetwork) }
+
+    nonisolated static func isStillSearching(_ statuses: [ProviderID: ProviderStatus], checkingNetwork: Bool) -> Bool {
+        checkingNetwork || statuses.values.contains(.loading)
+    }
+
+    /// A status this old is as good as a new one: what a search would use without asking again.
+    nonisolated static func isFresh(checked: Date, now: Date) -> Bool { now.timeIntervalSince(checked) < networkFreshFor }
 
     func search(_ query: JourneyQuery, settings: AppSettings) {
         task?.cancel()
@@ -119,6 +131,7 @@ final class SearchModel {
 
         let deep = settings.deepSearch
         let checksNetwork = settings.isEnabled(.tfl)
+        checkingNetwork = checksNetwork
         let tflKey = settings.tflKey
         let active = providers.filter { statuses[$0.id] == .loading }
         task = Task {
@@ -166,10 +179,15 @@ final class SearchModel {
     }
 
     private func loadNetwork(appKey: String?) async {
+        let status = await Self.networkStatus(appKey: appKey)
+        // A newer search has its own check under way.
+        guard !Task.isCancelled else { return }
         // Without it the routes still show, just unchecked.
-        guard let status = await Self.networkStatus(appKey: appKey), !Task.isCancelled else { return }
-        network = status
-        publish()
+        if let status {
+            network = status
+            publish()
+        }
+        checkingNetwork = false
     }
 
     enum GooglePlan: Equatable, Sendable { case ask(Int), off(String) }

@@ -33,13 +33,15 @@ final class DepartureStore {
         if boards[leg.id]?.value == nil { boards[leg.id] = .loading }
         #if DEBUG
         if Demo.disrupted {
-            boards[leg.id] = (try? DepartureProvider.parseBoard(Demo.boardData(for: leg), for: leg,
-                                                                network: SearchModel.networkForBoards())).map { .loaded($0) } ?? .failed("No board")
+            let network = SearchModel.networkForBoards()
+            boards[leg.id] = (try? DepartureProvider.parseBoard(Demo.boardData(for: leg), for: leg, network: network?.status,
+                                                                checked: network?.checked)).map { .loaded($0) } ?? .failed("No board")
             return
         }
         #endif
         do {
-            boards[leg.id] = .loaded(try await provider.board(for: leg, network: SearchModel.networkForBoards()))
+            let network = SearchModel.networkForBoards()
+            boards[leg.id] = .loaded(try await provider.board(for: leg, network: network?.status, checked: network?.checked))
         } catch {
             // Keep a board we already have rather than blanking it on a blip.
             if boards[leg.id]?.value == nil { boards[leg.id] = .failed(Self.describe(error)) }
@@ -56,7 +58,8 @@ final class DepartureStore {
         nearbyFetched = (.now, coordinate)
         if nearby?.value == nil { nearby = .loading }
         do {
-            nearby = .loaded(try await provider.nearby(coordinate, network: SearchModel.networkForBoards()))
+            let network = SearchModel.networkForBoards()
+            nearby = .loaded(try await provider.nearby(coordinate, network: network?.status, checked: network?.checked))
         } catch {
             if nearby?.value == nil { nearby = .failed(Self.describe(error)) }
             nearbyFetched = nil
