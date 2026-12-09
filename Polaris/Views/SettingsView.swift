@@ -87,13 +87,13 @@ struct SettingsView: View {
     }
 
     /// A saved place: its name, or "Add" in the tint while it isn't set; either way a tap picks it.
+    /// "Add" is the row's value, so at accessibility sizes it goes under the name, not beside it.
     private func savedRow(_ slot: SavedSlot, place: Place?) -> some View {
         Button { picking = slot } label: {
             HStack {
                 SettingsRow(slot.rawValue, symbol: slot == .home ? "house.fill" : "briefcase.fill", color: slot == .home ? .blue : .brown,
-                            value: place?.name)
+                            value: place?.name ?? "Add", valueColor: place == nil ? Theme.tint : .secondary)
                     .foregroundStyle(Color.primary)
-                if place == nil { Text("Add").foregroundStyle(Theme.tint) }
                 Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
             }
         }
@@ -112,12 +112,14 @@ struct SettingsRow: View {
     var symbol: String
     var color: Color
     var value: String?
+    var valueColor: Color
 
-    init(_ title: String, symbol: String, color: Color, value: String? = nil) {
+    init(_ title: String, symbol: String, color: Color, value: String? = nil, valueColor: Color = .secondary) {
         self.title = title
         self.symbol = symbol
         self.color = color
         self.value = value
+        self.valueColor = valueColor
     }
 
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -129,12 +131,13 @@ struct SettingsRow: View {
                 // The value under the title, so neither is squeezed into breaking mid-word.
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
-                    if let value { Text(value).foregroundStyle(Color.secondary) }
+                    if let value { Text(value).foregroundStyle(valueColor) }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             } else {
                 Text(title).frame(maxWidth: .infinity, alignment: .leading)
-                if let value { Text(value).foregroundStyle(Color.secondary).lineLimit(1) }
+                // Cut in the middle, so a long address keeps its host and its end.
+                if let value { Text(value).foregroundStyle(valueColor).lineLimit(1).truncationMode(.middle) }
             }
         }
     }
@@ -234,20 +237,39 @@ struct RouteSourcesView: View {
 struct SettingsIcon: View {
     var symbol: String
     var color: Color
-    @ScaledMetric(relativeTo: .body) private var size: CGFloat = 29
+    var size: CGFloat = 29
 
     init(symbol: String, color: Color, size: CGFloat = 29) {
         self.symbol = symbol
         self.color = color
-        _size = ScaledMetric(wrappedValue: size, relativeTo: .body)
+        self.size = size
     }
 
     var body: some View {
-        Image(systemName: symbol)
-            .font(.system(size: size * 0.5, weight: .semibold))
-            .foregroundStyle(.white)
-            .frame(width: size, height: size)
-            .background(color.gradient, in: .circle)
+        // It grows with the text only up to the first accessibility size: past that, at about
+        // 90 points on the cover, it took the room the title needed and broke words in two.
+        Disc(symbol: symbol, color: color, size: size)
+            .dynamicTypeSize(...DynamicTypeSize.accessibility1)
             .accessibilityHidden(true)
+    }
+
+    private struct Disc: View {
+        var symbol: String
+        var color: Color
+        @ScaledMetric(relativeTo: .body) private var size: CGFloat = 29
+
+        init(symbol: String, color: Color, size: CGFloat) {
+            self.symbol = symbol
+            self.color = color
+            _size = ScaledMetric(wrappedValue: size, relativeTo: .body)
+        }
+
+        var body: some View {
+            Image(systemName: symbol)
+                .font(.system(size: size * 0.5, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: size, height: size)
+                .background(color.gradient, in: .circle)
+        }
     }
 }

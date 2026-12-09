@@ -11,6 +11,8 @@ struct AlertEditor: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var addingLine = false
     @State private var customDays = false
+    @FocusState private var naming: Bool
+    private static let nameRow = "name"
     /// The alert as it opened, to tell whether it has been edited.
     @State private var original: RouteAlert?
 
@@ -130,6 +132,8 @@ struct AlertEditor: View {
 
             Section("Name") {
                 TextField(alert.defaultName, text: $alert.name)
+                    .focused($naming)
+                    .id(Self.nameRow)
             }
 
             if !isNew {
@@ -142,6 +146,7 @@ struct AlertEditor: View {
                 }
             }
         }
+        .keepsRowAboveKeyboard(Self.nameRow, while: naming)
         .onAppear { if original == nil { original = alert } }
         // A page pushed inside a sheet, or an edit not yet saved.
         .keepsSheetWhenUnfolded(!isNew || (original.map { $0 != alert } ?? false))

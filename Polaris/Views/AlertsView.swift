@@ -8,6 +8,7 @@ struct AlertsView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.paneClose) private var paneClose
     @Environment(\.openURL) private var openURL
+    @Environment(\.scenePhase) private var scenePhase
     @State private var editing: RouteAlert?
     @State private var testResult: String?
     @State private var testing = false
@@ -72,15 +73,11 @@ struct AlertsView: View {
                 Section {
                     Button { showingServer = true } label: {
                         HStack {
-                            LabeledContent {
-                                Text(server.label).lineLimit(2).truncationMode(.middle).foregroundStyle(.secondary)
-                            } label: {
-                                Label {
-                                    Text(SetupItem.alerts.title).foregroundStyle(Color.primary)
-                                } icon: {
-                                    SettingsIcon(symbol: "antenna.radiowaves.left.and.right", color: .gray)
-                                }
-                            }
+                            // Settings' own row, so at the largest sizes the address goes under
+                            // the name rather than the name wrapping under the icon.
+                            SettingsRow(SetupItem.alerts.title, symbol: "antenna.radiowaves.left.and.right", color: .gray,
+                                        value: server.label)
+                                .foregroundStyle(Color.primary)
                             // Grey like a navigation row's, not the button's tint.
                             Image(systemName: "chevron.right").font(.footnote.weight(.semibold))
                                 .foregroundStyle(Color(uiColor: .tertiaryLabel))
@@ -106,12 +103,18 @@ struct AlertsView: View {
             // With no lines, nothing else would say whether the server answers.
             await store.checkServer()
         }
+        // Back from the phone's Settings, where notifications may have just been turned on: read
+        // them again (asking nothing, sending nothing), since the task above doesn't run again.
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { Task { await store.refreshPermission() } }
+        }
         .paneSheet(item: $editing, id: "new-alert") { alert in
             NavigationStack { AlertEditor(alert: alert, isNew: true) }
         }
     }
 
-    /// Off only while there's no server to keep a line on; the reason is right under it.
+    /// Off only while there's no server to keep a line on (none set, or the Keychain won't give
+    /// the saved one); the reason is right under it.
     private func addButton(_ blocker: AlertBlocker?) -> some View {
         Button("Add a line", systemImage: "plus") { editing = RouteAlert() }
             .formButton()
@@ -144,11 +147,19 @@ struct AlertsView: View {
                     Spacer()
                     Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
                 }
+            } else if blocker.fix == .retry, store.checking {
+                // Waits for the check it started (up to the 20-second timeout), so taps don't stack.
+                HStack {
+                    Text(blocker.fixTitle)
+                    Spacer()
+                    ProgressView()
+                }
             } else {
                 Text(blocker.fixTitle)
             }
         }
         .formButton()
+        .disabled(blocker.fix == .retry && store.checking)
     }
 
     @ViewBuilder private var notifications: some View {
