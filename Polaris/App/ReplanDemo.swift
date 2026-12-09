@@ -8,7 +8,7 @@ import Foundation
 @MainActor
 enum ReplanDemo {
     static let scenario = Demo.replan ?? "offer"
-    /// `-demoStage walk|wait|asked|missed|ride|change|arrived|upcoming` (with `-demoReplan early`):
+    /// `-demoStage walk|wait|asked|stalled|missed|ride|change|arrived|upcoming` (with `-demoReplan early`):
     /// Go put straight into that state once it has started, for checking its screens.
     static let stage: String? = {
         let args = ProcessInfo.processInfo.arguments
@@ -22,7 +22,7 @@ enum ReplanDemo {
         let minutes: Double = switch stage {
         case "walk": 6 * 60 + 30
         case "wait": 6 * 60 + 38
-        case "asked", "missed": 6 * 60 + 43
+        case "asked", "stalled", "missed": 6 * 60 + 43
         case "ride": 6 * 60 + 45
         case "change": 6 * 60 + 50
         case "arrived": 7 * 60 + 19
@@ -35,7 +35,7 @@ enum ReplanDemo {
     static func apply(to trip: LiveTrip) {
         switch stage {
         case "walk", "upcoming": trip.stage(leg: 0)
-        case "wait", "asked": trip.stage(leg: 1)
+        case "wait", "asked", "stalled": trip.stage(leg: 1)
         case "missed": trip.stage(leg: 1, saidMissed: true)
         case "ride": trip.stage(leg: 1, boarded: [1: at("06:41")])
         case "change": trip.stage(leg: 2, boarded: [1: at("06:41")])
@@ -105,9 +105,11 @@ enum ReplanDemo {
             ? ["06:22", "06:26", "06:30", "06:34", "06:37", "06:41", "06:53", "06:57"]
             : ["06:22", "06:26", "06:30", "06:34", "06:37", "06:41", "06:44", "06:48", "06:52"]
         var boards = [
-            legs[1].id: board(legs[1], at: bakerloo, run: 8, planned: "06:41"),
             legs[3].id: board(legs[3], at: ["06:35", "06:39", "06:43", "06:47", "06:51", "06:55", "06:59", "07:03", "07:07"], run: 20, planned: "06:55"),
         ]
+        // Stalled (`-demoStage stalled`): no Bakerloo board, as underground with no signal, so the
+        // next one is a guess.
+        if stage != "stalled" { boards[legs[1].id] = board(legs[1], at: bakerloo, run: 8, planned: "06:41") }
         if legs.count > 5 { boards[legs[5].id] = board(legs[5], at: ["07:00", "07:20", "07:40", "08:00"], run: 10, planned: "07:20") }
         return boards
     }()
