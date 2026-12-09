@@ -3,13 +3,21 @@ package polaris.android
 import android.content.Intent
 import android.view.KeyEvent
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasScrollToNodeAction
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.ComposeTestRule
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -67,13 +75,30 @@ class SettingsDeviceTest {
         compose.waitFor(hasContentDescription("Close Settings"))
     }
 
+    private fun field(label: String) = hasSetTextAction() and hasText(label, substring = true)
+
+    private fun openPage(row: String) {
+        compose.onAllNodes(hasText(row) and hasContentDescription("Close Settings").not()).onFirst().performClick()
+        compose.waitFor(hasContentDescription("Back to Settings"))
+    }
+
+    /** Each page draws its own items and none of another's (setup, which draws them all, is below). */
     @Test fun eachRowOpensItsPageAndBackReturnsToTheListThenTheMap() {
+        val keys = listOf("Google Routes API key", "TfL app key", "Contact for Transitous")
+        val server = listOf("Alerts server address", "Server token")
+        val drawn = mapOf(
+            "Route sources" to (listOf("Deep search") to keys + server),
+            "Keys and contact" to (keys to server),
+            "Alerts server" to (server to keys),
+        )
         launch().use {
             openSettings()
-            for (row in listOf("Route sources", "Keys and contact", "Alerts server")) {
-                compose.onAllNodes(hasText(row) and hasContentDescription("Close Settings").not()).onFirst().performClick()
-                compose.waitFor(hasContentDescription("Back to Settings"))
+            for ((row, items) in drawn) {
+                openPage(row)
                 compose.waitFor(hasText(row))
+                val (shown, absent) = items
+                for (item in shown) compose.waitFor(if (row == "Route sources") hasText(item) else field(item))
+                for (item in absent) compose.onAllNodes(field(item)).assertCountEquals(0)
                 back()
                 compose.waitGone(hasContentDescription("Back to Settings"))
                 compose.waitFor(hasContentDescription("Close Settings"))
@@ -103,6 +128,24 @@ class SettingsDeviceTest {
             compose.waitFor(hasText("could no longer be read", substring = true))
             compose.waitForIdle()
             compose.onNode(hasText("could no longer be read", substring = true)).assertIsDisplayed()
+        }
+    }
+
+    /** What is typed on Alerts server is kept by Settings, not the page: back to the list and in again, it is still there. */
+    @Test fun aServerDraftOutlastsGoingBackToTheList() {
+        launch().use {
+            openSettings()
+            openPage("Alerts server")
+            compose.onNode(field("Alerts server address")).performTextInput("https://mine.example.org")
+            compose.onNode(field("Server token")).performTextInput("draft-token")
+            // The page's own back arrow (system back would first take the keyboard down).
+            compose.onNode(hasContentDescription("Back to Settings") and hasClickAction()).performClick()
+            compose.waitFor(hasContentDescription("Close Settings"))
+            compose.waitGone(hasContentDescription("Back to Settings"))
+            openPage("Alerts server")
+            compose.waitFor(field("Alerts server address") and hasText("https://mine.example.org"))
+            // The token's field is masked; its Show button is there only while it holds text.
+            compose.waitFor(hasText("Show") and hasClickAction())
         }
     }
 
@@ -146,9 +189,82 @@ class SetupDeviceTest {
             background = CoroutineScope(SupervisorJob() + Dispatchers.Default),
         )
         compose.setContent { PolarisTheme(false) { SetupScreen(graph, night = false, onDone = {}) } }
-        for (item in listOf("Google Routes API key", "TfL app key", "Contact for Transitous", "Alerts server")) {
-            compose.waitFor(hasText(item, substring = true))
+        // All four fields are drawn, each reached by scrolling the one page.
+        for (item in listOf("Google Routes API key", "TfL app key", "Contact for Transitous", "Alerts server address", "Server token")) {
+            val field = hasSetTextAction() and hasText(item, substring = true)
+            compose.onNode(hasScrollToNodeAction()).performScrollToNode(field)
+            compose.onNode(field).assertExists()
         }
         compose.waitFor(hasText("Start using Polaris"))
+    }
+}
+
+/**
+ * The alerts server's fields after "Use this server", in setup (the same fields as Settings' page),
+ * on a graph kept in memory with no alerts, so using a server sends nothing.
+ */
+@RunWith(AndroidJUnit4::class)
+class AlertServerFieldDeviceTest {
+    @get:Rule val compose = createComposeRule()
+
+    private object NoNetwork : polaris.engine.HttpTransport {
+        override suspend fun send(request: polaris.engine.HttpRequest) = HttpResponse(404, ByteArray(0))
+    }
+
+    private object Nowhere : Locator {
+        override val hasPermission = false
+        override suspend fun current(): Coordinate? = null
+        override fun last(): Coordinate? = null
+    }
+
+    private val address = hasSetTextAction() and hasText("Alerts server address", substring = true)
+    private val token = hasSetTextAction() and hasText("Server token", substring = true)
+    private val typing = hasText("Not in use yet", substring = true)
+    private val tokenSaved = hasText("Saved on this phone", substring = true)
+    private val remove = hasClickAction() and (hasText("Remove this server") or hasText("Use the built-in server"))
+
+    private fun show(secrets: InMemorySecretStore, build: BuildDefaults = BuildDefaults()): AppSettings {
+        val kv = InMemoryKeyValueStore()
+        val settings = AppSettings(secrets, build, kv)
+        val graph = AppGraph(
+            settings, GoogleUsage(kv), PlaceStore(kv),
+            NoNetwork, MemorySearchArchive(), Nowhere, networkCache = NetworkStatusCache(),
+            background = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+        )
+        compose.setContent { PolarisTheme(false) { SetupScreen(graph, night = false, onDone = {}) } }
+        compose.onNode(hasScrollToNodeAction()).performScrollToNode(token)
+        return settings
+    }
+
+    private fun use(typed: String, appToken: String) {
+        compose.onNode(address).performTextReplacement(typed)
+        compose.onNode(token).performTextInput(appToken)
+        compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Use this server"))
+        compose.onNode(hasText("Use this server") and hasClickAction()).performClick()
+    }
+
+    /** The store tidies the address; the server's name doesn't change, and the field must still read as saved. */
+    @Test fun theAddressReadsAsSavedAfterUseEvenWhenItsNameIsUnchanged() {
+        val settings = show(InMemorySecretStore().apply {
+            write(polaris.engine.AlertServer.encodeRecord("https://mine.example.org", "old"), polaris.engine.AlertServer.ACCOUNT)
+        })
+        compose.waitFor(address and hasText("https://mine.example.org"))
+        use("https://Mine.example.org/", "new")
+        compose.waitUntil(5_000) { (settings.enteredAlertsServer as? AppSettings.EnteredServer.Saved)?.token == "new" }
+        compose.waitFor(tokenSaved)
+        compose.onNode(address).assert(hasText("https://mine.example.org"))
+        compose.onAllNodes(typing).assertCountEquals(0)
+    }
+
+    /** From the built-in server to an entered one of the same name: the entered one is shown as saved, with its Remove. */
+    @Test fun anEnteredServerNamedLikeTheBuiltInOneShowsAsSaved() {
+        val settings = show(InMemorySecretStore(), BuildDefaults(alertsUrl = "https://mine.example.org", alertsToken = "built"))
+        compose.waitFor(hasText("Using the built-in server", substring = true))
+        use("https://mine.example.org", "mine")
+        compose.waitUntil(5_000) { settings.enteredAlertsServer is AppSettings.EnteredServer.Saved }
+        compose.waitFor(tokenSaved)
+        compose.onNode(hasScrollToNodeAction()).performScrollToNode(remove)
+        compose.onNode(remove).assertExists()
+        compose.onAllNodes(typing).assertCountEquals(0)
     }
 }

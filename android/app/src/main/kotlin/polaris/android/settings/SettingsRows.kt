@@ -22,11 +22,9 @@ class SettingsNav(initial: SettingsPage? = null) {
         open = page
     }
 
-    /** Back on a page goes to the list (true); on the list it isn't Settings' own, and Settings closes (false). */
-    fun back(): Boolean {
-        if (open == null) return false
+    /** Back on a page goes to the list. On the list, back isn't Settings' own (its handler is off there), and Settings closes. */
+    fun back() {
         open = null
-        return true
     }
 
     companion object {

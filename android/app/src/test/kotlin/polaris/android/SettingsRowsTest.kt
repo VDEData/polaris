@@ -15,7 +15,6 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import polaris.android.app.AppGraph
 import polaris.android.app.MemorySearchArchive
-import polaris.android.settings.ConnectionItems
 import polaris.android.settings.SettingsNav
 import polaris.android.settings.SettingsPage
 import polaris.android.settings.SettingsRows
@@ -41,9 +40,11 @@ import kotlin.test.assertTrue
 
 /**
  * Settings as a list of rows over its pages, on the JVM: a row opens its page and back returns to
- * the list (then closes Settings), where you are is kept across a rotation, each row's value
- * follows the stores, setup keeps all its items, and the alerts server's draft outlasts a trip
- * back to the list without its token ever reaching the saved state.
+ * the list, where you are is kept across a rotation, each row's value follows the stores, and the
+ * alerts server's draft is held by the model, outlasting Android stopping the app as far as its
+ * address goes, without its token ever reaching the saved state. What the screen draws (each
+ * page's items, setup's four, the draft kept through a real page and back, back closing Settings
+ * from the list) is checked on a device in `SettingsDeviceTest`.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class SettingsRowsTest {
@@ -64,22 +65,21 @@ class SettingsRowsTest {
     private fun TestScope.model(rig: Rig, handle: SavedStateHandle = SavedStateHandle()) =
         SettingsViewModel(handle, rig.graph, io = dispatcher).also { advanceUntilIdle() }
 
-    @Test fun eachRowOpensItsPageAndBackReturnsToTheListThenCloses() {
+    @Test fun eachRowOpensItsPageAndBackReturnsToTheList() {
         for (page in SettingsPage.entries) {
             val nav = SettingsNav()
             assertNull(nav.open, "Settings opens on its list")
             nav.open(page)
             assertEquals(page, nav.open)
-            assertTrue(nav.back(), "back on a page is Settings' own: to the list")
-            assertNull(nav.open)
-            assertFalse(nav.back(), "back on the list is not: Settings closes")
+            nav.back()
+            assertNull(nav.open, "back on a page: the list")
         }
         // One deep: a row picked while a page is open (wide, beside the list) takes its place, so back is still one step.
         val nav = SettingsNav()
         nav.open(SettingsPage.sources)
         nav.open(SettingsPage.server)
         assertEquals(SettingsPage.server, nav.open)
-        assertTrue(nav.back())
+        nav.back()
         assertNull(nav.open)
     }
 
@@ -138,21 +138,13 @@ class SettingsRowsTest {
         assertEquals(SettingsRows.Server.Entered("mine.example.org"), SettingsRows.server(AlertStore.State(serverRead = true, configured = true, serverLabel = "mine.example.org")))
     }
 
-    @Test fun setupKeepsEveryItemAndSettingsSplitsThemOverItsPages() {
-        assertEquals(listOf("key-google", "key-tfl", "contact", "alerts-server"), ConnectionItems.all, "setup shows all four, in this order")
-        assertEquals(ConnectionItems.all - ConnectionItems.SERVER, ConnectionItems.keys, "Keys and contact has the rest")
-    }
-
-    @Test fun aServerDraftOutlastsThePageButItsTokenNeverReachesTheSavedState() = runTest(dispatcher) {
+    @Test fun aServerDraftIsHeldByTheModelButItsTokenNeverReachesTheSavedState() = runTest(dispatcher) {
         val rig = rig()
         val handle = SavedStateHandle()
         val model = model(rig, handle)
         assertNull(model.server.url, "nothing typed: the field shows the saved address")
         model.server.url = "https://mine.example.org"
         model.server.token = "TOKEN-SECRET"
-        // Back to the list and in again: the page reads the same model.
-        assertEquals("https://mine.example.org", model.server.url)
-        assertEquals("TOKEN-SECRET", model.server.token)
         assertTrue(handle.keys().none { handle.get<Any?>(it)?.toString()?.contains("TOKEN-SECRET") == true }, "the token is never in the saved state")
         assertFalse("TOKEN-SECRET" in model.server.toString())
         // Android stopped the app: the address comes back, the token doesn't.

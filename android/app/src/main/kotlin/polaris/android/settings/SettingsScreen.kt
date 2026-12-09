@@ -156,7 +156,7 @@ fun CoverPage(night: Boolean, beside: (@Composable androidx.compose.foundation.l
             Surface(
                 modifier = Modifier
                     .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Vertical + WindowInsetsSides.End))
-                    .padding(start = layout.mapStart, end = BESIDE_END, top = if (layout.short) 4.dp else 12.dp, bottom = if (layout.short) 4.dp else 12.dp)
+                    .padding(start = layout.mapStart, end = BESIDE_END, top = 12.dp, bottom = BESIDE_FOOT)
                     .widthIn(max = BESIDE_MAX)
                     .fillMaxWidth()
                     .fillMaxHeight(),
@@ -174,6 +174,9 @@ private val BESIDE_MAX = 560.dp
 
 /** Where a card beside the leading one stops: clear of the map's lane of floating controls (the location button, 48 dp at 12 dp in), with 12 dp to spare, so the button is never half under it. */
 private val BESIDE_END = 72.dp
+
+/** Where a card beside the leading one ends: above the map's credit, a 48 dp target at the foot of the map half, as the wide docked card does, so the credit the map's terms ask for is never under it. */
+private val BESIDE_FOOT = 64.dp
 
 /**
  * Whether a page can stand beside its list: a wide window that isn't short (under 480 dp tall two
@@ -245,6 +248,11 @@ fun SettingsScreen(
     LaunchedEffect(asked) { asked?.let { nav.open(it); shell.settingsPageTaken() } }
     // Kept here, so coming back from a page finds the list where it was.
     val list = rememberLazyListState()
+    // The lost-key notice comes in once the stores are read, above the row the list was keeping in
+    // view, so the list would hold that row at the top and leave the notice out of sight: bring it
+    // in, once, when it comes (here rather than in the list, which goes and comes back with each page).
+    val lostShown = ui.lost.isNotEmpty()
+    LaunchedEffect(lostShown) { if (lostShown && list.firstVisibleItemIndex <= 1) list.scrollToItem(0) }
     val beside = roomBeside()
     val listPage: @Composable ColumnScope.(SettingsPage?) -> Unit = { selected ->
         SettingsList(graph, shell, model, ui, list, selected, openSearch, openLicences, openAlerts, open = nav::open, onClose = onClose)
@@ -310,10 +318,6 @@ private fun ColumnScope.SettingsList(
     val places by shell.places.collectAsStateWithLifecycle()
     val alerts by graph.alerts.state.collectAsStateWithLifecycle()
     PageBar(stringResource(R.string.settings_title), back = stringResource(R.string.settings_close), onBack = onClose)
-    // The notice comes in once the stores are read, above the row the list was keeping in view, so
-    // the list would hold that row at the top and leave the notice scrolled out of sight: bring it in.
-    val lostShown = ui.lost.isNotEmpty()
-    LaunchedEffect(lostShown) { if (lostShown && list.firstVisibleItemIndex <= 1) list.scrollToItem(0) }
     LazyColumn(
         Modifier.fillMaxSize(),
         state = list,
@@ -670,13 +674,17 @@ private fun AlertServerItem(graph: AppGraph, model: SettingsViewModel) {
     val state by graph.alerts.state.collectAsStateWithLifecycle()
     val status by model.serverStatus.collectAsStateWithLifecycle()
     val hasBuiltIn = remember(graph) { polarisBuildHasServer() }
-    // What is entered now, read off the main thread (it is sealed).
-    val entered by androidx.compose.runtime.produceState<AppSettings.EnteredServer?>(null, state.serverLabel, state.configured) {
+    // What is entered now, read off the main thread (it is sealed): again whenever the server in use
+    // changes, and after every use, since a server can change without its name (a tidied address, or
+    // an entered one named like the built-in one).
+    var uses by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    val entered by androidx.compose.runtime.produceState<AppSettings.EnteredServer?>(null, state.serverLabel, state.configured, state.serverIsBuiltIn, uses) {
         value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { graph.settings.enteredAlertsServer }
     }
     val saved = entered as? AppSettings.EnteredServer.Saved
-    // The draft as typed, or the saved address once it is read (and again whenever it changes, after a server is used).
-    var url by remember(saved?.url) { mutableStateOf(model.server.url ?: saved?.url ?: "") }
+    // The draft as typed; with none, the saved address, as it is read and again whenever it changes.
+    var url by remember { mutableStateOf(model.server.url ?: "") }
+    LaunchedEffect(saved?.url) { if (model.server.url == null) url = saved?.url ?: "" }
     var token by remember { mutableStateOf(model.server.token) }
     var shown by rememberSaveable { mutableStateOf(false) }
     val busy = status.busy
@@ -699,6 +707,7 @@ private fun AlertServerItem(graph: AppGraph, model: SettingsViewModel) {
             url = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 (graph.settings.enteredAlertsServer as? AppSettings.EnteredServer.Saved)?.url
             } ?: ""
+            uses++
         }
     }
     fun use(address: String, appToken: String) = model.useServer(address, appToken)
@@ -713,6 +722,8 @@ private fun AlertServerItem(graph: AppGraph, model: SettingsViewModel) {
             value = url,
             onValueChange = { url = it; model.server.url = it; model.clearServerProblem() },
             modifier = Modifier.fillMaxWidth().staysAboveKeyboard(),
+            // Held while a server is being put to use: what it answers replaces what is typed.
+            enabled = !busy,
             label = { Text(stringResource(R.string.item_server_title)) },
             placeholder = { Text(stringResource(R.string.item_server_hint), maxLines = 1, overflow = TextOverflow.Ellipsis) },
             singleLine = true,
@@ -732,6 +743,7 @@ private fun AlertServerItem(graph: AppGraph, model: SettingsViewModel) {
             value = token,
             onValueChange = { token = it; model.server.token = it; model.clearServerProblem() },
             modifier = Modifier.fillMaxWidth().staysAboveKeyboard(),
+            enabled = !busy,
             label = { Text(tokenName) },
             singleLine = true,
             supportingText = if (saved != null && token.isEmpty()) ({ Text(stringResource(R.string.item_server_token_saved), color = c.inkSoft) }) else null,
@@ -768,8 +780,9 @@ private fun polarisBuildHasServer(): Boolean =
 /**
  * A switch row: the badge in a fixed column, centred, so every title starts at the same place
  * ([badgeSpace] keeps a row without a badge, Deep search, on that edge too); the whole row
- * toggles. At the largest text the description takes the row's full width under the title, with
- * the badge beside the title, so it isn't squeezed to a few words a line.
+ * toggles. At the largest text, or in a narrow row (a 320 dp screen), the description takes the
+ * row's full width under the title, with the badge beside the title, so it isn't squeezed to a few
+ * words a line.
  */
 @Composable
 private fun SwitchRow(title: String, detail: String, checked: Boolean, enabled: Boolean = true, leading: (@Composable () -> Unit)? = null, badgeSpace: Boolean = false, onChange: (Boolean) -> Unit) {
@@ -782,24 +795,26 @@ private fun SwitchRow(title: String, detail: String, checked: Boolean, enabled: 
         .toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onChange)
         .heightIn(min = 56.dp)
         .padding(horizontal = 16.dp, vertical = 10.dp)
-    if (scale >= 1.5f) {
-        Column(rowModifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Box(Modifier.weight(1f)) { titleText() }
-                leading?.invoke()
+    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
+        if (scale >= 1.5f || maxWidth < 340.dp) {
+            Column(rowModifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Box(Modifier.weight(1f)) { titleText() }
+                    leading?.invoke()
+                    Switch(checked = checked, onCheckedChange = null, enabled = enabled)
+                }
+                detailText()
+            }
+        } else {
+            Row(rowModifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (leading != null || badgeSpace) Box(Modifier.width(badgeColumn), contentAlignment = Alignment.Center) { leading?.invoke() }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    titleText()
+                    detailText()
+                }
                 Switch(checked = checked, onCheckedChange = null, enabled = enabled)
             }
-            detailText()
         }
-        return
-    }
-    Row(rowModifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (leading != null || badgeSpace) Box(Modifier.width(badgeColumn), contentAlignment = Alignment.Center) { leading?.invoke() }
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            titleText()
-            detailText()
-        }
-        Switch(checked = checked, onCheckedChange = null, enabled = enabled)
     }
 }
 
@@ -849,9 +864,11 @@ private fun LostNotice(lost: Set<String>, ok: () -> Unit) {
             else -> account
         }
     }
-    Column(Modifier.fillMaxWidth().surface(c).padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(stringResource(R.string.key_lost, names.joinToString(", ")), style = MaterialTheme.typography.bodyMedium, color = c.ink)
-        QuietButton(onClick = ok) { Text(stringResource(R.string.key_lost_ok)) }
+    // OK at the end, as a card's action sits; the padding round it allows for its 48 dp target, so
+    // the space under OK's word matches the space over the text.
+    Column(Modifier.fillMaxWidth().surface(c).padding(start = 16.dp, top = 16.dp, end = 8.dp, bottom = 4.dp)) {
+        Text(stringResource(R.string.key_lost, names.joinToString(", ")), Modifier.padding(end = 8.dp), style = MaterialTheme.typography.bodyMedium, color = c.ink)
+        QuietButton(onClick = ok, modifier = Modifier.align(Alignment.End)) { Text(stringResource(R.string.key_lost_ok)) }
     }
 }
 
