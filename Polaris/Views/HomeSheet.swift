@@ -8,6 +8,7 @@ struct HomeSheet: View {
     @Environment(Router.self) private var router
     @Environment(MapScene.self) private var scene
     @Environment(AlertStore.self) private var alerts
+    @Environment(\.scenePhase) private var scenePhase
 
     @State private var picking: Picking?
     @State private var showSettings = false
@@ -16,6 +17,8 @@ struct HomeSheet: View {
     @State private var tookFirstRunTurn = false
     @State private var stranded: Place?
     @State private var didDemo = false
+    /// When and where "Leaving near you" last asked for its board (`NearbyRefresh`).
+    @State private var nearbyAsked: NearbyRefresh.Asked?
     /// The Home and Work circles, as Maps draws its Places: they grow with the text size.
     @ScaledMetric(relativeTo: .body) private var shortcutSize: CGFloat = 58
 
@@ -113,6 +116,13 @@ struct HomeSheet: View {
             #endif
         }
         .task(id: location.isAuthorized) { await refreshNearby() }
+        // Walked or ridden somewhere else: what's leaving near you is about here now. The service
+        // moves `last` only on a move worth showing; this asks again only past 150 m, once a minute.
+        .onChange(of: location.last) { _, here in
+            guard let here, router.path.isEmpty, scenePhase == .active, location.isAuthorized,
+                  NearbyRefresh.isDue(after: nearbyAsked, here: here, now: .now) else { return }
+            Task { await refreshNearby(at: here) }
+        }
         .paneSheet(item: $picking, id: "home-place") { picking in
             switch picking {
             case .destination:
@@ -271,7 +281,10 @@ struct HomeSheet: View {
                                     .frame(width: 28)
                                 VStack(alignment: .leading, spacing: 1) {
                                     Text(place.name).font(.subheadline.weight(.medium)).lineLimit(1)
-                                    if let subtitle = place.subtitle {
+                                    // A station says which one by its lines: there are three Canary Wharfs.
+                                    if let lines = place.lines, !lines.isEmpty {
+                                        LineBadges(lines: lines).padding(.top, 2).accessibilityLabel(place.subtitle ?? "")
+                                    } else if let subtitle = place.subtitle {
                                         Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                                     }
                                 }
@@ -307,8 +320,12 @@ struct HomeSheet: View {
         }
     }
 
-    private func refreshNearby(force: Bool = false) async {
-        guard location.isAuthorized, let here = try? await location.current() else { return }
+    private func refreshNearby(force: Bool = false, at fix: Coordinate? = nil) async {
+        guard location.isAuthorized else { return }
+        var here = fix
+        if here == nil { here = try? await location.current() }
+        guard let here else { return }
+        nearbyAsked = .init(at: .now, around: here)
         await departures.loadNearby(here, force: force)
     }
 
@@ -327,6 +344,24 @@ struct HomeSheet: View {
             guard let start else { return }
             router.path.append(.results(JourneyQuery(origin: start, destination: destination, time: .leaveNow)))
         }
+    }
+}
+
+/// When "Leaving near you" asks again on its own: after a move of 150 m from where it last
+/// asked, and no sooner than a minute after it. A move inside the minute waits for the next
+/// move, or for Home to show again: no timer asks for it.
+enum NearbyRefresh {
+    struct Asked: Equatable {
+        var at: Date
+        var around: Coordinate
+    }
+
+    static let distance: Double = 150
+    static let interval: TimeInterval = 60
+
+    static func isDue(after asked: Asked?, here: Coordinate, now: Date) -> Bool {
+        guard let asked else { return true }
+        return asked.around.distance(to: here) >= distance && now.timeIntervalSince(asked.at) >= interval
     }
 }
 
