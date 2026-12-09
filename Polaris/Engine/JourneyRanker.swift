@@ -96,7 +96,8 @@ struct RouteOption: Identifiable, Hashable, Sendable {
     /// (arriving by a time: how much earlier you leave), in whole minutes.
     var minutesLater = 0
     /// Why it sits where it does when the times alone don't say: what it has over a route below
-    /// it that arrives sooner, or the delays that put it below one arriving later.
+    /// it that arrives sooner, the delays that put it below one arriving later, or the fare that
+    /// put it above one nothing else tells apart.
     var reasons: [RouteReason] = []
     /// Arriving by a time, "+N min" reads "leave N min earlier".
     var arriveBy = false
@@ -133,6 +134,8 @@ enum RouteReason: Hashable, Sendable {
     case lessOf(lines: [String], word: String)
     /// This route rides these lines, which TfL reports delayed or disrupted.
     case delays(lines: [String], word: String)
+    /// Costs this much less than a route below it that nothing else on the cards tells apart.
+    case cheaper(pence: Int)
 
     var text: String {
         switch self {
@@ -144,7 +147,14 @@ enum RouteReason: Hashable, Sendable {
         case .avoids(let lines, let word): "avoids \(Self.join(lines)) \(word)"
         case .lessOf(let lines, let word): "less of the \(Self.join(lines)) \(word)"
         case .delays(let lines, let word): "\(Self.join(lines)) \(word)"
+        case .cheaper(let pence): "\(Self.money(pence)) cheaper"
         }
+    }
+
+    /// Money as it's written in Britain: "£4.20", "£4", "50p".
+    static func money(_ pence: Int) -> String {
+        if pence < 100 { return "\(pence)p" }
+        return pence % 100 == 0 ? "£\(pence / 100)" : String(format: "£%d.%02d", pence / 100, pence % 100)
     }
 
     static func text(_ reasons: [RouteReason]) -> String? {
@@ -247,15 +257,31 @@ enum JourneyRanker {
     }
 
     /// `a` can't sit above `b`: `b`'s card shows a sooner time and the screen has no reason to give
-    /// for `a` coming first.
+    /// for `a` coming first, or nothing on the cards tells them apart and `b` costs less.
     static func mustFollow(_ a: Journey, _ b: Journey, arriveBy: Bool) -> Bool {
-        !a.isBlocked && !b.isBlocked && shownSooner(b, than: a, arriveBy: arriveBy) && reasons(a, over: b, arriveBy: arriveBy).isEmpty
+        guard !a.isBlocked, !b.isBlocked else { return false }
+        if shownSooner(b, than: a, arriveBy: arriveBy) { return reasons(a, over: b, arriveBy: arriveBy).isEmpty }
+        return saving(b, over: a, arriveBy: arriveBy) != nil
     }
 
-    /// Nothing sits above a route whose card shows a sooner time unless the screen can say why: a
-    /// card under "more" that has to come before one on top joins the top, and each list then
-    /// keeps its order except where a later card has to move up. (Each such move goes towards a
-    /// sooner shown time, so they can't go round in a circle.)
+    /// Nothing on the cards tells `a` and `b` apart: the same time shown, and no reason either way.
+    /// Only then does a fare decide which goes first; it never lifts a route that's later.
+    static func tied(_ a: Journey, _ b: Journey, arriveBy: Bool) -> Bool {
+        !a.isBlocked && !b.isBlocked && !shownSooner(a, than: b, arriveBy: arriveBy) && !shownSooner(b, than: a, arriveBy: arriveBy)
+            && reasons(a, over: b, arriveBy: arriveBy).isEmpty && reasons(b, over: a, arriveBy: arriveBy).isEmpty
+    }
+
+    /// How much less `a` costs than `b`, a route it's tied with, when both fares are known.
+    static func saving(_ a: Journey, over b: Journey, arriveBy: Bool) -> Int? {
+        guard let mine = pence(a.fare), let theirs = pence(b.fare), theirs > mine, tied(a, b, arriveBy: arriveBy) else { return nil }
+        return theirs - mine
+    }
+
+    /// Nothing sits above a route whose card shows a sooner time unless the screen can say why, or
+    /// above one it's tied with that costs less: a card under "more" that has to come before one on
+    /// top joins the top, and each list then keeps its order except where a later card has to move
+    /// up. (Each such move goes towards a sooner shown time, or the same time and a lower fare, so
+    /// they can't go round in a circle.)
     static func honour(_ ranked: inout Ranked, arriveBy: Bool) {
         while let i = ranked.more.firstIndex(where: { option in ranked.top.contains { mustFollow($0.journey, option.journey, arriveBy: arriveBy) } }) {
             ranked.top.append(ranked.more.remove(at: i))
@@ -300,10 +326,21 @@ enum JourneyRanker {
                option.minutesLater > 0 || order[..<index].contains(where: { shownSooner(journey, than: $0.journey, arriveBy: arriveBy) }) {
                 reasons = [delays]
             }
+            // A fare decided the order against a route below that nothing else tells apart.
+            if let least = order[(index + 1)...].compactMap({ saving(journey, over: $0.journey, arriveBy: arriveBy) }).min() {
+                reasons.append(.cheaper(pence: least))
+            }
             option.reasons = reasons
         }
         for i in ranked.top.indices { fill(&ranked.top[i], at: i) }
         for i in ranked.more.indices { fill(&ranked.more[i], at: ranked.top.count + i) }
+    }
+
+    /// A fare in pence, when it's in pounds ("£2.80"); nil for anything else, which is never compared.
+    static func pence(_ fare: String?) -> Int? {
+        guard let text = fare?.trimmingCharacters(in: .whitespaces), let match = text.wholeMatch(of: /£(\d+)(?:\.(\d{2}))?/),
+              let pounds = Int(match.1) else { return nil }
+        return pounds * 100 + (match.2.flatMap { Int($0) } ?? 0)
     }
 
     /// The whole minute a time falls in, as a clock shows it.

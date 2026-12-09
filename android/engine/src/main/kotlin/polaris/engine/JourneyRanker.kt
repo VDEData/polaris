@@ -215,6 +215,11 @@ sealed interface RouteReason {
         override val text get() = "less of the ${join(lines)} $word"
     }
 
+    /** Costs this much less than a route below it that nothing else on the cards tells apart. */
+    data class Cheaper(val pence: Int) : RouteReason {
+        override val text get() = "${money(pence)} cheaper"
+    }
+
     /** This route rides these lines, which TfL reports delayed or disrupted. */
     data class Delays(val lines: List<String>, val word: String) : RouteReason {
         override val text get() = "${join(lines)} $word"
@@ -222,6 +227,13 @@ sealed interface RouteReason {
 
     companion object {
         fun text(reasons: List<RouteReason>): String? = if (reasons.isEmpty()) null else join(reasons.map { it.text })
+
+        /** Money as it's written in Britain: "£4.20", "£4", "50p". */
+        fun money(pence: Int): String = when {
+            pence < 100 -> "${pence}p"
+            pence % 100 == 0 -> "£${pence / 100}"
+            else -> String.format(java.util.Locale.ROOT, "£%d.%02d", pence / 100, pence % 100)
+        }
 
         /** "a", "a and b", "a, b and c". */
         fun join(items: List<String>): String =
@@ -326,16 +338,35 @@ object JourneyRanker {
 
     /**
      * `a` can't sit above `b`: `b`'s card shows a sooner time and the screen has no reason to give
-     * for `a` coming first.
+     * for `a` coming first, or nothing on the cards tells them apart and `b` costs less.
      */
-    fun mustFollow(a: Journey, b: Journey, arriveBy: Boolean): Boolean =
-        !a.isBlocked && !b.isBlocked && shownSooner(b, a, arriveBy) && reasons(a, b, arriveBy).isEmpty()
+    fun mustFollow(a: Journey, b: Journey, arriveBy: Boolean): Boolean {
+        if (a.isBlocked || b.isBlocked) return false
+        if (shownSooner(b, a, arriveBy)) return reasons(a, b, arriveBy).isEmpty()
+        return saving(b, a, arriveBy) != null
+    }
 
     /**
-     * Nothing sits above a route whose card shows a sooner time unless the screen can say why: a
-     * card under "more" that has to come before one on top joins the top, and each list then
-     * keeps its order except where a later card has to move up. (Each such move goes towards a
-     * sooner shown time, so they can't go round in a circle.)
+     * Nothing on the cards tells `a` and `b` apart: the same time shown, and no reason either way.
+     * Only then does a fare decide which goes first; it never lifts a route that's later.
+     */
+    fun tied(a: Journey, b: Journey, arriveBy: Boolean): Boolean =
+        !a.isBlocked && !b.isBlocked && !shownSooner(a, b, arriveBy) && !shownSooner(b, a, arriveBy) &&
+            reasons(a, b, arriveBy).isEmpty() && reasons(b, a, arriveBy).isEmpty()
+
+    /** How much less `a` costs than `b`, a route it's tied with, when both fares are known. */
+    fun saving(a: Journey, b: Journey, arriveBy: Boolean): Int? {
+        val mine = pence(a.fare) ?: return null
+        val theirs = pence(b.fare) ?: return null
+        return if (theirs > mine && tied(a, b, arriveBy)) theirs - mine else null
+    }
+
+    /**
+     * Nothing sits above a route whose card shows a sooner time unless the screen can say why, or
+     * above one it's tied with that costs less: a card under "more" that has to come before one on
+     * top joins the top, and each list then keeps its order except where a later card has to move
+     * up. (Each such move goes towards a sooner shown time, or the same time and a lower fare, so
+     * they can't go round in a circle.)
      */
     fun honour(ranked: Ranked, arriveBy: Boolean): Ranked {
         val top = ranked.top.toMutableList()
@@ -387,9 +418,18 @@ object JourneyRanker {
             ) {
                 why = mutableListOf(delays)
             }
+            // A fare decided the order against a route below that nothing else tells apart.
+            order.drop(index + 1).mapNotNull { saving(journey, it.journey, arriveBy) }.minOrNull()?.let { why += RouteReason.Cheaper(it) }
             option.copy(minutesLater = minutesLater, reasons = why)
         }
         return ranked.copy(top = filled.take(ranked.top.size), more = filled.drop(ranked.top.size))
+    }
+
+    /** A fare in pence, when it's in pounds ("£2.80"); null for anything else, which is never compared. */
+    fun pence(fare: String?): Int? {
+        val match = Regex("""£(\d+)(?:\.(\d{2}))?""").matchEntire(fare?.trim() ?: return null) ?: return null
+        val pounds = match.groupValues[1].toIntOrNull() ?: return null
+        return pounds * 100 + (match.groupValues[2].takeIf { it.isNotEmpty() }?.toInt() ?: 0)
     }
 
     /** The whole minute a time falls in, as a clock shows it. */
