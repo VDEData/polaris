@@ -56,7 +56,9 @@ struct TfLProvider: JourneyProvider {
         let option = l.routeOptions?.first
         let lineID = option?.lineIdentifier?.id
         var mode = mode(l.mode?.id)
-        let rawLine = option?.name.flatMap { $0.isEmpty ? nil : $0 }
+        // The planner calls a river bus "Boat RB1"; the line, as TfL and other sources name it, is "RB1".
+        let lineName = mode == .ferry ? option?.lineIdentifier?.name ?? option?.name : option?.name
+        let rawLine = lineName.flatMap { $0.isEmpty ? nil : $0 }
         mode = mode.refined(line: rawLine, agency: nil)
         let line = mode.isTransit ? rawLine : nil
         let path = (l.path?.lineString?.data(using: .utf8)).flatMap { try? JSONDecoder().decode([[Double]].self, from: $0) } ?? []

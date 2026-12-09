@@ -60,8 +60,11 @@ class TfLProvider(private val http: HTTP, val appKey: String? = null) : JourneyP
             val arr = Time.londonLocal(l.arrivalTime) ?: return null
             val option = l.routeOptions?.firstOrNull()
             val lineID = option?.lineIdentifier?.id
-            val rawLine = option?.name?.takeIf { it.isNotEmpty() }
-            val mode = mode(l.mode?.id).refined(rawLine, null)
+            val base = mode(l.mode?.id)
+            // The planner calls a river bus "Boat RB1"; the line, as TfL and other sources name it, is "RB1".
+            val lineName = if (base == LegMode.ferry) option?.lineIdentifier?.name ?: option?.name else option?.name
+            val rawLine = lineName?.takeIf { it.isNotEmpty() }
+            val mode = base.refined(rawLine, null)
             val line = if (mode.isTransit) rawLine else null
             val path = l.path?.lineString?.let { runCatching { HTTP.json.decodeFromString<List<List<Double>>>(it) }.getOrNull() } ?: emptyList()
             val realtime = l.scheduledDepartureTime != null && l.scheduledDepartureTime != l.departureTime

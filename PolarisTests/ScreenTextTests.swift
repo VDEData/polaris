@@ -54,6 +54,45 @@ struct ScreenTextTests {
         #expect(JourneyMetrics.walkText(20) == nil, "under half a minute rounds to none")
     }
 
+    // MARK: Routes and a route's page
+
+    @Test func aWalkNeverRunsLate() {
+        let walk = Journey(departure: ten31, arrival: ten31 + 20 * 60,
+                           legs: [Leg(mode: .walk, fromName: "A", toName: "B", departure: ten31, arrival: ten31 + 20 * 60)], sources: [])
+        #expect(JourneySheet.leaveText(walk, now: ten31 + 10 * 60) == "Leave when you're ready")
+        #expect(JourneySheet.leaveText(walk, now: ten31 - 10 * 60) == "Leave when you're ready")
+        var ride = walk
+        ride.legs = [Leg(mode: .bus, line: "25", fromName: "A", toName: "B", departure: ten31, arrival: ten31 + 20 * 60)]
+        #expect(JourneySheet.leaveText(ride, now: ten31 - 5 * 60) == "Leave in 5 min")
+        #expect(JourneySheet.leaveText(ride, now: ten31 + 10 * 60) == "Was due to leave at \(ten31.clock)")
+    }
+
+    @Test func theFoldSaysHowManyArentRunning() {
+        func option(running: Bool) -> RouteOption {
+            let leg = Leg(mode: .tube, line: "Piccadilly", fromName: "A", toName: "B", departure: ten31, arrival: ten31 + 600)
+            let notices = running ? [] : [ServiceNotice(title: "Part closure on the Piccadilly", detail: "No service.", severity: .closed,
+                                                        source: .tfl, leg: leg.id)]
+            return RouteOption(journey: Journey(departure: ten31, arrival: ten31 + 600, legs: [leg], sources: [], notices: notices))
+        }
+        #expect(ResultsSheet.moreLabel([option(running: true), option(running: true)]) == "2 slower or longer routes")
+        #expect(ResultsSheet.moreLabel([option(running: false)]) == "1 route not running")
+        #expect(ResultsSheet.moreLabel([option(running: false), option(running: false)]) == "2 routes not running")
+        #expect(ResultsSheet.moreLabel([option(running: true), option(running: false), option(running: false)]) == "3 more routes, 2 not running")
+    }
+
+    @Test func aCardSaysHowMuchLaterAndWhy() {
+        let journey = Journey(departure: ten31, arrival: ten31 + 600, legs: [], sources: [])
+        #expect(RouteOption(journey: journey, minutesLater: 6, reasons: [.delays(lines: ["Central"], word: "delays")]).note
+                == "+6\u{00A0}min, Central delays")
+        #expect(RouteOption(journey: journey, minutesLater: 2, reasons: [.noChange, .lessWalking]).note == "+2\u{00A0}min, no change and less walking")
+        #expect(RouteOption(journey: journey, minutesLater: 4, arriveBy: true).note == "leave 4\u{00A0}min earlier")
+        #expect(RouteOption(journey: journey, reasons: [.delays(lines: ["Central", "Victoria"], word: "disruption")]).note
+                == "Central and Victoria disruption")
+        #expect(RouteOption(journey: journey, minutesLater: 3, reasons: [.avoids(lines: ["Central"], word: "delays")]).spokenNote
+                == "3 min later than the quickest, avoids Central delays")
+        #expect(RouteOption(journey: journey).note == nil)
+    }
+
     // MARK: Search and settings symbols
 
     @Test func placesGetTheirKindsSymbolAndColour() {

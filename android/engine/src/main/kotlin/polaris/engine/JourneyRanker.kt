@@ -126,17 +126,80 @@ data class RouteOption(
     val journey: Journey,
     /** When else you could leave and take the same lines. */
     val otherDepartures: List<Instant> = emptyList(),
-    /** Every source that found these lines, at any departure. */
+    /** The sources that found this departure: what the journey's own page says found it. */
     val providers: List<ProviderID> = emptyList(),
+    /**
+     * How much later than the quickest route on the list this gets you there by the timetable
+     * (arriving by a time: how much earlier you leave), in whole minutes between the clock times shown.
+     */
+    val minutesLater: Int = 0,
+    /**
+     * Why it sits where it does when the times alone don't say: what it has over a route below
+     * it that arrives sooner, or the delays that put it below one arriving later.
+     */
+    val reasons: List<RouteReason> = emptyList(),
+    /** Arriving by a time, "+N min" reads "leave N min earlier". */
+    val arriveBy: Boolean = false,
 ) {
     val id: String get() = journey.id
+
+    /** "+6 min, Central delays", "+2 min, no change", "Central delays"; null when there's nothing to say. */
+    val note: String?
+        get() {
+            val why = RouteReason.text(reasons)
+            if (minutesLater <= 0) return why?.let { it.take(1).uppercase() + it.drop(1) }
+            val later = if (arriveBy) "leave $minutesLater\u00A0min earlier" else "+$minutesLater\u00A0min"
+            return why?.let { "$later, $it" } ?: later
+        }
+
+    /** The same, as a screen reader reads it. */
+    val spokenNote: String?
+        get() {
+            val why = RouteReason.text(reasons)
+            if (minutesLater <= 0) return why
+            val later = if (arriveBy) "leave $minutesLater min earlier" else "$minutesLater min later than the quickest"
+            return why?.let { "$later, $it" } ?: later
+        }
+}
+
+/** What a route has over one below it that arrives sooner, or what holds it back. Swift's `RouteReason`. */
+sealed interface RouteReason {
+    val text: String
+
+    object NoChange : RouteReason { override val text get() = "no change" }
+    object FewerChanges : RouteReason { override val text get() = "fewer changes" }
+    object LessWalking : RouteReason { override val text get() = "less walking" }
+
+    /** A walk above a ride: it costs nothing and there's no wait. */
+    object Free : RouteReason { override val text get() = "free" }
+
+    /** Less time on the way (it leaves later), though it arrives a little later. */
+    object ShorterTrip : RouteReason { override val text get() = "shorter trip" }
+
+    /** The route below arrives sooner by the timetable but rides these delayed lines. */
+    data class Avoids(val lines: List<String>, val word: String) : RouteReason {
+        override val text get() = "avoids ${join(lines)} $word"
+    }
+
+    /** This route rides these lines, which TfL reports delayed or disrupted. */
+    data class Delays(val lines: List<String>, val word: String) : RouteReason {
+        override val text get() = "${join(lines)} $word"
+    }
+
+    companion object {
+        fun text(reasons: List<RouteReason>): String? = if (reasons.isEmpty()) null else join(reasons.map { it.text })
+
+        /** "a", "a and b", "a, b and c". */
+        fun join(items: List<String>): String =
+            if (items.size <= 1) items.joinToString("") else items.dropLast(1).joinToString(", ") + " and " + items.last()
+    }
 }
 
 object JourneyRanker {
     data class Ranked(
         /** Worth a look, in order. */
         val top: List<RouteOption> = emptyList(),
-        /** Beaten outright by another route, far behind the best, or through a reported closure. */
+        /** Beaten outright by another route, far behind the best, or not running. */
         val more: List<RouteOption> = emptyList(),
         /** Routes the filters took out. */
         val hidden: Int = 0,
@@ -146,14 +209,28 @@ object JourneyRanker {
     const val timeTolerance: Double = 60.0
     const val walkTolerance: Double = 120.0
 
-    fun rank(journeys: List<Journey>, arriveBy: Boolean, sort: SortOrder = SortOrder.best, filter: RouteFilter = RouteFilter()): Ranked {
+    /**
+     * How far the route that led the last search may fall behind on the score and still lead,
+     * so the pick doesn't swap between searches a few minutes apart over noise.
+     */
+    const val keepLeadWithin: Double = 3.0
+
+    /**
+     * @param keeping the lines (`routeSignature`) of the route that led the last search for this
+     *   trip. It keeps the lead while it's within `keepLeadWithin` of the best and every route it
+     *   stays above still reads honestly beside it.
+     */
+    fun rank(
+        journeys: List<Journey>, arriveBy: Boolean, sort: SortOrder = SortOrder.best, filter: RouteFilter = RouteFilter(),
+        keeping: String? = null,
+    ): Ranked {
         val allowed = journeys.filter(filter::allows)
         val hidden = (journeys.map { it.routeSignature }.toSet() - allowed.map { it.routeSignature }.toSet()).size
 
         val cost = { journey: Journey -> score(journey, arriveBy, sort) }
         val precedes = { a: Journey, b: Journey ->
             when {
-                // A route through a reported closure goes after every one that isn't.
+                // A route that isn't running goes after every one that is.
                 a.isBlocked != b.isBlocked -> !a.isBlocked
                 cost(a) != cost(b) -> cost(a) < cost(b)
                 a.departure != b.departure -> a.departure > b.departure
@@ -171,50 +248,159 @@ object JourneyRanker {
                 for (departure in sorted.drop(1).map { it.departure }.sorted()) {
                     if ((listOf(lead.departure) + others).all { abs(it.seconds - departure.seconds) >= 120 }) others += departure
                 }
-                RouteOption(lead, others, ProviderID.entries.filter { p -> group.any { p in it.providers } })
+                RouteOption(lead, if (lead.isBlocked) emptyList() else others, lead.providers, arriveBy = arriveBy)
             }
             .sortedWith { a, b -> order.compare(a.journey, b.journey) }
 
-        // A route earns a card if it's close to the best on the balanced score,
-        // or on the chosen order's own terms. Switching order can bring routes
-        // up (a direct one for "Fewest changes") but never hides the balanced picks.
-        // Anything beaten outright on time, changes and walking stays under "more".
+        // A route earns a card if it's close to the best on the balanced score, or on the chosen
+        // order's own terms, or gets you there sooner than the best does (it's never filed under
+        // "slower"). Switching order can bring routes up (a direct one for "Fewest changes") but
+        // never hides the balanced picks. Anything beaten outright on time, changes and walking
+        // stays under "more", as does anything not running.
         val orders = if (sort == SortOrder.best) listOf(SortOrder.best) else listOf(SortOrder.best, sort)
         val thresholds = orders.mapNotNull { o ->
             val lead = options.filter { !it.journey.isBlocked }.minByOrNull { score(it.journey, arriveBy, o) } ?: return@mapNotNull null
             o to score(lead.journey, arriveBy, o) + maxOf(10.0, lead.journey.duration / 60 * 0.35)
         }
+        val leader = options.firstOrNull { !it.journey.isBlocked }?.journey
         val top = mutableListOf<RouteOption>()
         val more = mutableListOf<RouteOption>()
         for (option in options) {
-            // Only a route that should work can beat another; one through a closure never leads.
+            // Only a route that should work can beat another; one not running never leads.
             val beaten = options.any { !it.journey.isBlocked && dominates(it.journey, option.journey, arriveBy) }
-            val close = thresholds.any { (o, limit) -> score(option.journey, arriveBy, o) <= limit }
+            val close = thresholds.any { (o, limit) -> score(option.journey, arriveBy, o) <= limit } ||
+                (leader?.let { sooner(option.journey, it, arriveBy) } ?: false)
             if (option.journey.isBlocked || beaten || !close) more += option else top += option
         }
-        return Ranked(top, more, hidden)
+
+        // The last search's pick stays first while it's nearly as good and nothing it would sit
+        // above arrives sooner without a reason the screen can give.
+        if (keeping != null) {
+            val i = top.indexOfFirst { it.journey.routeSignature == keeping }
+            if (i > 0) {
+                val kept = top[i]
+                if (cost(kept.journey) <= cost(top[0].journey) + keepLeadWithin &&
+                    top.subList(0, i).all { reasons(kept.journey, it.journey, arriveBy).isNotEmpty() || !sooner(it.journey, kept.journey, arriveBy) }
+                ) {
+                    top.removeAt(i)
+                    top.add(0, kept)
+                }
+            }
+        }
+        return explain(Ranked(top, more, hidden), arriveBy)
     }
 
     /**
-     * Generalised cost in minutes: when you arrive (or, arriving by a deadline,
-     * how early you have to leave) plus what the changes and walking are worth.
-     * Times are seconds since 2001, as in Swift, so near-ties break the same way on both.
+     * Fills in each running card's "+N" against the quickest running route on the list, and why
+     * it sits above a route that arrives sooner, or below one that arrives later.
+     */
+    fun explain(ranked: Ranked, arriveBy: Boolean): Ranked {
+        val order = ranked.top + ranked.more
+        val shown = order.filter { !it.journey.isBlocked }.map { it.journey }
+        val reference = (if (arriveBy) shown.maxOfOrNull { it.departure } else shown.minOfOrNull { it.arrival }) ?: return ranked
+        val filled = order.mapIndexed { index, option ->
+            if (option.journey.isBlocked) return@mapIndexed option
+            val journey = option.journey
+            // Between the clock times the cards show (to the minute, seconds dropped), so "+7 min"
+            // is what you'd work out from 12:28 and 12:35.
+            val gap = if (arriveBy) minute(reference) - minute(journey.departure) else minute(journey.arrival) - minute(reference)
+            val minutesLater = maxOf(0, gap)
+            var why = mutableListOf<RouteReason>()
+            for (below in order.drop(index + 1)) {
+                if (below.journey.isBlocked || !sooner(below.journey, journey, arriveBy)) continue
+                for (reason in reasons(journey, below.journey, arriveBy).take(1)) if (reason !in why) why += reason
+            }
+            // Delays say what a "+N" is up against, or why the soonest route isn't first; the
+            // first card has nothing to explain.
+            val delays = delays(journey)
+            if (why.isEmpty() && delays != null &&
+                (minutesLater > 0 || order.take(index).any { sooner(journey, it.journey, arriveBy) })
+            ) {
+                why = mutableListOf(delays)
+            }
+            option.copy(minutesLater = minutesLater, reasons = why)
+        }
+        return ranked.copy(top = filled.take(ranked.top.size), more = filled.drop(ranked.top.size))
+    }
+
+    /** The whole minute a time falls in, as a clock shows it. */
+    fun minute(instant: Instant): Int = Math.floorDiv(instant.epochSecond, 60L).toInt()
+
+    /**
+     * `a` gets you there sooner than `b` by the timetable, beyond the noise between sources
+     * (arriving by a time: lets you leave later).
+     */
+    fun sooner(a: Journey, b: Journey, arriveBy: Boolean): Boolean =
+        if (arriveBy) a.departure.seconds - b.departure.seconds > timeTolerance else b.arrival.seconds - a.arrival.seconds > timeTolerance
+
+    /** What `a` has over `b`, best reason first: what may lift it above `b` though `b` arrives sooner. */
+    fun reasons(a: Journey, b: Journey, arriveBy: Boolean): List<RouteReason> {
+        val found = mutableListOf<RouteReason>()
+        // Reported delays first: on a bad day they're what the person needs to hear.
+        val delaysB = delays(b)
+        if (allowance(b) > allowance(a) && delaysB is RouteReason.Delays) found += RouteReason.Avoids(delaysB.lines, delaysB.word)
+        if (a.changes < b.changes) found += if (a.changes == 0) RouteReason.NoChange else RouteReason.FewerChanges
+        if (a.isWalkOnly && !b.isWalkOnly) found += RouteReason.Free
+        if (!a.isWalkOnly && b.walkingTime - a.walkingTime >= timeTolerance) found += RouteReason.LessWalking
+        if (!arriveBy && b.duration - a.duration > timeTolerance) found += RouteReason.ShorterTrip
+        return found
+    }
+
+    /**
+     * Minutes to allow for TfL's reported delays: for each ride on a line with delays or
+     * disruption, 30% of the ride, at least 5 minutes and at most 15. A guess, so the screen never
+     * shows it as a time, only names the lines; it only orders the list.
+     */
+    fun allowance(journey: Journey): Double = journey.legs.fold(0.0) { total, leg ->
+        if (journey.notices.none { it.leg == leg.id && it.severity == ServiceNotice.Severity.delays }) total
+        // Math.round, as Swift's `rounded()`: halves away from zero (these are never negative).
+        else total + minOf(15.0, maxOf(5.0, Math.round(leg.duration / 60 * 0.3).toDouble())) * 60
+    }
+
+    /** The delayed lines a journey rides, in order: "Central delays", "Piccadilly disruption". */
+    fun delays(journey: Journey): RouteReason? {
+        val lines = mutableListOf<String>()
+        var allDelays = true
+        for (leg in journey.legs) {
+            val notices = journey.notices.filter { it.leg == leg.id && it.severity == ServiceNotice.Severity.delays }
+            if (notices.isEmpty()) continue
+            val line = leg.line ?: leg.mode.label
+            if (line !in lines) lines += line
+            if (notices.none { "delay" in it.title.lowercase() }) allDelays = false
+        }
+        return if (lines.isEmpty()) null else RouteReason.Delays(lines, if (allDelays) "delays" else "disruption")
+    }
+
+    /**
+     * Generalised cost in minutes: when you arrive (or, arriving by a deadline, how early you
+     * have to leave), allowing for reported delays, plus what the changes and walking are worth.
+     * A walk all the way counts its minutes at half on the balanced order: no wait, no fare and
+     * nothing to be delayed. Times are seconds since 2001, as in Swift, so near-ties break the
+     * same way on both.
      */
     fun score(journey: Journey, arriveBy: Boolean, sort: SortOrder): Double {
-        val time = if (arriveBy) -journey.departure.seconds else journey.arrival.seconds
-        return time / 60 + sort.changeWeight * journey.changes.toDouble() + sort.walkMinuteWeight * journey.walkingTime / 60
+        val allowance = allowance(journey)
+        val time = if (arriveBy) -journey.departure.seconds + allowance else journey.arrival.seconds + allowance
+        val walkMinute = if (sort == SortOrder.best && journey.isWalkOnly) sort.walkMinuteWeight / 2 else sort.walkMinuteWeight
+        return time / 60 + sort.changeWeight * journey.changes.toDouble() + walkMinute * journey.walkingTime / 60
     }
 
     /**
-     * `a` is no worse than `b` on time, changes and walking, allowing for noise
-     * between sources, and clearly better on at least one.
+     * `a` is no worse than `b` on time (by the timetable and allowing for reported delays), time on
+     * the way, changes and walking, allowing for noise between sources, and is clearly better on at
+     * least one.
      */
     fun dominates(a: Journey, b: Journey, arriveBy: Boolean): Boolean {
         if (a.id == b.id) return false
-        val timeGain = if (arriveBy) a.departure.seconds - b.departure.seconds else b.arrival.seconds - a.arrival.seconds
+        // Beaten on the timetable and once delays are allowed for: the allowance is a guess, so it
+        // can put a route lower but never hide one that's sooner on paper.
+        val planned = if (arriveBy) a.departure.seconds - b.departure.seconds else b.arrival.seconds - a.arrival.seconds
+        val timeGain = minOf(planned, planned + allowance(b) - allowance(a))
+        // Less time on the way: a route that leaves later and gets in a little later isn't beaten.
+        val tripGain = if (arriveBy) 0.0 else b.duration - a.duration
         val walkGain = b.walkingTime - a.walkingTime
-        val noWorse = timeGain >= -timeTolerance && a.changes <= b.changes && walkGain >= -walkTolerance
-        val better = timeGain > timeTolerance || a.changes < b.changes || walkGain > walkTolerance
+        val noWorse = timeGain >= -timeTolerance && tripGain >= -timeTolerance && a.changes <= b.changes && walkGain >= -walkTolerance
+        val better = timeGain > timeTolerance || tripGain > timeTolerance || a.changes < b.changes || walkGain > walkTolerance
         return noWorse && better
     }
 }

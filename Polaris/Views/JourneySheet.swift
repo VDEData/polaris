@@ -146,11 +146,23 @@ struct JourneySheet: View {
                 }
                 JourneyMetrics(journey: journey)
                 if router.foldY == nil { LegStrip(legs: journey.legs) }
-                TimelineView(.periodic(from: .now, by: 20)) { context in
-                    Label(leaveText(context.date), systemImage: "clock")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(leaveIsUrgent(context.date) ? Theme.warning : Theme.ink)
-                        .fixedSize(horizontal: false, vertical: true)
+                if let closed = journey.notRunning {
+                    // TfL says a ride on it has no service: why, in TfL's words, and no time to leave.
+                    Label {
+                        Text("\(Text("Not running").fontWeight(.semibold)): \(closed.reason(firstSentence: true))")
+                    } icon: {
+                        Image(systemName: "nosign")
+                    }
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.warning)
+                    .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    TimelineView(.periodic(from: .now, by: 20)) { context in
+                        Label(Self.leaveText(journey, now: context.date), systemImage: "clock")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(leaveIsUrgent(context.date) ? Theme.warning : Theme.ink)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -158,19 +170,24 @@ struct JourneySheet: View {
             .surface()
             .accessibilityElement(children: .combine)
 
-            // The page's one prominent button, the full width, as Maps' place card has its own.
-            Button(action: start) {
-                Label("Go", systemImage: "location.north.fill")
-                    .font(.headline)
-                    .frame(maxWidth: .infinity, minHeight: 40)
+            // The page's one prominent button, the full width, as Maps' place card has its own. None
+            // for a route that isn't running: there's nothing to follow.
+            if journey.notRunning == nil {
+                Button(action: start) {
+                    Label("Go", systemImage: "location.north.fill")
+                        .font(.headline)
+                        .frame(maxWidth: .infinity, minHeight: 40)
+                }
+                .buttonStyle(.glassProminent)
+                .tint(Theme.tint)
+                .accessibilityHint("Follows you along the journey with live walking directions")
             }
-            .buttonStyle(.glassProminent)
-            .tint(Theme.tint)
-            .accessibilityHint("Follows you along the journey with live walking directions")
         }
     }
 
-    private func leaveText(_ now: Date) -> String {
+    /// When to set off. A walk all the way has no train to catch, so it never runs late.
+    static func leaveText(_ journey: Journey, now: Date) -> String {
+        if journey.isWalkOnly { return "Leave when you're ready" }
         let minutes = Int((journey.departure.timeIntervalSince(now) / 60).rounded(.down))
         if minutes >= 60 { return "Leave at \(journey.departure.clock)" }
         if minutes >= 1 { return "Leave in \(minutes) min" }
@@ -179,6 +196,7 @@ struct JourneySheet: View {
     }
 
     private func leaveIsUrgent(_ now: Date) -> Bool {
+        guard !journey.isWalkOnly else { return false }
         let seconds = journey.departure.timeIntervalSince(now)
         return seconds < 120 && seconds > -600
     }
@@ -522,6 +540,8 @@ private struct LegRow: View {
 
     @ViewBuilder private var transitDetail: some View {
         ForEach(notices, id: \.title) { notice in
+            // The header gives the reason a stretch has no service; here it marks the ride, and TfL's
+            // whole message opens on a tap.
             AlertLine(alert: ServiceAlert(header: notice.title, detail: notice.detail.isEmpty ? nil : notice.detail),
                       minor: notice.severity == .minor)
         }

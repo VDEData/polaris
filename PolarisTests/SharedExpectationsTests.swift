@@ -118,6 +118,8 @@ struct SharedExpectationsTests {
         var arrival: String
         var otherDepartures: [String]
         var providers: [String]
+        /// "+6 min, Central delays": what the card says beside its time; absent when it says nothing.
+        var note: String?
     }
 
     struct Filtered: Codable, Equatable {
@@ -261,7 +263,7 @@ struct SharedExpectationsTests {
 
     static func card(_ o: RouteOption) -> Card {
         Card(signature: o.journey.routeSignature, departure: iso(o.journey.departure), arrival: iso(o.journey.arrival),
-             otherDepartures: o.otherDepartures.map(iso), providers: o.providers.map(\.rawValue))
+             otherDepartures: o.otherDepartures.map(iso), providers: o.providers.map(\.rawValue), note: o.note)
     }
 
     static func iso(_ date: Date) -> String { Time.isoString(date) }

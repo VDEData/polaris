@@ -41,7 +41,10 @@ struct ResultsSheet: View {
         #if DEBUG
         if Demo.addsFares { journeys = journeys.map { var journey = $0; journey.fare = journey.fare ?? "£3.10"; return journey } }
         #endif
-        return JourneyRanker.rank(journeys, arriveBy: query.time.isArriveBy, sort: settings.sortOrder, filter: settings.routeFilter)
+        // The route that led this trip's last search a few minutes ago keeps the lead while it's
+        // still about as good, so the top pick doesn't swap on a small change.
+        return JourneyRanker.rank(journeys, arriveBy: query.time.isArriveBy, sort: settings.sortOrder, filter: settings.routeFilter,
+                                  keeping: SearchModel.lastLead(for: query, sort: settings.sortOrder))
     }
 
     init(query: JourneyQuery) {
@@ -58,20 +61,21 @@ struct ResultsSheet: View {
                     if isTight { compactTripEditor } else { tripEditor }
                     optionsRow
                     // While routes fill in, or when a source failed, say so up here.
-                    if statusLeads { statusLine(ranked) }
+                    if statusLeads && !model.alreadyThere { statusLine(ranked) }
                 }
+                if model.alreadyThere { alreadyThereState }
                 // The best route first, then what's reported on these lines folded into one row
                 // (it opens on a tap), then the rest: the best way is always in the first screenful.
-                if let lead = ranked.top.first { routeCard(lead, isLead: true, reference: reference) }
+                if let lead = ranked.top.first { routeCard(lead, isLead: true) }
                 let notices = notices(ranked)
                 if !notices.isEmpty { NoticeList(notices: notices) }
-                ForEach(ranked.top.dropFirst()) { routeCard($0, isLead: false, reference: reference) }
+                ForEach(ranked.top.dropFirst()) { routeCard($0, isLead: false) }
                 appleHintIfQuicker(reference)
-                if !ranked.more.isEmpty { moreSection(ranked.more, reference: reference) }
+                if !ranked.more.isEmpty { moreSection(ranked.more) }
                 if ranked.hidden > 0 { hiddenNote(ranked.hidden, all: ranked.top.isEmpty && ranked.more.isEmpty) }
-                if ranked.top.isEmpty && ranked.hidden == 0 && !isAsking { emptyState }
+                if ranked.top.isEmpty && ranked.hidden == 0 && !isAsking && !model.alreadyThere { emptyState(noneRunning: !ranked.more.isEmpty) }
                 // Settled: how many and from whom, at the foot, with the sources behind it.
-                if !statusLeads { statusLine(ranked) }
+                if !statusLeads && !model.alreadyThere { statusLine(ranked) }
             }
             .padding(.horizontal, 16)
             .padding(.bottom, 30)
@@ -123,6 +127,11 @@ struct ResultsSheet: View {
         // Wide open the pane has room for the slower routes too, so they show without a tap.
         .onChange(of: router.foldX != nil, initial: true) { _, wide in if wide { showMore = true } }
         .onChange(of: ranked.top.map(\.id)) { if isOnTop { scene.showResults(self.ranked.top.map(\.journey)) } }
+        // Every source has answered: what leads now is what the next search of this trip keeps.
+        .onChange(of: model.isSearching) {
+            guard !model.isSearching, let lead = self.ranked.top.first else { return }
+            SearchModel.remember(lead: lead.journey.routeSignature, for: query, sort: settings.sortOrder)
+        }
         #if DEBUG
         .onChange(of: model.isSearching) {
             if Demo.opensDetail, !model.isSearching, !didDemo, let first = self.ranked.top.first?.journey {
@@ -410,7 +419,7 @@ struct ResultsSheet: View {
             .task { await departures.load(ride) }
     }
 
-    /// What each row's "+3 min" is measured against.
+    /// The quickest on the list, which Apple's estimate has to beat to be worth a line.
     private func reference(_ ranked: JourneyRanker.Ranked) -> Date? {
         query.time.isArriveBy ? ranked.top.map(\.journey.departure).max() : ranked.top.map(\.journey.arrival).min()
     }
@@ -418,10 +427,10 @@ struct ResultsSheet: View {
     // MARK: Routes
 
     /// One route in its own card, as Maps lists them; the whole card opens the journey.
-    private func routeCard(_ option: RouteOption, isLead: Bool, reference: Date?) -> some View {
+    private func routeCard(_ option: RouteOption, isLead: Bool) -> some View {
         NavigationLink(value: Page.journey(option.journey, query)) {
             VStack(alignment: .leading, spacing: 0) {
-                RouteRow(option: option, isLead: isLead, reference: reference, arriveBy: query.time.isArriveBy)
+                RouteRow(option: option, isLead: isLead)
                 if isLead, showsLeadBoard, let ride = option.journey.transitLegs.first {
                     leadBoard(ride)
                 }
@@ -459,13 +468,13 @@ struct ResultsSheet: View {
         .buttonStyle(.plain)
     }
 
-    private func moreSection(_ more: [RouteOption], reference: Date?) -> some View {
+    private func moreSection(_ more: [RouteOption]) -> some View {
         VStack(spacing: 12) {
             Button {
                 withAnimation(.snappy) { showMore.toggle() }
             } label: {
                 HStack(spacing: 6) {
-                    Text(showMore ? "Show fewer" : moreLabel(more))
+                    Text(showMore ? "Show fewer" : Self.moreLabel(more))
                     Image(systemName: "chevron.down").rotationEffect(.degrees(showMore ? 180 : 0))
                 }
                 .font(.subheadline.weight(.semibold))
@@ -475,16 +484,16 @@ struct ResultsSheet: View {
             .buttonStyle(.borderless)
             .tint(Theme.tint)
             if showMore {
-                ForEach(more) { routeCard($0, isLead: false, reference: reference) }
+                ForEach(more) { routeCard($0, isLead: false) }
             }
         }
     }
 
-    private func moreLabel(_ more: [RouteOption]) -> String {
+    static func moreLabel(_ more: [RouteOption]) -> String {
         let blocked = more.filter(\.journey.isBlocked).count
-        let routes = "\(more.count) route\(more.count == 1 ? "" : "s")"
         if blocked == 0 { return "\(more.count) slower or longer route\(more.count == 1 ? "" : "s")" }
-        return blocked == more.count ? "\(routes) through a closure" : "\(more.count) more routes, \(blocked) through a closure"
+        if blocked == more.count { return "\(blocked) route\(blocked == 1 ? "" : "s") not running" }
+        return "\(more.count) more routes, \(blocked) not running"
     }
 
     private func hiddenNote(_ count: Int, all: Bool) -> some View {
@@ -500,11 +509,22 @@ struct ResultsSheet: View {
         .frame(minHeight: 44)
     }
 
-    private var emptyState: some View {
+    /// Nothing found, or (`noneRunning`) only routes through a part of the network that's shut.
+    private func emptyState(noneRunning: Bool) -> some View {
         ContentUnavailableView {
-            Label("No routes found", systemImage: "point.topleft.down.to.point.bottomright.curvepath")
+            Label(noneRunning ? "No route is running" : "No routes found", systemImage: "point.topleft.down.to.point.bottomright.curvepath")
         } description: {
-            Text("Try another app or check Settings.")
+            Text(noneRunning ? "Every route found goes through a stretch TfL says has no service." : "Try another app or check Settings.")
+        }
+        .padding(.top, 8)
+    }
+
+    /// From and to are the same place: nothing to plan.
+    private var alreadyThereState: some View {
+        ContentUnavailableView {
+            Label("You're already there", systemImage: "mappin.and.ellipse")
+        } description: {
+            Text("The start and the destination are the same place. Change one to plan a trip.")
         }
         .padding(.top, 8)
     }
@@ -514,12 +534,13 @@ struct ResultsSheet: View {
 struct RouteRow: View {
     var option: RouteOption
     var isLead: Bool
-    /// Earliest arrival on the list (or, arriving by a time, latest departure).
-    var reference: Date?
-    var arriveBy: Bool
     @Environment(\.dynamicTypeSize) private var typeSize
 
     private var journey: Journey { option.journey }
+    /// TfL says a ride on this route has no service: no delta, no boarding time, the reason instead.
+    private var notRunning: ServiceNotice? { journey.notRunning }
+    /// "+6 min, Central delays": how much later than the quickest, and why it's where it is.
+    private var delta: String? { notRunning == nil ? option.note : nil }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -563,7 +584,9 @@ struct RouteRow: View {
                             Spacer(minLength: 8)
                             chevron
                         }
-                        if let delta { Text(delta).font(.subheadline).foregroundStyle(.secondary).fixedSize() }
+                        if let delta {
+                            Text(delta).font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        }
                         timesGroup
                     }
                 }
@@ -571,14 +594,23 @@ struct RouteRow: View {
 
             LegStrip(legs: journey.legs)
 
-            if let notice = journey.worstNotice {
+            if let notRunning {
+                Label {
+                    Text("\(Text("Not running").fontWeight(.semibold)): \(notRunning.reason(firstSentence: true))")
+                } icon: {
+                    Image(systemName: "nosign")
+                }
+                .font(.footnote)
+                .foregroundStyle(Theme.warning)
+                .lineLimit(typeSize.isAccessibilitySize ? nil : 3)
+            } else if let notice = journey.worstNotice {
                 Label(notice.title, systemImage: notice.severity == .minor ? "info.circle" : "exclamationmark.triangle.fill")
                     .font(.footnote.weight(notice.severity == .closed ? .semibold : .regular))
                     .foregroundStyle(notice.severity == .minor ? AnyShapeStyle(.secondary) : AnyShapeStyle(Theme.warning))
                     .lineLimit(2)
             }
 
-            if let boarding {
+            if notRunning == nil, let boarding {
                 Label(boarding, systemImage: "figure.walk.departure")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
@@ -629,6 +661,7 @@ struct RouteRow: View {
             Text(journey.duration.minutesText)
                 .font(.title2.weight(.bold))
                 .monospacedDigit()
+                .foregroundStyle(notRunning == nil ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
             if withFare, let fare = journey.fare { FareTag(fare: fare) }
             if withDelta, let delta { Text(delta).font(.subheadline).foregroundStyle(.secondary) }
         }
@@ -669,15 +702,6 @@ struct RouteRow: View {
         return [ride.departure.clock, ride.platform.map { ride.standing(at: $0) }, ride.fromName].compactMap { $0 }.joined(separator: " · ")
     }
 
-    /// How much later than the quickest this gets you there.
-    private var delta: String? {
-        guard let reference else { return nil }
-        let minutes = Int(((arriveBy ? reference.timeIntervalSince(journey.departure) : journey.arrival.timeIntervalSince(reference)) / 60).rounded())
-        guard minutes > 0 else { return nil }
-        // A non-breaking space keeps the number and "min" together when the line wraps.
-        return arriveBy ? "leave \(minutes)\u{00A0}min earlier" : "+\(minutes)\u{00A0}min"
-    }
-
     private var details: String {
         var parts = [journey.changes == 0 ? "Direct" : journey.changes == 1 ? "1 change" : "\(journey.changes) changes"]
         let walk = Int((journey.walkingTime / 60).rounded())
@@ -688,8 +712,11 @@ struct RouteRow: View {
 
     private var spoken: String {
         let lines = journey.transitLegs.compactMap(\.line).formatted(.list(type: .and))
-        return [isLead ? "Best route" : nil, journey.worstNotice?.title, journey.duration.minutesText, "leave \(journey.departure.clock), arrive \(journey.arrival.clock)",
-                lines, boarding, details, journey.isRealtime ? "live times" : nil]
+        if let notRunning {
+            return ["Not running", notRunning.reason(firstSentence: true), journey.duration.minutesText, lines, details].joined(separator: ", ")
+        }
+        return [isLead ? "Best route" : nil, journey.worstNotice?.title, journey.duration.minutesText, option.spokenNote,
+                "leave \(journey.departure.clock), arrive \(journey.arrival.clock)", lines, boarding, details, journey.isRealtime ? "live times" : nil]
             .compactMap { $0 }.joined(separator: ", ")
     }
 }

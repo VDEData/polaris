@@ -37,7 +37,10 @@ class SharedExpectationsTest {
     )
     @Serializable data class Notice(val leg: Int, val severity: String, val title: String)
     @Serializable data class Ranked(val top: List<Card>, val more: List<Card>, val hidden: Int)
-    @Serializable data class Card(val signature: String, val departure: String, val arrival: String, val otherDepartures: List<String>, val providers: List<String>)
+    @Serializable data class Card(
+        val signature: String, val departure: String, val arrival: String, val otherDepartures: List<String>, val providers: List<String>,
+        val note: String? = null,
+    )
     @Serializable data class Filtered(
         val sort: String, val maxChanges: Int? = null, val maxWalkMinutes: Int? = null, val avoided: List<String>, val ranked: Ranked,
     )
@@ -86,7 +89,7 @@ class SharedExpectationsTest {
     private fun ranked(r: JourneyRanker.Ranked) = Ranked(r.top.map(::card), r.more.map(::card), r.hidden)
     private fun card(o: RouteOption) = Card(
         o.journey.routeSignature, iso(o.journey.departure), iso(o.journey.arrival),
-        o.otherDepartures.map(Time::isoString), o.providers.map { it.name },
+        o.otherDepartures.map(Time::isoString), o.providers.map { it.name }, o.note,
     )
 
     @Test fun textIsNormalisedAndOrderedAsInSwift() {

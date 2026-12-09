@@ -37,6 +37,8 @@ struct DepartureStrip: View {
                 ticks(board, now: now, before: 1, after: 3)
                 ticks(board, now: now, before: 1, after: 2)
                 ticks(board, now: now, before: 0, after: 1)
+                // At the largest text sizes two ticks are wider than the column: yours alone.
+                ticks(board, now: now, before: 0, after: 0)
             }
             if let line = verdict(board, now: now) {
                 Text(line.text)
@@ -62,14 +64,16 @@ struct DepartureStrip: View {
         let shown = board.departures[max(0, anchor - before)..<min(board.departures.count, anchor + after + 1)]
         return HStack(spacing: 4) {
             ForEach(shown) { departure in
+                // A planned train TfL says isn't running isn't yours to catch: no highlight.
                 Tick(departure: departure, caption: caption(departure, board: board, now: now),
-                     isPlanned: departure.id == board.plannedID, isGone: departure.expected < max(now, reachable ?? now))
+                     isPlanned: departure.id == board.plannedID && departure.notRunning == nil, isGone: departure.expected < max(now, reachable ?? now))
             }
         }
         .fixedSize(horizontal: true, vertical: false)
     }
 
     private func caption(_ departure: Departure, board: DepartureBoard, now: Date) -> String {
+        if departure.notRunning != nil { return "not running" }
         if departure.isCancelled { return "cancelled" }
         if departure.id == board.plannedID { return departure.expected < now ? "gone" : "yours" }
         if departure.expected < now { return "gone" }
@@ -82,6 +86,8 @@ struct DepartureStrip: View {
     private func verdict(_ board: DepartureBoard, now: Date) -> (text: String, warn: Bool)? {
         guard let planned = board.planned else { return nil }
         let there = leg.toName.isEmpty ? "there" : leg.toName
+        // Struck through and captioned "not running", with the reason just above: nothing to add.
+        if planned.notRunning != nil { return nil }
         if planned.isCancelled {
             if let next = board.nextAfterPlanned {
                 return ("Your \(planned.scheduled.clock) is cancelled. The next is \(next.expected.clock).", true)
@@ -194,7 +200,7 @@ struct BoardSheet: View {
         VStack(spacing: 0) {
             ForEach(Array(board.departures.enumerated()), id: \.element.id) { index, departure in
                 if index > 0 { Divider().padding(.leading, 74) }
-                BoardRow(departure: departure, isPlanned: departure.id == board.plannedID, now: now,
+                BoardRow(departure: departure, isPlanned: departure.id == board.plannedID && departure.notRunning == nil, now: now,
                          difference: departure.id == board.plannedID ? nil : board.arrivalDifference(departure),
                          destination: leg.toName)
                     .id(departure.id)
@@ -334,6 +340,7 @@ private struct BoardRow: View {
     }
 
     private var status: String {
+        if departure.notRunning != nil { return "Not running" }
         if departure.isCancelled { return "Cancelled" }
         let minutes = Int(departure.expected.timeIntervalSince(now) / 60)
         if isGone { return "Gone" }

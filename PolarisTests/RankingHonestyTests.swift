@@ -1,0 +1,230 @@
+import Foundation
+import Testing
+@testable import Polaris
+
+/// The list never puts a route above one that gets you there sooner without saying why, its
+/// "+N min" is what the clock times on the cards say, delays count against a route, and the top
+/// pick holds still between searches a few minutes apart.
+struct RankingHonestyTests {
+    let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+
+    struct Ride {
+        var line: String
+        var minutes: Double
+        var mode: LegMode = .tube
+        var delayed = false
+        var closed = false
+    }
+
+    /// Walks `walk` minutes, then takes each ride in turn; leaves `leaves` minutes after t0.
+    func journey(_ rides: [Ride], leaves: Double = 0, walk: Double = 0, fare: String? = nil,
+                 from provider: ProviderID = .tfl) -> Journey {
+        let start = t0 + leaves * 60
+        var legs = [Leg(mode: .walk, fromName: "A", toName: "B", departure: start, arrival: start + walk * 60)]
+        var notices: [ServiceNotice] = []
+        var at = start + walk * 60
+        for ride in rides {
+            let leg = Leg(mode: ride.mode, line: ride.line, fromName: "B", toName: "C", departure: at, arrival: at + ride.minutes * 60)
+            if ride.delayed {
+                notices.append(ServiceNotice(title: "Severe delays on the \(ride.line)", detail: "", severity: .delays, source: .tfl, leg: leg.id))
+            }
+            if ride.closed {
+                notices.append(ServiceNotice(title: "Part closure on the \(ride.line)", detail: "No service.", severity: .closed, source: .tfl, leg: leg.id))
+            }
+            legs.append(leg)
+            at += ride.minutes * 60
+        }
+        return Journey(departure: start, arrival: at, legs: legs, sources: [SourceTag(provider: provider, variant: "Fastest")],
+                       fare: fare, notices: notices)
+    }
+
+    func walkAll(_ minutes: Double, leaves: Double = 0) -> Journey {
+        let start = t0 + leaves * 60
+        return Journey(departure: start, arrival: start + minutes * 60,
+                       legs: [Leg(mode: .walk, fromName: "A", toName: "D", departure: start, arrival: start + minutes * 60)],
+                       sources: [SourceTag(provider: .google, variant: "Walk")])
+    }
+
+    // MARK: The rule, over many lists
+
+    /// Every running card above a running card that's sooner says why; nothing that runs comes
+    /// after something that doesn't; "+N" is the gap between the clock times shown.
+    func checkHonest(_ ranked: JourneyRanker.Ranked, arriveBy: Bool, _ comment: Comment) {
+        let order = ranked.top + ranked.more
+        let running = order.filter { !$0.journey.isBlocked }
+        if let firstStopped = order.firstIndex(where: \.journey.isBlocked) {
+            let afterwards = order[firstStopped...].allSatisfy { $0.journey.isBlocked }
+            #expect(afterwards, comment)
+        }
+        for (i, card) in running.enumerated() {
+            let sooner = running[(i + 1)...].filter { JourneyRanker.sooner($0.journey, than: card.journey, arriveBy: arriveBy) }
+            if !sooner.isEmpty {
+                #expect(!card.reasons.isEmpty, "\(comment): \(card.journey.routeSignature) above a sooner route, no reason")
+                #expect(card.note != nil, comment)
+            }
+        }
+        guard let reference = arriveBy ? running.map(\.journey.departure).max() : running.map(\.journey.arrival).min() else { return }
+        for card in running {
+            let shown = arriveBy ? JourneyRanker.minute(reference) - JourneyRanker.minute(card.journey.departure)
+                : JourneyRanker.minute(card.journey.arrival) - JourneyRanker.minute(reference)
+            #expect(card.minutesLater == shown, comment)
+            if card.minutesLater > 0 {
+                #expect(card.note?.hasPrefix(arriveBy ? "leave \(shown)\u{00A0}min earlier" : "+\(shown)\u{00A0}min") == true, comment)
+            }
+        }
+        for card in order where card.journey.isBlocked {
+            #expect(card.note == nil && card.otherDepartures.isEmpty, comment)
+        }
+    }
+
+    @Test func neverAboveASoonerRouteWithoutAReason() {
+        var random = SeededGenerator(seed: 2026)
+        let lines = ["Central", "Jubilee", "Victoria", "Northern", "DLR", "Elizabeth", "25", "Piccadilly"]
+        for round in 0..<400 {
+            let count = Int.random(in: 2...6, using: &random)
+            let journeys = (0..<count).map { _ -> Journey in
+                if Int.random(in: 0..<8, using: &random) == 0 { return walkAll(Double(Int.random(in: 20...60, using: &random))) }
+                let rides = (0..<Int.random(in: 1...3, using: &random)).map { _ in
+                    Ride(line: lines.randomElement(using: &random)!, minutes: Double(Int.random(in: 4...30, using: &random)),
+                         delayed: Int.random(in: 0..<4, using: &random) == 0, closed: Int.random(in: 0..<10, using: &random) == 0)
+                }
+                return journey(rides, leaves: Double(Int.random(in: 0...20, using: &random)), walk: Double(Int.random(in: 0...15, using: &random)))
+            }
+            for sort in SortOrder.allCases {
+                for arriveBy in [false, true] {
+                    checkHonest(JourneyRanker.rank(journeys, arriveBy: arriveBy, sort: sort), arriveBy: arriveBy,
+                                "round \(round), \(sort), arrive by \(arriveBy)")
+                }
+            }
+        }
+    }
+
+    @Test func theDemoDayIsHonestToo() {
+        let routes = NotRunningTests.demoRoutes()
+        for sort in SortOrder.allCases {
+            checkHonest(JourneyRanker.rank(routes, arriveBy: false, sort: sort), arriveBy: false, "demo, \(sort)")
+        }
+    }
+
+    // MARK: What the critics saw
+
+    /// A direct Central ride getting in at 13:48 listed above a route getting in at 13:42, with
+    /// only "+6 min" beside it: now it says what it has over the sooner one.
+    @Test func aLaterDirectRouteSaysWhyItsFirst() throws {
+        let direct = journey([Ride(line: "Central", minutes: 40)], leaves: 8)          // 13:00 + 48
+        let twoChanges = journey([Ride(line: "Victoria", minutes: 12), Ride(line: "District", minutes: 12),
+                                  Ride(line: "Hammersmith & City", minutes: 12)], leaves: 6) // gets in at 13:42
+        let ranked = JourneyRanker.rank([twoChanges, direct], arriveBy: false)
+        let first = try #require(ranked.top.first)
+        #expect(first.journey.id == direct.id)
+        #expect(first.note == "+6\u{00A0}min, no change")
+        #expect(ranked.top.dropFirst().first?.note == nil)
+    }
+
+    /// The same, with severe delays on the Central: the sooner route leads and the Central card
+    /// says what's holding it back.
+    @Test func delaysPutARouteBelowAndSaySo() throws {
+        let direct = journey([Ride(line: "Central", minutes: 40, delayed: true)], leaves: 8)
+        let oneChange = journey([Ride(line: "Victoria", minutes: 18), Ride(line: "Elizabeth", minutes: 18)], leaves: 6)
+        let ranked = JourneyRanker.rank([direct, oneChange], arriveBy: false)
+        let order = ranked.top + ranked.more
+        #expect(order.map(\.journey.id) == [oneChange.id, direct.id])
+        #expect(order[1].note == "+6\u{00A0}min, Central delays")
+        #expect(order[1].spokenNote == "6 min later than the quickest, Central delays")
+    }
+
+    /// A route that gets there sooner on the timetable but rides a delayed line, below one that
+    /// doesn't: the one above names the delays it avoids.
+    @Test func theRouteAboveADelayedOneNamesWhatItAvoids() throws {
+        let met = journey([Ride(line: "Metropolitan", minutes: 47)], leaves: 3)
+        let central = journey([Ride(line: "U1", minutes: 10, mode: .bus), Ride(line: "Central", minutes: 28, delayed: true),
+                               Ride(line: "Victoria", minutes: 5)], leaves: 0, walk: 1)
+        let ranked = JourneyRanker.rank([central, met], arriveBy: false)
+        // Sooner on paper, so it stays on the list rather than under "more".
+        #expect(ranked.top.map(\.journey.id) == [met.id, central.id])
+        #expect(ranked.top[0].note == "+6\u{00A0}min, avoids Central delays")
+        #expect(ranked.top[1].note == "Central delays")
+    }
+
+    /// A £9.90 boat listed above a free walk that gets there first. A walk all the way now counts
+    /// its minutes at half, so a walk well ahead leads; a boat that's still first says why.
+    @Test func aFreeWalkThatsClearlySoonerLeadsAPaidBoat() throws {
+        let walk = walkAll(25)
+        let boat = journey([Ride(line: "RB1", minutes: 22, mode: .ferry)], leaves: 3, walk: 8, fare: "£9.90")  // gets in at :33
+        let ranked = JourneyRanker.rank([boat, walk], arriveBy: false)
+        #expect(ranked.top.first?.journey.id == walk.id)
+        #expect((ranked.top + ranked.more).first { $0.journey.id == boat.id }?.note == "+8\u{00A0}min")
+    }
+
+    @Test func aPaidBoatAboveASoonerWalkSaysWhy() throws {
+        let walk = walkAll(30)
+        let boat = journey([Ride(line: "RB1", minutes: 22, mode: .ferry)], leaves: 3, walk: 8, fare: "£9.90")  // gets in at :33
+        let ranked = JourneyRanker.rank([boat, walk], arriveBy: false)
+        #expect(ranked.top.map(\.journey.id) == [boat.id, walk.id])
+        #expect(ranked.top[0].note == "+3\u{00A0}min, less walking")
+    }
+
+    /// A route that gets there sooner than the best was folded under "slower or longer routes".
+    @Test func aSoonerRouteIsNeverFiledUnderSlower() throws {
+        let direct = journey([Ride(line: "Piccadilly", minutes: 40)], walk: 4)
+        let quicker = journey([Ride(line: "Victoria", minutes: 6), Ride(line: "Northern", minutes: 8),
+                               Ride(line: "Jubilee", minutes: 10)], leaves: 2, walk: 14)
+        let ranked = JourneyRanker.rank([direct, quicker], arriveBy: false)
+        #expect(ranked.top.map(\.journey.id) == [direct.id, quicker.id])
+        #expect(ranked.more.isEmpty)
+        #expect(ranked.top[0].note == "+4\u{00A0}min, no change")
+    }
+
+    @Test func plusMinutesMatchTheClocks() throws {
+        // 12:28:40 and 12:35:00 show as 12:28 and 12:35: seven minutes, not six and a third.
+        var early = journey([Ride(line: "Elizabeth", minutes: 26)])
+        early.arrival = t0 + 28 * 60 + 40
+        early.legs[1].arrival = early.arrival
+        let late = journey([Ride(line: "Jubilee", minutes: 35)])
+        let ranked = JourneyRanker.rank([early, late], arriveBy: false)
+        let card = try #require((ranked.top + ranked.more).first { $0.journey.id == late.id })
+        let shown = JourneyRanker.minute(late.arrival) - JourneyRanker.minute(early.arrival)
+        #expect(card.minutesLater == shown)
+        #expect(card.note?.hasPrefix("+\(shown)\u{00A0}min") == true)
+    }
+
+    // MARK: Holding still
+
+    @Test func theLastLeadKeepsItsPlaceWhileNearlyAsGood() {
+        let a = journey([Ride(line: "Jubilee", minutes: 25)], walk: 5)    // arrives :30, 5 min walk
+        let b = journey([Ride(line: "Northern", minutes: 24)], walk: 7)   // arrives :31, 7 min walk
+        #expect(JourneyRanker.rank([a, b], arriveBy: false).top.first?.journey.id == a.id)
+        let kept = JourneyRanker.rank([a, b], arriveBy: false, keeping: b.routeSignature)
+        #expect(kept.top.first?.journey.id == b.id)
+        // Kept above one a minute sooner, it says what it has over it, or it isn't sooner at all.
+        checkHonest(kept, arriveBy: false, "kept")
+    }
+
+    @Test func theLastLeadGivesWayWhenClearlyBeaten() {
+        let a = journey([Ride(line: "Jubilee", minutes: 20)], walk: 5)    // arrives :25
+        let b = journey([Ride(line: "Northern", minutes: 24)], walk: 7)   // arrives :31
+        let ranked = JourneyRanker.rank([a, b], arriveBy: false, keeping: b.routeSignature)
+        #expect(ranked.top.first?.journey.id == a.id)
+    }
+
+    @Test func theLastLeadNeverJumpsASoonerRouteItCantExplain() {
+        // Same changes, same walking; `b` only kept on the score would sit above a sooner `a`.
+        let a = journey([Ride(line: "Jubilee", minutes: 25)], walk: 5)
+        let b = journey([Ride(line: "Northern", minutes: 27)], walk: 5)
+        let ranked = JourneyRanker.rank([a, b], arriveBy: false, keeping: b.routeSignature)
+        #expect(ranked.top.first?.journey.id == a.id)
+    }
+
+    @MainActor @Test func aTripsLeadIsRememberedForAFewMinutes() {
+        let query = JourneyQuery(origin: Place(name: "A", coordinate: .init(latitude: 51.5, longitude: -0.1)),
+                                 destination: Place(name: "B", coordinate: .init(latitude: 51.52, longitude: -0.12)), time: .leaveNow)
+        let now = Date(timeIntervalSince1970: 1_900_000_000)
+        SearchModel.remember(lead: "rail:jubilee", for: query, sort: .best, now: now)
+        #expect(SearchModel.lastLead(for: query, sort: .best, now: now + 5 * 60) == "rail:jubilee")
+        #expect(SearchModel.lastLead(for: query, sort: .fastest, now: now + 5 * 60) == nil)
+        #expect(SearchModel.lastLead(for: query, sort: .best, now: now + 16 * 60) == nil)
+        var moved = query
+        moved.destination.coordinate.latitude += 0.01
+        #expect(SearchModel.lastLead(for: moved, sort: .best, now: now + 60) == nil)
+    }
+}
