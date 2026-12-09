@@ -1,0 +1,25 @@
+# Dependabot: security fixes only, one grouped PR per ecosystem.
+# Version updates are off (open-pull-requests-limit: 0); that limit does not
+# apply to security updates. pnpm's 7-day cooldown (worker/pnpm-workspace.yaml)
+# still applies when Dependabot resolves a fix, so a fix younger than 7 days
+# shows up as an alert without a PR.
+version: 2
+updates:
+  - package-ecosystem: npm # covers worker/pnpm-lock.yaml
+    directory: "/worker"
+    schedule:
+      interval: daily
+    open-pull-requests-limit: 0
+    groups:
+      security:
+        applies-to: security-updates
+        patterns: ["*"]
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 0
+    groups:
+      security:
+        applies-to: security-updates
+        patterns: ["*"]

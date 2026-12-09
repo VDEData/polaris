@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 // @ts-expect-error: a plain .mjs script, no types
-import { deployProblems, parseJSONC, resolve } from "../scripts/wrangler.mjs";
+import { deployMessage, deployProblems, parseJSONC, resolve } from "../scripts/wrangler.mjs";
 
 const file = (name: string) => parseJSONC(readFileSync(new URL(`../${name}`, import.meta.url), "utf8"));
 
@@ -37,4 +37,9 @@ test("example routes in any form are refused", () => {
   }
   assert.match(deployProblems({ ...base, route: "https://alerts.example.com/*" }).join(), /example's domain/);
   assert.deepEqual(deployProblems({ ...base, routes: ["alerts.mine.dev/*"] }), []);
+});
+
+test("a deploy is tagged with its commit in one word, as wrangler needs", () => {
+  assert.equal(deployMessage("0123456789abcdef0123", "main"), "git-0123456789ab-main");
+  assert.equal(deployMessage("0123456789abcdef0123", "feat/a b"), "git-0123456789ab-feat-a-b");
 });

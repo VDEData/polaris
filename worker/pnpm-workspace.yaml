@@ -14,3 +14,8 @@ allowBuilds:
   esbuild: true
   sharp: false
   workerd: true
+
+# Security: miniflare pins ws 8.21.0 (GHSA-37g9-w4hg-h9qr, fixed in 8.23.0). Drop this once
+# a wrangler release that is at least 7 days old ships ws >= 8.23.0.
+overrides:
+  ws@8: ^8.23.0
