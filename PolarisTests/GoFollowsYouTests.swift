@@ -18,13 +18,28 @@ struct GoFollowsYouTests {
         return nil
     }
 
+    /// The sample Bakerloo trip, as a planner that walks you between platforms gives it (Transitous
+    /// does, at Farringdon, Bank and London Bridge in its recorded answer). TfL gives an in-station
+    /// change no walk at all, so a walk in a TfL journey is between two stations.
+    static var bakerloo: Journey {
+        var journey = T.bakerloo
+        journey.sources = [SourceTag(provider: .transitous, variant: "Fastest")]
+        return journey
+    }
+
+    /// A clock the test moves by hand, for a trip built without `LiveTripTests.Drive`.
+    @MainActor final class Clock {
+        var now: Date
+        init(_ now: Date) { self.now = now }
+    }
+
     // MARK: Live times
 
     /// Started after the planned Bakerloo left, seen once on the platform, then nothing new from
     /// the phone (standing still, so no fresh fix). The trip is timed from a train you can still
     /// catch, never one that has gone: the arrival is one you can make.
     @Test func arrivalComesFromATrainYouCanStillCatch() {
-        let journey = T.bakerloo
+        let journey = Self.bakerloo
         let drive = T.Drive(journey, at: Self.at("06:45:00"), boards: T.bakerlooBoards(journey), fix: T.paddington)
         let trip = drive.trip!
         drive.tick("06:45:30", at: T.paddington)
@@ -41,12 +56,45 @@ struct GoFollowsYouTests {
         #expect(trip.headerTitle == "Arrive 07:32")
     }
 
+    /// At the stop with no departure board (no signal underground, or none for that stop), after
+    /// the planned train has gone. The next one is a guess: no sooner than the next whole minute,
+    /// so the trip and the Lock Screen move at most once a minute, never with each two-second look,
+    /// and the Lock Screen gives the arrival, not a countdown to a departure nobody knows. Ten
+    /// minutes on it's still an arrival you could make, not one already past.
+    @Test func aStalledRideWithNoBoardMovesAtMostOnceAMinute() async {
+        let journey = Self.bakerloo
+        let planner = R.Planner([])
+        let drive = T.Drive(journey, at: Self.at("06:38:00"), boards: [:], fix: T.paddington, search: planner.search)
+        let trip = drive.trip!
+        drive.tick("06:38:00", at: T.paddington)
+        drive.tick("06:43:10")
+        #expect(trip.phase == .waiting && trip.gone?.departure == Self.at("06:41:00"))
+        let state = trip.activityState()
+        let eta = trip.eta
+        let header = trip.headerTitle
+        let schedules = drive.alerts.schedules
+        drive.tick("06:43:12")
+        drive.tick("06:43:14")
+        #expect(trip.activityState() == state)
+        #expect(trip.eta == eta && trip.headerTitle == header)
+        #expect(drive.alerts.schedules == schedules)
+        #expect(Self.headline(trip) == "Next Bakerloo")
+        #expect(state.countdownLabel == "Arrive" && state.countdownTo == state.arrival)
+
+        drive.tick("06:53:10")
+        #expect(trip.eta > drive.clock)
+        #expect(trip.activityState().arrival > state.arrival)
+        #expect(!trip.headerDetail.contains("Due now"))
+        await trip.replanTask?.value
+        #expect(planner.queries.isEmpty)
+    }
+
     // MARK: Before boarding
 
     /// Walking to the first ride: one card (will you make it), the step is "I'm on the
     /// Bakerloo", never "I've got off".
     @Test func walkingToTheFirstRide() throws {
-        let journey = T.bakerloo
+        let journey = Self.bakerloo
         let drive = T.Drive(journey, at: Self.at("06:30:00"), boards: T.bakerlooBoards(journey), fix: T.start)
         let trip = drive.trip!
         drive.tick("06:30:00", at: T.start)
@@ -61,7 +109,7 @@ struct GoFollowsYouTests {
 
     /// At the stop before it leaves: the countdown, "I'm on the Bakerloo", nothing else to say.
     @Test func waitingAtTheStop() {
-        let journey = T.bakerloo
+        let journey = Self.bakerloo
         let drive = T.Drive(journey, at: Self.at("06:38:00"), boards: T.bakerlooBoards(journey), fix: T.paddington)
         let trip = drive.trip!
         drive.tick("06:38:00", at: T.paddington)
@@ -79,7 +127,7 @@ struct GoFollowsYouTests {
     /// says "get off" nor offers "I've got off", even once that train is due in. It asks whether
     /// you got on, with the next one as the plan if not.
     @Test func aTrainLeavingWithNoSignOfYouAsks() throws {
-        let journey = T.bakerloo
+        let journey = Self.bakerloo
         let drive = T.Drive(journey, at: Self.at("06:38:00"), boards: T.bakerlooBoards(journey), fix: T.paddington)
         let trip = drive.trip!
         drive.tick("06:38:00", at: T.paddington)
@@ -111,7 +159,7 @@ struct GoFollowsYouTests {
     /// "I'm on it" on that card: the 06:41, from when it left. The trip is timed from it, and with
     /// it due in, Go moves on to the change.
     @Test func onItTimesTheTripFromTheTrainThatLeft() {
-        let journey = T.bakerloo
+        let journey = Self.bakerloo
         let drive = T.Drive(journey, at: Self.at("06:38:00"), boards: T.bakerlooBoards(journey), fix: T.paddington)
         let trip = drive.trip!
         drive.tick("06:38:00", at: T.paddington)
@@ -128,7 +176,7 @@ struct GoFollowsYouTests {
     /// Seen still on the platform after it left: missed, said once, with the next one and what it
     /// does to the arrival. "I'm on the Bakerloo" then means the next one.
     @Test func missedSeenAtTheStop() throws {
-        let journey = T.bakerloo
+        let journey = Self.bakerloo
         let drive = T.Drive(journey, at: Self.at("06:38:00"), boards: T.bakerlooBoards(journey), fix: T.paddington)
         let trip = drive.trip!
         drive.tick("06:38:00", at: T.paddington)
@@ -145,10 +193,62 @@ struct GoFollowsYouTests {
         #expect(trip.yourDeparture?.expected == Self.at("06:44:00"))
     }
 
+    /// On the 06:41 as it goes: a fix from the platform ten seconds after its time, then the tunnel.
+    /// Inside its minute's grace that's no miss: Go asks, sends no search on the guess, and "I'm on
+    /// it" is the 06:41.
+    @Test func aFixInTheDepartingMinuteIsNotAMiss() async throws {
+        let journey = R.toIsland
+        let planner = R.Planner([])
+        let drive = T.Drive(journey, at: Self.at("06:38:00"), boards: R.boards(journey), fix: T.paddington, search: planner.search)
+        let trip = drive.trip!
+        drive.tick("06:38:00", at: T.paddington)
+        drive.tick("06:41:10", at: T.paddington)
+        drive.tick("06:43:00")
+        await trip.replanTask?.value
+        #expect(trip.gone?.departure == Self.at("06:41:00"))
+        #expect(!trip.missedSeen && !trip.missedRide)
+        #expect(trip.card?.title == "Did you get on the 06:41?")
+        #expect(planner.queries.isEmpty)
+        drive.clock = Self.at("06:50:00")
+        trip.take(.boarded(journey.legs[1]))
+        #expect(trip.yourDeparture?.expected == Self.at("06:41:00"))
+    }
+
+    /// Seen on the platform a minute and a half after the 06:41's time, so missed; then "I'm on it"
+    /// ten seconds later. Only saying "I missed it" rules a train out: the tap takes the train nearest
+    /// it, here the 06:41, held at the platform.
+    @Test func onItAfterASeenMissTakesTheTrainNearestTheTap() {
+        let journey = Self.bakerloo
+        let drive = T.Drive(journey, at: Self.at("06:38:00"), boards: T.bakerlooBoards(journey), fix: T.paddington)
+        let trip = drive.trip!
+        drive.tick("06:38:00", at: T.paddington)
+        drive.tick("06:42:30", at: T.paddington)
+        #expect(trip.missedSeen && trip.card?.title == "Missed the 06:41 Bakerloo")
+        drive.clock = Self.at("06:42:40")
+        trip.take(.boarded(journey.legs[1]))
+        #expect(trip.yourDeparture?.expected == Self.at("06:41:00"))
+    }
+
+    /// "I missed it", then "I'm on the Bakerloo" moments later: not the one you said you missed,
+    /// though it's the nearest.
+    @Test func onItAfterSayingMissedIsALaterTrain() {
+        let journey = Self.bakerloo
+        let drive = T.Drive(journey, at: Self.at("06:38:00"), boards: T.bakerlooBoards(journey), fix: T.paddington)
+        let trip = drive.trip!
+        drive.tick("06:38:00", at: T.paddington)
+        drive.tick("06:42:02")
+        #expect(trip.card?.title == "Did you get on the 06:41?")
+        drive.clock = Self.at("06:42:05")
+        trip.missedIt()
+        drive.clock = Self.at("06:42:10")
+        trip.take(.boarded(journey.legs[1]))
+        #expect(trip.yourDeparture?.expected == Self.at("06:44:00"))
+    }
+
     /// Missed one (seen), then the next leaves with nothing new from the phone: Go asks about that
     /// one, and the card, the step, the Lock Screen and the tap all agree on it.
     @Test func afterAMissTheNextOneIsAskedAboutTheSameWayEverywhere() throws {
-        let journey = T.bakerloo
+        let journey = Self.bakerloo
         let drive = T.Drive(journey, at: Self.at("06:38:00"), boards: T.bakerlooBoards(journey), fix: T.paddington)
         let trip = drive.trip!
         drive.tick("06:38:00", at: T.paddington)
@@ -171,7 +271,7 @@ struct GoFollowsYouTests {
     /// then at the door. Go follows from the fixes alone and arrives; it never offers "I've got
     /// off" to someone it hasn't seen get on.
     @Test func fixesAloneCarryTheTripThrough() {
-        let journey = T.bakerloo
+        let journey = Self.bakerloo
         let drive = T.Drive(journey, at: Self.at("06:30:00"), boards: T.bakerlooBoards(journey), fix: T.start)
         let trip = drive.trip!
         var steps: [LiveTrip.Step?] = []
@@ -196,7 +296,7 @@ struct GoFollowsYouTests {
     /// A fix at a later station on the walk to the first one (a route that doubles back) isn't
     /// taken as having got there: that ride hasn't left yet.
     @Test func passingALaterStationEarlyIsNotGettingThere() {
-        let journey = T.bakerloo
+        let journey = Self.bakerloo
         let drive = T.Drive(journey, at: Self.at("06:30:00"), boards: T.bakerlooBoards(journey), fix: T.start)
         let trip = drive.trip!
         drive.tick("06:30:00", at: T.start)
@@ -246,7 +346,7 @@ struct GoFollowsYouTests {
     /// Off the Bakerloo at Baker Street: the walk to the Jubilee is inside the station, so it's
     /// "Change here for the Jubilee line", not street directions, here and on the Lock Screen.
     @Test func aChangeInsideAStationSaysSo() {
-        let journey = T.bakerloo
+        let journey = Self.bakerloo
         let drive = T.Drive(journey, at: Self.at("06:38:00"), boards: T.bakerlooBoards(journey), fix: T.paddington)
         let trip = drive.trip!
         drive.tick("06:38:00", at: T.paddington)
@@ -266,14 +366,37 @@ struct GoFollowsYouTests {
         #expect(trip.banner.then == "Towards Stratford")
         #expect(trip.manualStep == .boarded(journey.legs[3]))
         #expect(trip.activityState().title == "Change here for the Jubilee line")
-        // A walk out to a street isn't a change.
-        #expect(!trip.isChange(at: 0) && !trip.isChange(at: 4))
+        // A walk between two rides with different names, a kilometre apart, isn't a change.
+        var apart = journey
+        apart.legs[3].fromName = "Bond Street"
+        apart.legs[3].path[0] = Coordinate(latitude: 51.5142, longitude: -0.1494)
+        #expect(!T.Drive(apart, at: Self.at("06:38:00"), boards: [:], fix: nil).trip.isChange(at: 2))
+    }
+
+    /// Two stations of one name across a street, as TfL routed them on 10 December 2026: West
+    /// Hampstead's Underground and Overground, 124 m apart, and Shadwell's DLR and Overground,
+    /// 80 m apart, each a walk with street directions. TfL's parser drops "Underground Station"
+    /// and "Rail Station", so the names match. TfL gives an in-station change no walk at all
+    /// (Baker Street, Liverpool Street, Bank, Highbury & Islington), so a walk between two TfL
+    /// rides is a walk: its directions, not "Change here".
+    @Test func separateStationsOfOneNameAreAWalk() throws {
+        let journeys = try TfLProvider.parse(ProviderParsingTests.fixture("tfl-journeys-separate-stations"), variant: "Fastest")
+        #expect(journeys.map { $0.legs[1].fromName } == ["West Hampstead", "Shadwell"])
+        for journey in journeys {
+            #expect(journey.legs.map(\.mode.isTransit) == [true, false, true])
+            #expect(journey.legs[0].toName == journey.legs[2].fromName)
+            let drive = T.Drive(journey, at: journey.departure, boards: [:], fix: nil)
+            #expect(!drive.trip.isChange(at: 1))
+            drive.trip.select(1)
+            #expect(drive.trip.phase == .walking)
+            #expect(Self.headline(drive.trip) == "Walk to \(journey.legs[2].fromName)")
+        }
     }
 
     /// Late onto the change, the trip's timing and "will you make it" are one card: "Running
     /// late" folded into the connection, not a second card that seems to argue with it.
     @Test func lateAtAChangeIsOneCard() throws {
-        let journey = T.bakerloo
+        let journey = Self.bakerloo
         let drive = T.Drive(journey, at: Self.at("06:38:00"), boards: T.bakerlooBoards(journey), fix: T.paddington)
         let trip = drive.trip!
         drive.tick("06:38:00", at: T.paddington)
@@ -287,8 +410,10 @@ struct GoFollowsYouTests {
         #expect(card.detail == "Running late. Arrive 07:24, 4 min later.")
     }
 
-    /// Two stations of one name a street apart aren't a change (TfL's brackets tell them apart);
-    /// one station's lines by different names a short way apart are; nor is a bus.
+    /// From a planner that walks you between platforms: two stations of one name a street apart
+    /// aren't a change (TfL's brackets tell them apart, as do "Underground Station" and "Rail
+    /// Station" where a name keeps them, however close); one station's lines by different names a
+    /// short way apart are; nor is a bus.
     @Test func whatCountsAsAChangeInsideAStation() {
         let edgwareBakerloo = Coordinate(latitude: 51.5200, longitude: -0.1700)
         let edgwareCircle = Coordinate(latitude: 51.5203, longitude: -0.1724)
@@ -296,7 +421,7 @@ struct GoFollowsYouTests {
         let elizabeth = Coordinate(latitude: 51.5185, longitude: -0.0805)
         let t = Self.at("08:00:00")
         func trip(_ legs: [Leg]) -> LiveTrip {
-            T.Drive(Journey(departure: t, arrival: t.addingTimeInterval(3600), legs: legs, sources: [SourceTag(provider: .tfl, variant: "Fastest")]),
+            T.Drive(Journey(departure: t, arrival: t.addingTimeInterval(3600), legs: legs, sources: [SourceTag(provider: .transitous, variant: "Fastest")]),
                     at: t, boards: [:], fix: nil).trip
         }
         let edgware = trip([
@@ -317,6 +442,18 @@ struct GoFollowsYouTests {
                 departure: t.addingTimeInterval(1000), arrival: t.addingTimeInterval(1200), path: [central, T.bakerStreet]),
         ])
         #expect(liverpoolStreet.isChange(at: 1))
+        // Shadwell's DLR and Overground stations, 80 m apart (TfL's stops), by their full names.
+        let shadwellDLR = Coordinate(latitude: 51.5116728, longitude: -0.0558884)
+        let shadwellRail = Coordinate(latitude: 51.5113083, longitude: -0.0568885)
+        let shadwell = trip([
+            Leg(mode: .dlr, line: "DLR", fromName: "Limehouse DLR Station", toName: "Shadwell DLR Station",
+                departure: t, arrival: t.addingTimeInterval(180), path: [R.heronQuays, shadwellDLR]),
+            Leg(mode: .walk, fromName: "Shadwell DLR Station", toName: "Shadwell Rail Station",
+                departure: t.addingTimeInterval(180), arrival: t.addingTimeInterval(540), path: [shadwellDLR, shadwellRail]),
+            Leg(mode: .overground, line: "Windrush", fromName: "Shadwell Rail Station", toName: "Wapping Rail Station",
+                departure: t.addingTimeInterval(600), arrival: t.addingTimeInterval(660), path: [shadwellRail, T.canaryWharf]),
+        ])
+        #expect(!shadwell.isChange(at: 1))
         let toTheBus = trip([
             Leg(mode: .tube, line: "Jubilee", fromName: "Baker Street", toName: "Canary Wharf",
                 departure: t, arrival: t.addingTimeInterval(600), path: [T.bakerStreet, T.canaryWharf]),
@@ -333,7 +470,7 @@ struct GoFollowsYouTests {
     /// At One Canada Square: arrived, said once, with Done. Nothing more is alerted, and the Lock
     /// Screen says the same.
     @Test func arrivingEndsTheTrip() {
-        let journey = T.bakerloo
+        let journey = Self.bakerloo
         let drive = T.Drive(journey, at: Self.at("06:38:00"), boards: T.bakerlooBoards(journey), fix: T.paddington)
         let trip = drive.trip!
         drive.tick("06:38:00", at: T.paddington)
@@ -363,10 +500,41 @@ struct GoFollowsYouTests {
         #expect(trip.arrived && trip.legIndex == 4)
     }
 
+    /// The sample trip ridden as planned, at One Canada Square at `time`. The drive is kept, as the
+    /// trip's clock is its.
+    static func arrived(at time: String) -> T.Drive {
+        let journey = Self.bakerloo
+        let drive = T.Drive(journey, at: Self.at("06:38:00"), boards: T.bakerlooBoards(journey), fix: T.paddington)
+        drive.tick("06:38:00", at: T.paddington)
+        drive.clock = Self.at("06:40:30")
+        drive.trip.take(.boarded(journey.legs[1]))
+        drive.tick("06:49:30", at: T.bakerStreet)
+        drive.clock = Self.at("06:54:50")
+        drive.trip.take(.boarded(journey.legs[3]))
+        drive.tick("07:15:10", at: T.canaryWharf)
+        drive.tick(time, at: T.canadaSquare)
+        return drive
+    }
+
+    /// Early or late is said from the minutes on screen, the same in the header, the banner and on
+    /// the Lock Screen: in at 07:20:40 for the 07:20 shows "07:20", so it's on time, not "1 min
+    /// late"; in at 07:19:40 shows "07:19", a minute early.
+    @Test func earlyOrLateIsSaidFromTheMinuteShown() {
+        for (time, shown, words) in [("07:20:40", "07:20", "on time"), ("07:19:40", "07:19", "1 min early")] {
+            let drive = Self.arrived(at: time)
+            let trip = drive.trip!
+            #expect(trip.arrived)
+            #expect(trip.headerTitle == "Arrived \(shown)")
+            #expect(trip.headerDetail == GoWords.keepingUnits("One Canada Square · \(words)"))
+            #expect(trip.banner.then == "\(shown), \(words)")
+            #expect(trip.activityState().detail == "\(shown), \(words)")
+        }
+    }
+
     /// "I'm here" near the end of the last walk, where the fix won't settle on the pin; not
     /// further off, nor with no fix to go on.
     @Test func imHereArrives() {
-        let journey = T.bakerloo
+        let journey = Self.bakerloo
         let drive = T.Drive(journey, at: Self.at("07:16:00"), boards: T.bakerlooBoards(journey), fix: nil)
         let trip = drive.trip!
         drive.tick("07:16:00")
@@ -388,7 +556,7 @@ struct GoFollowsYouTests {
     /// Go started the evening before: the day and time ("Tomorrow 06:41"), never "1,216 min",
     /// and when to leave on the card.
     @Test func aTripForTomorrowSaysTheDay() throws {
-        let journey = T.bakerloo
+        let journey = Self.bakerloo
         let evening = try #require(Time.iso("2026-11-15T21:30:00Z"))
         let drive = T.Drive(journey, at: evening, boards: [:], fix: T.start)
         let trip = drive.trip!
@@ -407,6 +575,38 @@ struct GoFollowsYouTests {
         #expect(state.countdownTo == Self.at("06:41:00"))
     }
 
+    /// Go started the evening before doesn't follow you all night: no location and no Live Activity
+    /// (the system ends one after eight hours, before the trip), only the alert to leave. An hour
+    /// before the first ride it starts both.
+    @Test func aTripForTomorrowWaitsToFollowYou() throws {
+        let journey = Self.bakerloo
+        let clock = Clock(try #require(Time.iso("2026-11-15T21:30:00Z")))
+        let location = LocationService()
+        let activity = TripRestoreTests.RecordedActivity()
+        let alerts = T.RecordedAlerts()
+        let query = JourneyQuery(origin: Place(name: "Norfolk Square", coordinate: T.start),
+                                 destination: Place(name: "One Canada Square", coordinate: T.canadaSquare), time: .leaveNow)
+        let trip = LiveTrip(journey: journey, query: query, location: location, departures: DepartureStore(),
+                            clock: { clock.now }, fix: { LiveTrip.Fix(coordinate: T.start, at: clock.now) },
+                            boards: { _ in nil }, loadBoard: { _ in }, routeWalk: { _, _ in nil }, alerts: alerts,
+                            isOnline: { true }, activity: activity)
+        trip.start()
+        defer { trip.stop() }
+        #expect(trip.isUpcoming)
+        #expect(!location.isTracking)
+        #expect(activity.starts.isEmpty && activity.updates == 0)
+        #expect(alerts.time("leave") == Self.at("06:33:00"))
+        clock.now = Self.at("05:30:00")
+        trip.refresh()
+        #expect(!location.isTracking && activity.starts.isEmpty)
+        // An hour before the 06:41.
+        clock.now = Self.at("05:41:30")
+        trip.refresh()
+        #expect(!trip.isUpcoming)
+        #expect(location.isTracking)
+        #expect(activity.starts == [false])
+    }
+
     // MARK: Words
 
     @Test func daysAndServicesAreSaidAsPeopleSayThem() throws {
@@ -415,7 +615,7 @@ struct GoFollowsYouTests {
         #expect(GoWords.when(now.addingTimeInterval(3600), now: now) == "Today 10:00")
         #expect(GoWords.when(now.addingTimeInterval(86_400), now: now) == "Tomorrow 09:00")
         #expect(GoWords.inSentence(now.addingTimeInterval(86_400), now: now) == "tomorrow at 09:00")
-        let jubilee = T.bakerloo.legs[3]
+        let jubilee = Self.bakerloo.legs[3]
         #expect(GoWords.service(jubilee) == "the Jubilee line")
         #expect(GoWords.instruction("The destination is on your left", place: "Liverpool Street") == "Liverpool Street is on your left")
         #expect(GoWords.keepingUnits("50 min to go · 170 m walk · 1.2 km") == "50\u{00A0}min to go · 170\u{00A0}m walk · 1.2\u{00A0}km")

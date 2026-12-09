@@ -26,7 +26,7 @@ struct TripLiveActivity: Widget {
                 DynamicIslandExpandedRegion(.trailing) {
                     VStack(alignment: .trailing, spacing: 0) {
                         Text(state.countdownLabel).font(.caption2).foregroundStyle(.secondary)
-                        Countdown(to: state.countdownTo, showsTime: state.isArrived)
+                        Countdown(to: state.countdownTo, showsTime: state.showsTime)
                             .font(.title3.weight(.semibold))
                             .lineLimit(1)
                     }
@@ -64,7 +64,7 @@ struct TripLiveActivity: Widget {
             } compactLeading: {
                 StepIcon(state: state, size: 22)
             } compactTrailing: {
-                Countdown(to: state.countdownTo, showsTime: state.isArrived)
+                Countdown(to: state.countdownTo, showsTime: state.showsTime)
                     .font(.footnote.weight(.semibold))
                     .frame(maxWidth: 52)
             } minimal: {
@@ -78,6 +78,10 @@ struct TripLiveActivity: Widget {
 extension TripActivityAttributes.ContentState {
     /// The trip is over: Go sets this label only on arriving (`LiveTrip.activityState`).
     var isArrived: Bool { countdownLabel == "Arrived" }
+
+    /// A time, not a timer: once arrived, and for a ride whose departure is a guess, where Go gives
+    /// the arrival beside the line ("Arrive" with a line is only ever that: `LiveTrip.noCountdown`).
+    var showsTime: Bool { isArrived || (countdownLabel == "Arrive" && lineName != nil) }
 }
 
 /// The app's star-atlas colours (`Theme`), by day and by night.
@@ -135,7 +139,7 @@ private struct LockScreenTrip: View {
                 // together they say whether to run or there's time for a coffee.
                 VStack(alignment: .trailing, spacing: 0) {
                     Text(state.countdownLabel).font(.caption).foregroundStyle(Palette.ink.opacity(0.65))
-                    Countdown(to: state.countdownTo, showsTime: state.isArrived).font(.title3.weight(.semibold))
+                    Countdown(to: state.countdownTo, showsTime: state.showsTime).font(.title3.weight(.semibold))
                     if !isStale, let cost = state.missCostText {
                         // Whole: the words on the left wrap instead. Not the timer, which asks for any width.
                         Text("If missed").font(.caption).foregroundStyle(Palette.ink.opacity(0.65)).padding(.top, 3)

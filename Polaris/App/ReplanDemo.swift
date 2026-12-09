@@ -62,6 +62,8 @@ enum ReplanDemo {
     static let destination = Place(name: scenario == "early" ? "One Canada Square" : "Crossharbour", coordinate: scenario == "early" ? canaryWharf : island)
     static let query = JourneyQuery(origin: Place(name: "Norfolk Square", coordinate: start), destination: destination, time: .leaveNow)
 
+    /// As a planner that walks you between platforms gives it (Transitous does; TfL gives an in-station
+    /// change no walk), so the change at Baker Street is "Change here".
     static let journey: Journey = {
         let walk = Leg(mode: .walk, fromName: "Norfolk Square", toName: "Paddington", departure: at("06:34"), arrival: at("06:39"),
                        distanceMeters: 300, path: [start, paddington])
@@ -74,7 +76,7 @@ enum ReplanDemo {
         if scenario == "early" {
             let last = Leg(mode: .walk, fromName: "Canary Wharf", toName: "One Canada Square", departure: at("07:15"), arrival: at("07:20"), path: [canaryWharf, canaryWharf])
             return Journey(departure: at("06:34"), arrival: at("07:20"), legs: [walk, bakerloo, change, jubilee, last],
-                           sources: [SourceTag(provider: .tfl, variant: "Fastest")])
+                           sources: [SourceTag(provider: .transitous, variant: "Fastest")])
         }
         let toStop = Leg(mode: .walk, fromName: "Canary Wharf", toName: "Canary Wharf Station", departure: at("07:15"), arrival: at("07:17"),
                          path: [canaryWharf, busStop])
@@ -83,7 +85,7 @@ enum ReplanDemo {
         let last = Leg(mode: .walk, fromName: "Crossharbour", toName: "Crossharbour", departure: at("07:30"), arrival: at("07:34"),
                        path: [crossharbour, island])
         return Journey(departure: at("06:34"), arrival: at("07:34"), legs: [walk, bakerloo, change, jubilee, toStop, bus, last],
-                       sources: [SourceTag(provider: .tfl, variant: "Fastest")])
+                       sources: [SourceTag(provider: .transitous, variant: "Fastest")])
     }()
 
     static func board(_ leg: Leg, at times: [String], run: Double, planned: String) -> DepartureBoard {

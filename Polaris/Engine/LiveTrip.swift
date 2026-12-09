@@ -111,6 +111,10 @@ final class LiveTrip {
     /// its notification after the relaunch.
     private var savedOfferKey: String?
     private var tick: Task<Void, Never>?
+    /// `start` has run: Go is on screen for this trip, not only worked out (tests).
+    private var started = false
+    /// Location and the Live Activity are running (`follow`).
+    private(set) var following = false
     private var routing: Task<Void, Never>?
     private var lastRoute: (at: Date, legIndex: Int)?
 
@@ -372,14 +376,18 @@ final class LiveTrip {
         case .boarded(let ride):
             guard let index = journey.legs.firstIndex(where: { $0.id == ride.id }) else { return }
             let left = gone?.leg == index ? gone : nil
-            let missed = missedRide
+            let asked = left != nil && !missedRide, said = left != nil && saidMissed
             if index != legIndex { moveTo(index) }
-            if let left, !missed {
+            if let left, asked {
                 // "Did you get on the 06:48?" Yes: that one, when it left.
                 recordBoarding(index, at: left.departure)
+            } else if let left, said {
+                // Not the one you said you missed.
+                recordBoarding(index, notBefore: left.departure.addingTimeInterval(TripTimeline.catchGrace))
             } else {
-                // Not the one you missed.
-                recordBoarding(index, notBefore: left.map { $0.departure.addingTimeInterval(TripTimeline.catchGrace) })
+                // Seen at the stop after it left (or nothing has): the one nearest the tap, which
+                // may be that one, held at the platform.
+                recordBoarding(index)
             }
         case .gotOff:
             guard legIndex + 1 < journey.legs.count else {
@@ -420,6 +428,7 @@ final class LiveTrip {
         replanTask = nil
         replan = .idle
         location.stopTracking()
+        following = false
         alerts.cancel()
         alerts.offer(nil)
         sentAlerts = []
@@ -480,7 +489,7 @@ final class LiveTrip {
     func start() {
         guard tick == nil else { return }
         Self.current = self
-        location.startTracking()
+        started = true
         now = clock()
         if isResumed { catchUp() }
         retime()
@@ -488,15 +497,13 @@ final class LiveTrip {
             // Got there while Polaris was closed: the Lock Screen says so, and that's the trip.
             activity.start(destination: query.destination.name, state: activityState(), adopt: isResumed)
             activity.finish(activityState())
-            location.stopTracking()
             alerts.cancel()
             store?.clear()
             return
         }
-        // Picked up again: the Live Activity on the Lock Screen is this trip's, so carry on with it.
-        activity.start(destination: query.destination.name, state: activityState(), adopt: isResumed)
         // A faster way on show when Polaris closed wasn't kept: its notification's Switch would do nothing.
         if isResumed { alerts.offer(nil) }
+        // Starts following you (`follow`), unless the trip is set for later.
         publish()
         // Later changes' boards say what missing a ride costs and re-time the trip.
         // The journey page has usually loaded them; fetch any it hasn't, once (only
@@ -553,6 +560,7 @@ final class LiveTrip {
         routing?.cancel()
         location.stopTracking()
         activity.end()
+        following = false
         alerts.cancel()
         alerts.offer(nil)
         sentAlerts = nil
@@ -681,11 +689,29 @@ final class LiveTrip {
                                      liveArrival: live, walkLeft: walkLeft) { rawBoard(for: $0) }
     }
 
+    /// Location and the Live Activity, once Go has started and the trip isn't set for later: not
+    /// all night for a trip in the morning (the system ends a Live Activity after eight hours, and
+    /// GPS drains the battery), but from an hour before its first ride. Only the alert to leave
+    /// goes before then. Picked up again, the Live Activity on the Lock Screen is this trip's, so
+    /// it carries on with that one.
+    private func follow() {
+        guard started, !following, !arrived, !isUpcoming else { return }
+        following = true
+        location.startTracking()
+        activity.start(destination: query.destination.name, state: activityState(), adopt: isResumed)
+    }
+
+    /// The Live Activity, while there is one.
+    private func updateActivity() {
+        if following { activity.update(activityState()) }
+    }
+
     /// The Live Activity and the alerts follow the timeline, and Go looks for a reason to re-plan.
     private func publish() {
         guard !catchingUp, !arrived else { return }
         considerReplan()
-        activity.update(activityState())
+        follow()
+        updateActivity()
         var pending = Set((sentAlerts ?? []).map(\.id))
         if alertsMayBePending {
             alertsMayBePending = false
@@ -904,7 +930,7 @@ final class LiveTrip {
             if case .longWait = reason { checkedWaits.insert(reason.key) }
             replan = reason == .asked ? .said(Replan.nothingBetter(timeline, from: origin)) : .idle
         }
-        activity.update(activityState())
+        updateActivity()
     }
 
     /// Still takeable: you haven't passed its stop or got on the ride it would replace, and its
@@ -930,7 +956,7 @@ final class LiveTrip {
             if savedOfferKey != nil {
                 savedOfferKey = nil
                 replan = .said(.offerGone)
-                activity.update(activityState())
+                updateActivity()
                 persist()
             }
             return
@@ -940,7 +966,7 @@ final class LiveTrip {
         guard stillGood(offer) else {
             alerts.offer(nil)
             replan = .said(.offerGone)
-            activity.update(activityState())
+            updateActivity()
             return
         }
         journey = Replan.splice(timeline, plan: journey, offer: offer)
@@ -977,7 +1003,7 @@ final class LiveTrip {
         replanWatch.declined(reason)
         replan = .idle
         alerts.offer(nil)
-        activity.update(activityState())
+        updateActivity()
         persist()
     }
 
@@ -1021,6 +1047,7 @@ final class LiveTrip {
                                           : "On the \(clock(gone.departure))? Open Polaris to say"
                 state.countdownLabel = "Next"
             }
+            if timeline.steps[legIndex].isEstimate { Self.noCountdown(arrival, to: &state) }
             Self.addMissIt(ifMissed, ride: leg, to: &state)
         case .riding:
             state.lineName = pill(leg)
@@ -1042,6 +1069,7 @@ final class LiveTrip {
                 state.lineColor = ride.lineColor.map(\.hex)
                 state.countdownLabel = "Leaves"
                 state.countdownTo = nextRideDeparture ?? ride.departure
+                if timeline.steps[safe: legIndex + 1]?.isEstimate == true { Self.noCountdown(arrival, to: &state) }
                 Self.addMissIt(ifMissed, ride: ride, to: &state)
             } else {
                 state.title = "Walk to \(query.destination.name)"
@@ -1058,6 +1086,13 @@ final class LiveTrip {
             state.detail = words.short
         }
         return state
+    }
+
+    /// The ride's departure is a guess (no board says when the next one goes): no countdown to it,
+    /// but the arrival, which the Lock Screen shows as a time ("Arrive", "07:24") beside a line.
+    static func noCountdown(_ arrival: Date, to state: inout TripActivityAttributes.ContentState) {
+        state.countdownLabel = "Arrive"
+        state.countdownTo = arrival
     }
 
     /// What to catch if you miss the ride, and what that does to your arrival.

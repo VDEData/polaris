@@ -391,6 +391,11 @@ struct TripTimeline: Equatable, Sendable {
     /// closing, a board a little behind). After that, standing at the stop means the next one.
     static let catchGrace: TimeInterval = 60
 
+    /// The time itself on a whole minute, else the next whole minute.
+    static func nextMinute(_ date: Date) -> Date {
+        Date(timeIntervalSinceReferenceDate: (date.timeIntervalSinceReferenceDate / 60).rounded(.up) * 60)
+    }
+
     /// The timeline before anything has happened.
     static func plan(_ journey: Journey) -> TripTimeline {
         TripTimeline(journey: journey, steps: journey.legs.map { Step(departure: $0.departure, arrival: $0.arrival) })
@@ -471,10 +476,12 @@ struct TripTimeline: Equatable, Sendable {
                 .min { ($0.arrivalThere ?? $0.expected, $0.expected) < ($1.arrivalThere ?? $1.expected, $1.expected) }
                 .map(timed)
         }
-        // Nothing known leaves late enough: at least as late as the board reaches.
+        // Nothing known leaves late enough: at least as late as the board reaches. A guess, so to
+        // the next whole minute: it moves once a minute while you wait with no board, not with
+        // every look at the clock (each one an update to the Lock Screen).
         let beyond = { (from: Date) -> Step in
             let boardEnds = known == nil ? from : leg.departure.addingTimeInterval(DepartureProvider.boardSpan - DepartureProvider.boardLead)
-            let departure = max(from, boardEnds)
+            let departure = nextMinute(max(from, boardEnds))
             return Step(departure: departure, arrival: departure.addingTimeInterval(leg.duration), isEstimate: true)
         }
         let plannedCancelled = known?.plannedID != nil && planned == nil

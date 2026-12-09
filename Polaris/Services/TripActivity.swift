@@ -26,9 +26,14 @@ extension TripActivityDriving {
 final class TripActivity: TripActivityDriving {
     private var activity: Activity<TripActivityAttributes>?
     private var shown: TripActivityAttributes.ContentState?
+    /// The trip's, for a fresh Live Activity if the system ends this one.
+    private var destination: String?
     static let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "Polaris", category: "trip")
 
     func start(destination: String, state: TripActivityAttributes.ContentState, adopt: Bool = false) {
+        self.destination = destination
+        // One the system has ended is no reason not to show the trip again.
+        if activity?.activityState == .ended { activity = nil }
         guard ActivityAuthorizationInfo().areActivitiesEnabled, activity == nil else { return }
         var leftovers = Activity<TripActivityAttributes>.activities
         if adopt, let index = leftovers.firstIndex(where: { [.active, .stale].contains($0.activityState) }) {
@@ -58,6 +63,21 @@ final class TripActivity: TripActivityDriving {
 
     func update(_ state: TripActivityAttributes.ContentState) {
         guard let activity, state != shown else { return }
+        switch activity.activityState {
+        case .ended:
+            // The system ended it (it does after eight hours): a fresh one, where the system allows
+            // it now (in front, ActivityKit's rule); otherwise the next update tries again.
+            self.activity = nil
+            shown = nil
+            Self.log.notice("Live Activity ended by the system; starting a fresh one")
+            if let destination { start(destination: destination, state: state) }
+            return
+        case .dismissed:
+            // Swiped away from the Lock Screen: left gone.
+            return
+        default:
+            break
+        }
         shown = state
         // ActivityKit isn't marked Sendable, but its updates are safe from any thread.
         nonisolated(unsafe) let live = activity

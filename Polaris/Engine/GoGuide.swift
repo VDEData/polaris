@@ -108,9 +108,17 @@ enum GoWords {
         text.replacingOccurrences(of: #"(\d) (min|m|km)\b"#, with: "$1\u{00A0}$2", options: .regularExpression)
     }
 
-    /// "2 min early", "on time", "4 min late": an arrival against the plan's.
+    /// Whole minutes from one time to another as the clock shows them, each to its minute: 07:20:40
+    /// against 07:20 is 0 ("07:20", so on time), 07:19:40 is -1.
+    static func minutes(from planned: Date, to date: Date) -> Int {
+        let minute = { (date: Date) in (date.timeIntervalSinceReferenceDate / 60).rounded(.down) }
+        return Int(minute(date) - minute(planned))
+    }
+
+    /// "2 min early", "on time", "4 min late": an arrival against the plan's, by the minutes shown,
+    /// so the header, the banner and the Lock Screen say the same beside the same time.
     static func againstPlan(_ arrival: Date, planned: Date) -> String {
-        let minutes = Int((arrival.timeIntervalSince(planned) / 60).rounded())
+        let minutes = minutes(from: planned, to: arrival)
         if minutes == 0 { return "on time" }
         return minutes < 0 ? "\(-minutes) min early" : "\(minutes) min late"
     }
@@ -138,35 +146,51 @@ extension LiveTrip {
     /// A walk between two rides inside one station: the two stops beside each other, or the same
     /// station by name not far apart. Names keep what's in brackets, which is how TfL tells apart
     /// two stations of one name ("Edgware Road (Bakerloo)", "Edgware Road (Circle Line)"), a
-    /// street walk apart. Never where a bus, tram or boat is involved: their stops are outside,
-    /// and the walk needs its directions.
+    /// street walk apart, and "Underground Station" against "Rail Station" (West Hampstead,
+    /// Shadwell) is two stations however close. Never where a bus, tram or boat is involved: their
+    /// stops are outside, and the walk needs its directions.
     func isChange(at index: Int) -> Bool {
         let legs = journey.legs
         guard legs.indices.contains(index), !legs[index].mode.isTransit, index > 0, index + 1 < legs.count else { return false }
+        // TfL routes a change inside a station with no walk at all (Baker Street, Liverpool Street,
+        // Bank, Highbury & Islington), so its walk between two rides goes from one station to
+        // another (West Hampstead, 124 m; Shadwell, 80 m), and its parser has already dropped the
+        // "Underground" and "Rail" that tell them apart. A journey's legs are its first source's.
+        if journey.sources.first?.provider == .tfl { return false }
         let before = legs[index - 1], after = legs[index + 1]
         let inside: Set<LegMode> = [.tube, .rail, .overground, .elizabeth, .dlr]
         guard inside.contains(before.mode), inside.contains(after.mode) else { return false }
+        let from = Self.station(before.toName), to = Self.station(after.fromName)
+        if let a = from.kind, let b = to.kind, a != b { return false }
         let apart = before.end.flatMap { end in after.start.map { end.distance(to: $0) } }
         if let apart, apart < 100 { return true }
-        return Self.stationName(before.toName) == Self.stationName(after.fromName) && (apart ?? 0) < 300
+        return from.name == to.name && (apart ?? 0) < 300
     }
 
-    /// A station's name to compare by: "Liverpool Street Underground Station" and "Liverpool
-    /// Street" alike, brackets kept.
-    static func stationName(_ name: String) -> String {
+    /// A station's name to compare by, brackets kept, and the kind of station its name says, if
+    /// it says: "Liverpool Street Underground Station" is "liverpoolstreet", an Underground one;
+    /// "Liverpool Street" and "Liverpool Street Station" are the same name, kind unsaid.
+    static func station(_ name: String) -> (name: String, kind: String?) {
         var name = name.lowercased().trimmingCharacters(in: .whitespaces)
-        for suffix in [" underground station", " rail station", " dlr station", " station"] where name.hasSuffix(suffix) {
+        var kind: String?
+        for suffix in [" underground station", " rail station", " dlr station"] where name.hasSuffix(suffix) {
             name.removeLast(suffix.count)
+            kind = suffix
         }
-        return name.replacingOccurrences(of: "&", with: "and").filter { $0.isLetter || $0.isNumber || $0 == "(" || $0 == ")" }
+        if kind == nil, name.hasSuffix(" station") { name.removeLast(" station".count) }
+        let compared = name.replacingOccurrences(of: "&", with: "and").filter { $0.isLetter || $0.isNumber || $0 == "(" || $0 == ")" }
+        return (compared, kind)
     }
 
     /// When you got there, once you have.
     var arrivedAt: Date? { log.ended[journey.legs.count - 1] }
 
-    /// You've been seen at the stop since the one you were at left: you missed it.
+    /// You've been seen at the stop since the one you were at left, past the minute it could still
+    /// be caught in (doors held, a board a little behind): you missed it. A fix in that minute is
+    /// as likely from someone on the train, about to lose signal.
     var missedSeen: Bool {
-        guard let gone, gone.leg == legIndex, !boarded, let fix = latestFix, fix.at > gone.departure,
+        guard let gone, gone.leg == legIndex, !boarded, let fix = latestFix,
+              fix.at > gone.departure.addingTimeInterval(TripTimeline.catchGrace),
               let start = leg.start else { return false }
         return fix.coordinate.distance(to: start) < 150
     }
@@ -366,7 +390,7 @@ extension LiveTrip {
         let step = timeline.steps[legIndex]
         let next = step.isEstimate ? "the next one" : "the \(step.departure.clock)"
         if missedRide {
-            let late = Int((eta.timeIntervalSince(journey.arrival) / 60).rounded())
+            let late = GoWords.minutes(from: journey.arrival, to: eta)
             let platform = platform(for: leg).map { ", \(leg.standing(at: $0))" } ?? ""
             let when = step.isEstimate ? "Next one soon" : "Next at \(step.departure.clock)"
             return GoCard(title: "Missed the \(gone.departure.clock) \(line)",
