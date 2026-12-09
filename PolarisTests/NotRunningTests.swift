@@ -233,6 +233,22 @@ struct NotRunningTests {
         #expect(merged.allSatisfy { $0.transitLegs[0].intermediateStops == Self.throughStops })
     }
 
+    @Test func stopsComeOnlyFromARideThatCallsAsOftenAndTakesAsLong() {
+        // Same line and ends is not always the same way (the Northern line's two branches): a ride
+        // that calls a different number of times, or at another time takes a different time, gives none.
+        var google = acton(.google, leaves: 0, stops: [])
+        google.legs[0].stopCount = Self.throughStops.count + 1
+        #expect(JourneyMerger.merge([google, acton(.transitous, leaves: 1, stops: Self.throughStops)])[0].transitLegs[0].intermediateStops
+            == Self.throughStops)
+        google.legs[0].stopCount = 9
+        #expect(JourneyMerger.merge([google, acton(.transitous, leaves: 1, stops: Self.throughStops)])[0].transitLegs[0].intermediateStops.isEmpty)
+        var slower = acton(.transitous, leaves: 20, stops: Self.throughStops)
+        slower.legs[0].arrival += 5 * 60
+        slower.arrival += 5 * 60
+        let apart = JourneyMerger.merge([acton(.google, leaves: 0, stops: []), slower])
+        #expect(apart.first { $0.sources.first?.provider == .google }?.transitLegs[0].intermediateStops.isEmpty == true)
+    }
+
     @MainActor @Test func withoutStopsAnywhereThePageFollowsTheBoard() throws {
         // Nobody gave the ride's stops, so its own check sees only the ends; the board's trip has them.
         let lone = acton(.google, leaves: 0, stops: [])
@@ -273,6 +289,44 @@ struct NotRunningTests {
         // Nearby leaves nothing out on an old report.
         #expect(SearchModel.isFresh(checked: checked, now: Self.afternoon + 60))
         #expect(!SearchModel.isFresh(checked: checked, now: Self.afternoon + 10 * 60))
+    }
+
+    @MainActor @Test func aBoardStruckWhileFreshSoftensAsItAges() throws {
+        // Parsed with fresh status and left open: ten minutes on it says what the stale parse says.
+        let direct = try #require(Self.demoRoutes().first { $0.transitLegs.map(\.line) == ["Piccadilly"] })
+        let leg = direct.transitLegs[0]
+        let checked = Self.afternoon - 60
+        let board = try DepartureProvider.parseBoard(Demo.boardData(for: leg), for: leg, network: Demo.disruptedNetwork,
+                                                     checked: checked, now: Self.afternoon)
+        let struck = try #require(board.planned?.notRunning)
+        let later = Self.afternoon + 10 * 60
+        let aged = try #require(board.asOf(later).planned)
+        #expect(aged.notRunning == nil && !aged.isCancelled && aged.reportedClosed == checked)
+        #expect(DepartureStrip(leg: leg, state: .loaded(board)).verdict(board, now: later)?.text
+            == "TfL said at \(checked.clock) that your \(aged.scheduled.clock) wasn't running. Check before you go.")
+        // The page and Go follow: certain while fresh, not after.
+        var journey = direct
+        journey.notices = []
+        #expect(JourneySheet.notRunning(journey, boards: [board], now: Self.afternoon) == struck)
+        #expect(JourneySheet.notRunning(journey, boards: [board], now: later) == nil)
+    }
+
+    @Test func nearbyStillLeavesOutTrainsIntoAStretchNamedInWords() throws {
+        // The recorded Elizabeth line closure, Paddington to Heathrow and Reading: a Reading train
+        // from Paddington doesn't run, though only the line status names the stretch.
+        let status = try NetworkStatus.parse(lines: ProviderParsingTests.fixture("tfl-line-status-strikes"), stops: Data("[]".utf8))
+        let now = Time.iso("2026-12-28T12:00:00Z")!
+        let at = Time.isoString(now + 180)
+        let data = try JSONSerialization.data(withJSONObject: ["stopTimes": [
+            ["place": ["name": "Paddington", "lat": 51.5154, "lon": -0.1755, "departure": at, "scheduledDeparture": at],
+             "mode": "SUBWAY", "realTime": false, "headsign": "Reading", "tripId": "e1", "routeShortName": "Elizabeth line",
+             "agencyName": "Elizabeth line"] as [String: Any],
+            ["place": ["name": "Paddington", "lat": 51.5154, "lon": -0.1755, "departure": at, "scheduledDeparture": at],
+             "mode": "SUBWAY", "realTime": false, "headsign": "Abbey Wood", "tripId": "e2", "routeShortName": "Elizabeth line",
+             "agencyName": "Elizabeth line"] as [String: Any],
+        ]])
+        let lines = try DepartureProvider.parseNearby(data, around: Coordinate(latitude: 51.5154, longitude: -0.1755), now: now, network: status)
+        #expect(lines.map(\.headsign) == ["Abbey Wood"])
     }
 
     @Test func nearbyKeepsTrainsTowardsAClosedTerminus() throws {

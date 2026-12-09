@@ -44,19 +44,25 @@ object JourneyMerger {
     /**
      * Rides with no calling points (Google gives none) take them from another copy of the same
      * ride, the same line between the same stations: the copies merged into it first, then the
-     * same ride at another time. TfL's closures are checked against these stops, as a departure
-     * board checks its trains', so the card says what the board will.
+     * same ride at another time that takes as long. Either way it must call as often as the ride
+     * says it does (`stopCount`), since a line can have two ways between the same stations. TfL's
+     * closures are checked against these stops, as a departure board checks its trains', so the
+     * card says what the board will.
      */
     fun withStops(journey: Journey, copies: List<Journey>): Journey {
-        val pool = copies.filter { isSame(journey, it) } + copies
+        val same = copies.filter { isSame(journey, it) }.flatMap { it.legs }
+        val other = copies.flatMap { it.legs }
         val legs = journey.legs.map { leg ->
             if (!leg.mode.isTransit || leg.intermediateStops.isNotEmpty()) return@map leg
-            val ride = rideKey(leg)
-            val stops = pool.asSequence().flatMap { it.legs }.firstOrNull { it.intermediateStops.isNotEmpty() && rideKey(it) == ride }?.intermediateStops
-            if (stops == null) leg else leg.copy(intermediateStops = stops)
+            val donor = same.firstOrNull { fits(it, leg) } ?: other.firstOrNull { fits(it, leg) && abs(it.duration - leg.duration) <= 120 }
+            if (donor == null) leg else leg.copy(intermediateStops = donor.intermediateStops)
         }
         return if (legs == journey.legs) journey else journey.copy(legs = legs)
     }
+
+    private fun fits(donor: Leg, leg: Leg): Boolean =
+        donor.intermediateStops.isNotEmpty() && rideKey(donor) == rideKey(leg) &&
+            (leg.stopCount == null || leg.stopCount == donor.intermediateStops.size + 1)
 
     /** The line and the stations at each end, as TfL's notices are matched. */
     fun rideKey(leg: Leg): String =

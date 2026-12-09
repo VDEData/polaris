@@ -29,8 +29,10 @@ data class SearchState(
     val journeys: List<Journey> = emptyList(),
     /** TfL's reports on the network, checked against every source's journeys. */
     val network: NetworkStatus? = null,
+    /** TfL's status is still on its way: the search isn't over until it's in (or has failed). */
+    val checkingNetwork: Boolean = false,
 ) {
-    val isSearching: Boolean get() = statuses.values.any { it == ProviderStatus.Loading }
+    val isSearching: Boolean get() = checkingNetwork || statuses.values.any { it == ProviderStatus.Loading }
 }
 
 /** Which Android app is asking, for a Google key restricted to it. Neither value is a secret. */
@@ -123,11 +125,11 @@ class SearchModel(
         }
         // MapKit's transit estimate has no Android counterpart yet.
         statuses[ProviderID.apple] = ProviderStatus.Off("Not on Android")
-        write(mine) { SearchState(query = query, statuses = statuses.toMap()) }
-
-        val deep = settings.deepSearch
         // TfL's status is TfL's too: skipped with TfL, or while its saved key can't be read.
         val checksNetwork = settings.isEnabled(ProviderID.tfl) && !tflUnreadable
+        write(mine) { SearchState(query = query, statuses = statuses.toMap(), checkingNetwork = checksNetwork) }
+
+        val deep = settings.deepSearch
         val active = providers.filter { statuses[it.id] == ProviderStatus.Loading }
         coroutineScope {
             for (provider in active) {
@@ -145,8 +147,8 @@ class SearchModel(
             if (checksNetwork) {
                 launch {
                     // Without it the routes still show, just unchecked.
-                    val status = networkCache.status(http, tflKey) ?: return@launch
-                    write(mine) { publish(it.copy(network = status)) }
+                    val status = networkCache.status(http, tflKey)
+                    write(mine) { state -> (if (status == null) state else publish(state.copy(network = status))).copy(checkingNetwork = false) }
                 }
             }
         }

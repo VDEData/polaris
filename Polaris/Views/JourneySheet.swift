@@ -34,7 +34,7 @@ struct JourneySheet: View {
                     header
                 }
                 Itinerary(journey: journey, query: query, trip: trip, boardLeg: $boardLeg,
-                          notRunningShown: trip == nil && notRunningReason != nil)
+                          notRunningShown: trip == nil && Self.notRunning(journey, boards: boards) != nil)
                 if trip == nil {
                     foundBy
                     OpenInRow(query: query)
@@ -130,9 +130,17 @@ struct JourneySheet: View {
         }
     }
 
-    /// The route as a card, as Maps' Directions shows the one you picked, with Go under it.
+    /// The route as a card, as Maps' Directions shows the one you picked, with Go under it. It
+    /// reads the boards as they stand each time it ticks, so TfL's old word never stays certain.
     private var header: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        TimelineView(.periodic(from: .now, by: 20)) { context in
+            header(now: context.date)
+        }
+    }
+
+    private func header(now: Date) -> some View {
+        let notRunning = Self.notRunning(journey, boards: boards, now: now)
+        return VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(alignment: router.foldY != nil ? .center : .firstTextBaseline, spacing: 10) {
                     Text(journey.duration.minutesText)
@@ -147,7 +155,7 @@ struct JourneySheet: View {
                 }
                 JourneyMetrics(journey: journey)
                 if router.foldY == nil { LegStrip(legs: journey.legs) }
-                if let reason = notRunningReason {
+                if let reason = notRunning {
                     // TfL says a ride on it has no service: why, in TfL's words, and no time to leave.
                     Label {
                         Text("\(Text("Not running").fontWeight(.semibold)): \(reason)")
@@ -158,12 +166,10 @@ struct JourneySheet: View {
                     .foregroundStyle(Theme.warning)
                     .fixedSize(horizontal: false, vertical: true)
                 } else {
-                    TimelineView(.periodic(from: .now, by: 20)) { context in
-                        Label(Self.leaveText(journey, now: context.date), systemImage: "clock")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(leaveIsUrgent(context.date) ? Theme.warning : Theme.ink)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
+                    Label(Self.leaveText(journey, now: now), systemImage: "clock")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(leaveIsUrgent(now) ? Theme.warning : Theme.ink)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -173,7 +179,7 @@ struct JourneySheet: View {
 
             // The page's one prominent button, the full width, as Maps' place card has its own. None
             // for a route that isn't running: there's nothing to follow.
-            if notRunningReason == nil {
+            if notRunning == nil {
                 Button(action: start) {
                     Label("Go", systemImage: "location.north.fill")
                         .font(.headline)
@@ -186,17 +192,15 @@ struct JourneySheet: View {
         }
     }
 
-    /// TfL's reason a ride on this route has no service, if it has one.
-    private var notRunningReason: String? {
-        Self.notRunning(journey, boards: journey.transitLegs.map { departures.board($0)?.value })
-    }
+    /// Each ride's board, as loaded.
+    private var boards: [DepartureBoard?] { journey.transitLegs.map { departures.board($0)?.value } }
 
     /// TfL's reason a ride on the route has no service: from the route's own check, or from a ride's
-    /// board, whose trips come with their stops when the route's source gave none. The header, Go
-    /// and the board then all say the same.
-    nonisolated static func notRunning(_ journey: Journey, boards: [DepartureBoard?]) -> String? {
+    /// board as it reads at `now`, whose trips come with their stops when the route's source gave
+    /// none. The header, Go and the board then all say the same.
+    nonisolated static func notRunning(_ journey: Journey, boards: [DepartureBoard?], now: Date = .now) -> String? {
         if let closed = journey.notRunning { return closed.reason(firstSentence: true) }
-        return boards.lazy.compactMap { $0?.planned?.notRunning }.first
+        return boards.lazy.compactMap { $0?.asOf(now).planned?.notRunning }.first
     }
 
     /// When to set off. A walk all the way has no train to catch, so it never runs late: until its

@@ -151,6 +151,18 @@ struct NetworkStatus: Sendable {
         notices(for: leg).first { $0.severity == .closed }
     }
 
+    /// The same status without what it says about one station alone (shut, or part shut),
+    /// keeping any stretch of line it lists the station in.
+    func ignoringStation(_ name: String) -> NetworkStatus {
+        let key = Self.stationKey(name)
+        var status = self
+        status.stops.removeAll { stop in
+            let lower = stop.description.lowercased()
+            return stop.key == key && !lower.contains("no service") && !lower.contains("suspended")
+        }
+        return status
+    }
+
     /// The stretches a notice says have no service, each end with its alternatives:
     /// "no service between Surrey Quays and Clapham Junction / Battersea Park" is
     /// (["surrey quays"], ["clapham junction", "battersea park"]). Lower case, as written, except:

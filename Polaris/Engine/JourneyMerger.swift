@@ -32,18 +32,25 @@ enum JourneyMerger {
 
     /// Rides with no calling points (Google gives none) take them from another copy of the same
     /// ride, the same line between the same stations: the copies merged into it first, then the
-    /// same ride at another time. TfL's closures are checked against these stops, as a departure
-    /// board checks its trains', so the card says what the board will.
+    /// same ride at another time that takes as long. Either way it must call as often as the ride
+    /// says it does (`stopCount`), since a line can have two ways between the same stations. TfL's
+    /// closures are checked against these stops, as a departure board checks its trains', so the
+    /// card says what the board will.
     static func withStops(_ journey: Journey, from copies: [Journey]) -> Journey {
         var journey = journey
-        let pool = copies.filter { isSame(journey, $0) } + copies
+        let same = copies.filter { isSame(journey, $0) }.flatMap(\.legs)
+        let other = copies.flatMap(\.legs)
         for i in journey.legs.indices where journey.legs[i].mode.isTransit && journey.legs[i].intermediateStops.isEmpty {
-            let ride = rideKey(journey.legs[i])
-            if let stops = pool.lazy.flatMap(\.legs).first(where: { !$0.intermediateStops.isEmpty && rideKey($0) == ride })?.intermediateStops {
-                journey.legs[i].intermediateStops = stops
-            }
+            let leg = journey.legs[i]
+            let donor = same.first { fits($0, leg) } ?? other.first { fits($0, leg) && abs($0.duration - leg.duration) <= 120 }
+            if let donor { journey.legs[i].intermediateStops = donor.intermediateStops }
         }
         return journey
+    }
+
+    private static func fits(_ donor: Leg, _ leg: Leg) -> Bool {
+        !donor.intermediateStops.isEmpty && rideKey(donor) == rideKey(leg)
+            && (leg.stopCount == nil || leg.stopCount == donor.intermediateStops.count + 1)
     }
 
     /// The line and the stations at each end, as TfL's notices are matched.

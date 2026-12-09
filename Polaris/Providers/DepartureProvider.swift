@@ -74,14 +74,13 @@ struct DepartureProvider: Sendable {
     /// With `network`, a departure whose way to the stop off runs through a stretch TfL reports
     /// with no service is kept but marked not running (and cancelled, so no hint counts on it),
     /// while the status is fresh (`checked`, nil for just now). Older, the signal may be fixed: the
-    /// departure only carries when TfL said it wasn't running.
+    /// departure only carries when TfL said it wasn't running (`DepartureBoard.asOf`).
     static func parseBoard(_ data: Data, for leg: Leg, network: NetworkStatus? = nil, checked: Date? = nil, now: Date = .now) throws -> DepartureBoard {
         let response = try HTTP.decode(Response.self, from: data)
         let wantedLine = leg.line.map(Journey.normalise)
         var seen = Set<String>()
         var departures: [Departure] = []
         var alerts: [ServiceAlert] = []
-        let fresh = checked.map { SearchModel.isFresh(checked: $0, now: now) } ?? true
 
         for time in response.stopTimes where seen.insert(time.tripId ?? UUID().uuidString).inserted {
             guard var departure = departure(time) else { continue }
@@ -101,17 +100,15 @@ struct DepartureProvider: Sendable {
             } else if !sameLine {
                 continue
             }
-            if let network {
+            // One the feed cancels is cancelled whatever TfL says.
+            if let network, !departure.isCancelled {
                 let ride = Leg(mode: departure.mode, line: departure.line, fromName: departure.stopName, toName: toName,
                                departure: departure.expected, arrival: departure.arrivalThere ?? departure.expected,
                                intermediateStops: via)
                 if let closed = network.closure(for: ride) {
-                    if fresh {
-                        departure.isCancelled = true
-                        departure.notRunning = closed.reason(firstSentence: true)
-                    } else {
-                        departure.reportedClosed = checked
-                    }
+                    departure.isCancelled = true
+                    departure.notRunning = closed.reason(firstSentence: true)
+                    departure.reportedClosed = checked
                 }
             }
             departures.append(departure)
@@ -137,11 +134,12 @@ struct DepartureProvider: Sendable {
             departures: departures, plannedID: planned?.id,
             // Line news before station notices, which run long.
             alerts: alerts.sorted { ($0.detail?.count ?? 0) < ($1.detail?.count ?? 0) })
+            .asOf(now)
     }
 
-    /// With a fresh `network` (`checked`, nil for just now), departures TfL's closures stop at
-    /// this stop (a shut station, a stretch with no trains on the line here) are left out. Where
-    /// they're headed doesn't count: a train towards a shut terminus still runs to the stop before.
+    /// With a fresh `network` (`checked`, nil for just now), departures TfL's closures stop (a shut
+    /// station, a stretch with no service from here to where they're headed) are left out. A shut
+    /// station where they're headed doesn't count: the train still runs to the stop before.
     static func parseNearby(_ data: Data, around center: Coordinate, now: Date, network: NetworkStatus? = nil,
                             checked: Date? = nil) throws -> [NearbyLine] {
         let response = try HTTP.decode(Response.self, from: data)
@@ -150,9 +148,9 @@ struct DepartureProvider: Sendable {
         for time in response.stopTimes {
             guard let departure = departure(time), !departure.isCancelled,
                   departure.expected > now.addingTimeInterval(-30) else { continue }
-            if let marks, marks.closure(for: Leg(mode: departure.mode, line: departure.line, fromName: departure.stopName,
-                                                  toName: departure.stopName, departure: departure.expected,
-                                                  arrival: departure.expected)) != nil { continue }
+            if let marks, marks.ignoringStation(departure.headsign)
+                .closure(for: Leg(mode: departure.mode, line: departure.line, fromName: departure.stopName, toName: departure.headsign,
+                                  departure: departure.expected, arrival: departure.expected)) != nil { continue }
             let distance = departure.stopCoordinate.distance(to: center)
             let key = "\(departure.line)|\(departure.headsign)"
             if var group = groups[key] {

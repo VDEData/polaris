@@ -296,6 +296,18 @@ class RankingHonestyTest {
         assertTrue(merged.all { it.transitLegs[0].intermediateStops == throughStops })
     }
 
+    @Test fun stopsComeOnlyFromARideThatCallsAsOftenAndTakesAsLong() {
+        val google = acton(ProviderID.google, 0.0, emptyList())
+        val counted = google.copy(legs = listOf(google.legs[0].copy(stopCount = throughStops.size + 1)))
+        assertEquals(throughStops, JourneyMerger.merge(listOf(counted, acton(ProviderID.transitous, 1.0, throughStops)))[0].transitLegs[0].intermediateStops)
+        val other = google.copy(legs = listOf(google.legs[0].copy(stopCount = 9)))
+        assertTrue(JourneyMerger.merge(listOf(other, acton(ProviderID.transitous, 1.0, throughStops)))[0].transitLegs[0].intermediateStops.isEmpty())
+        val later = acton(ProviderID.transitous, 20.0, throughStops)
+        val slower = later.copy(arrival = later.arrival.plusSeconds(300), legs = listOf(later.legs[0].copy(arrival = later.legs[0].arrival.plusSeconds(300))))
+        val apart = JourneyMerger.merge(listOf(google, slower))
+        assertTrue(apart.first { it.sources.first().provider == ProviderID.google }.transitLegs[0].intermediateStops.isEmpty())
+    }
+
     @Test fun aStationInsideTheStretchIsEnough() {
         val description = "PICCADILLY LINE: No service between Rayners Lane and Uxbridge while we fix a signal failure."
         val stops = listOf("Uxbridge", "Hillingdon", "Ickenham", "Ruislip", "Ruislip Manor", "Eastcote").map {

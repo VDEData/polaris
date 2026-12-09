@@ -33,7 +33,8 @@ struct DepartureStrip: View {
     }
 
     private func content(_ board: DepartureBoard, now: Date) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let board = board.asOf(now)
+        return VStack(alignment: .leading, spacing: 6) {
             ViewThatFits(in: .horizontal) {
                 ticks(board, now: now, before: 2, after: 3)
                 ticks(board, now: now, before: 1, after: 3)
@@ -87,6 +88,7 @@ struct DepartureStrip: View {
 
     /// The cost of missing it, or the reward for running.
     func verdict(_ board: DepartureBoard, now: Date) -> (text: String, warn: Bool)? {
+        let board = board.asOf(now)
         guard let planned = board.planned else { return nil }
         let there = leg.toName.isEmpty ? "there" : leg.toName
         // Struck through and captioned "not running"; the reason is said once, above when the page
@@ -166,7 +168,7 @@ struct BoardSheet: View {
                             note("Nothing in the timetable stops at \(leg.toName) from here around \(leg.departure.clock).")
                         } else {
                             TimelineView(.periodic(from: .now, by: 20)) { context in
-                                rows(board, now: context.date)
+                                rows(board.asOf(context.date), now: context.date)
                             }
                             .onAppear {
                                 if let id = board.plannedID { reader.scrollTo(id, anchor: .center) }

@@ -21,7 +21,11 @@ final class DepartureStore {
 
     static let freshFor: TimeInterval = 60
 
-    func board(_ leg: Leg) -> Loadable<DepartureBoard>? { boards[leg.id] }
+    /// The ride's board as it reads now (`DepartureBoard.asOf`).
+    func board(_ leg: Leg) -> Loadable<DepartureBoard>? {
+        if case .loaded(let board)? = boards[leg.id] { return .loaded(board.asOf(.now)) }
+        return boards[leg.id]
+    }
 
     func load(_ leg: Leg, force: Bool = false) async {
         guard leg.mode.isTransit, leg.start != nil else { return }

@@ -91,6 +91,8 @@ final class SearchModel {
 
     func search(_ query: JourneyQuery, settings: AppSettings) {
         task?.cancel()
+        // The cancelled search's status check won't clear it.
+        checkingNetwork = false
         self.query = query
         found = []
         journeys = []
