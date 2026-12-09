@@ -32,14 +32,15 @@ struct GuidanceBanner: View {
                     .fixedSize(horizontal: false, vertical: true)
                 Text(banner.detail)
                     .font(.headline)
-                    .lineLimit(router.isNarrow ? 3 : 2)
+                    // The platform comes last: whole at the larger sizes too.
+                    .lineLimit(typeSize.isAccessibilitySize ? 4 : router.isNarrow ? 3 : 2)
                 if let offer = trip.offerMessage {
                     // A faster way takes the last line, in blue: the whole line where it fits, the
                     // gain and the time where the banner is narrow (beside the cover's clock).
                     ViewThatFits(in: .horizontal) {
                         Label(offer.short, systemImage: "sparkle").fixedSize()
                         Label(offer.compact, systemImage: "sparkle").fixedSize()
-                        Label(offer.compact, systemImage: "sparkle").lineLimit(1).minimumScaleFactor(0.8)
+                        Label(offer.compact, systemImage: "sparkle").fixedSize(horizontal: false, vertical: true)
                     }
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(Theme.tint)
@@ -111,6 +112,7 @@ struct LiveGuide: View {
     var onSettings: () -> Void
     var onEnd: () -> Void
     @Environment(Router.self) private var router
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         let card = trip.card
@@ -142,7 +144,7 @@ struct LiveGuide: View {
 
             // Street directions for a walk outside; a change inside a station has none worth giving.
             if !trip.leg.mode.isTransit, !trip.arrived, !trip.isUpcoming, !trip.isChange(at: trip.legIndex),
-               let walk = trip.walk, !walk.steps.isEmpty {
+               let walk = trip.walkDirections, !walk.steps.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Walking directions").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
                     WalkSteps(state: .loaded(walk))
@@ -165,6 +167,11 @@ struct LiveGuide: View {
 
     private func raise() {
         guard router.foldX == nil else { return }
+        // At the largest text sizes half the screen doesn't hold the card and its buttons.
+        if typeSize.isAccessibilitySize {
+            if router.detent != .large { router.settle(.large) }
+            return
+        }
         if router.detent == Router.low || (router.detent == router.goRest && (router.restHeight ?? .infinity) < 300) {
             router.settle(.medium)
         }
@@ -255,11 +262,7 @@ private struct GoCardView: View {
                 }
                 .fixedSize(horizontal: false, vertical: true)
             } icon: {
-                if card.tone == .done {
-                    FractalStar(size: 20)
-                } else {
-                    Image(systemName: card.symbol).foregroundStyle(tint)
-                }
+                Image(systemName: card.symbol).foregroundStyle(tint)
             }
             if !card.actions.isEmpty {
                 // Side by side where they fit, stacked at the largest text sizes.
@@ -299,7 +302,6 @@ private struct GoCardView: View {
         case .calm: Theme.tint
         case .good: Theme.live
         case .warning: Theme.warning
-        case .done: Theme.goldInk
         }
     }
 }
@@ -311,6 +313,7 @@ struct LiveGuideHeader: View {
     var trip: LiveTrip
     var onSettings: () -> Void
     var onEnd: () -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
@@ -318,7 +321,8 @@ struct LiveGuideHeader: View {
                 Text(trip.headerTitle)
                     .font(.title.weight(.semibold))
                     .monospacedDigit()
-                    .lineLimit(2)
+                    // "Arrive tomorrow 07:20" beside the buttons takes three at the largest sizes.
+                    .lineLimit(typeSize.isAccessibilitySize ? 3 : 2)
                     .minimumScaleFactor(0.8)
                     .contentTransition(.numericText())
                     .accessibilityAddTraits(.isHeader)
@@ -361,7 +365,7 @@ struct LiveGuideHeader: View {
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .monospacedDigit()
-                .lineLimit(3)
+                .lineLimit(typeSize.isAccessibilitySize ? 5 : 3)
                 .minimumScaleFactor(0.85)
         }
         // Keyed to the title as shown: a walk moves the estimate by seconds every tick.

@@ -43,7 +43,7 @@ struct GoBanner: Equatable {
 /// The one card under Go's header: what matters now, said once.
 struct GoCard: Equatable {
     enum Tone: Equatable {
-        case calm, good, warning, done
+        case calm, good, warning
     }
 
     /// Buttons on the card itself.
@@ -59,9 +59,6 @@ struct GoCard: Equatable {
     var symbol: String
     var tone: Tone
     var actions: [Action] = []
-
-    /// Worth showing over a passing reply from "Find a faster way".
-    var leads: Bool { tone == .warning || tone == .done || !actions.isEmpty }
 }
 
 /// How Go says times and places.
@@ -104,6 +101,11 @@ enum GoWords {
         text.replacingOccurrences(of: "The destination", with: place)
             .replacingOccurrences(of: "the destination", with: place)
             .replacingOccurrences(of: "Proceed to the route", with: "Head for the route")
+    }
+
+    /// A number and the unit after it ("46 min", "170 m", "1.2 km") joined by a no-break space.
+    static func keepingUnits(_ text: String) -> String {
+        text.replacingOccurrences(of: #"(\d) (min|m|km)\b"#, with: "$1\u{00A0}$2", options: .regularExpression)
     }
 
     /// "2 min early", "on time", "4 min late": an arrival against the plan's.
@@ -217,7 +219,7 @@ extension LiveTrip {
             break
         }
         // On foot.
-        let place = nextRide?.fromName ?? query.destination.name
+        let place = walkingTo
         if let guidance, let instruction = guidance.instruction {
             // As Maps' banner: the turn in large type, how far under it.
             return GoBanner(icon: .maneuver(instruction), headline: .text(GoWords.instruction(instruction, place: place)),
@@ -281,6 +283,17 @@ extension LiveTrip {
         return "Then \(Replan.ride(next))\(when)" + (platform(for: next).map { ", \(next.standing(at: $0))" } ?? "")
     }
 
+    /// Where the walk you're on ends, as the banner and the directions name it.
+    var walkingTo: String { nextRide?.fromName ?? query.destination.name }
+
+    /// The walk's turn-by-turn, with MapKit's "the destination" named.
+    var walkDirections: WalkRoute? {
+        guard var walk else { return nil }
+        let place = walkingTo
+        walk.steps = walk.steps.map { WalkRoute.Step(instruction: GoWords.instruction($0.instruction, place: place), distance: $0.distance) }
+        return walk
+    }
+
     // MARK: Header
 
     var headerTitle: String {
@@ -293,8 +306,11 @@ extension LiveTrip {
         }
     }
 
-    /// Where to, how long is left, and the walk still ahead when on foot.
-    var headerDetail: String {
+    /// Where to, how long is left, and the walk still ahead when on foot. Each number stays on
+    /// the line with its unit when the header wraps ("46 min", "170 m").
+    var headerDetail: String { GoWords.keepingUnits(headerParts) }
+
+    private var headerParts: String {
         let destination = query.destination.name
         switch phase {
         case .arrived:
@@ -315,10 +331,8 @@ extension LiveTrip {
     var card: GoCard? {
         switch phase {
         case .arrived:
-            let at = arrivedAt ?? eta
-            return GoCard(title: "You're at \(query.destination.name)",
-                          detail: "Arrived \(at.clock), \(GoWords.againstPlan(at, planned: journey.arrival)).",
-                          symbol: "mappin.and.ellipse", tone: .done)
+            // The header, its Done and the banner say it all.
+            return nil
         case .upcoming:
             return upcomingCard
         case .waiting:

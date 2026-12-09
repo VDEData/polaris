@@ -509,7 +509,43 @@ final class LiveTrip {
                 try? await Task.sleep(for: .seconds(2))
             }
         }
+        #if DEBUG
+        // `-demoStage`: after the demo's own start has finished (it gets on the Bakerloo).
+        if Demo.offline, ReplanDemo.stage != nil {
+            Task { [weak self] in if let self { ReplanDemo.apply(to: self) } }
+        }
+        #endif
     }
+
+    #if DEBUG
+    /// Debug only (`-demoStage`): Go as it would be at `index`, with these rides got on (when),
+    /// for checking each state's screens without walking the trip.
+    func stage(leg index: Int, boarded rides: [Int: Date] = [:], saidMissed: Bool = false, arrived: Bool = false) {
+        replanTask?.cancel()
+        replanTask = nil
+        replan = .idle
+        replanWatch = Replan.Watch()
+        lastReplanEvent = nil
+        now = clock()
+        log = TripLog(began: now)
+        for passed in 0..<index { log.ended[passed] = journey.legs[passed].arrival }
+        legIndex = index
+        gone = nil
+        missedSaid = nil
+        walk = nil
+        walkProgress = nil
+        lastRoute = nil
+        detector.reset()
+        if !leg.mode.isTransit { walk = WalkRouter.fallback(for: leg) }
+        for (ride, at) in rides.sorted(by: { $0.key < $1.key }) { recordBoarding(ride, at: at) }
+        retime()
+        waitingFor = leg.mode.isTransit && !boarded
+            ? Waited(leg: index, departure: plannedRideDeparture, serviceID: rawBoard(for: leg)?.planned?.id) : nil
+        watchDeparture()
+        if saidMissed { missedSaid = gone }
+        if arrived { arrive() } else { publish() }
+    }
+    #endif
 
     func stop() {
         tick?.cancel()

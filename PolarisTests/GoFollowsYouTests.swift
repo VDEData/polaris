@@ -332,7 +332,7 @@ struct GoFollowsYouTests {
 
     /// At One Canada Square: arrived, said once, with Done. Nothing more is alerted, and the Lock
     /// Screen says the same.
-    @Test func arrivingEndsTheTrip() throws {
+    @Test func arrivingEndsTheTrip() {
         let journey = T.bakerloo
         let drive = T.Drive(journey, at: Self.at("06:38:00"), boards: T.bakerlooBoards(journey), fix: T.paddington)
         let trip = drive.trip!
@@ -350,10 +350,8 @@ struct GoFollowsYouTests {
         #expect(trip.arrivedAt == Self.at("07:19:00"))
         #expect(Self.headline(trip) == "You've arrived")
         #expect(trip.headerTitle == "Arrived 07:19")
-        let card = try #require(trip.card)
-        #expect(card.title == "You're at One Canada Square")
-        #expect(card.detail == "Arrived 07:19, 1 min early.")
-        #expect(card.actions.isEmpty && card.tone == .done)
+        #expect(trip.headerDetail == "One Canada Square · 1\u{00A0}min early")
+        #expect(trip.card == nil)
         #expect(trip.manualStep == nil)
         #expect(drive.alerts.pending.isEmpty)
         let state = trip.activityState()
@@ -382,7 +380,7 @@ struct GoFollowsYouTests {
         #expect(!trip.arrived)
         #expect(trip.manualStep == .here)
         trip.take(.here)
-        #expect(trip.arrived && trip.card?.tone == .done)
+        #expect(trip.arrived && trip.phase == .arrived)
     }
 
     // MARK: Set for later
@@ -398,7 +396,7 @@ struct GoFollowsYouTests {
         #expect(Self.headline(trip) == "Tomorrow 06:41")
         #expect(trip.banner.detail == "Bakerloo leaves towards Elephant & Castle, \(Self.platform3)")
         #expect(trip.headerTitle == "Arrive tomorrow 07:20")
-        #expect(trip.headerDetail == "One Canada Square · 46 min journey")
+        #expect(trip.headerDetail == "One Canada Square · 46\u{00A0}min journey")
         let card = try #require(trip.card)
         #expect(card.title == "Leave tomorrow at 06:34")
         #expect(card.detail == "Walk 5 min to Paddington for the 06:41 Bakerloo.")
@@ -420,6 +418,7 @@ struct GoFollowsYouTests {
         let jubilee = T.bakerloo.legs[3]
         #expect(GoWords.service(jubilee) == "the Jubilee line")
         #expect(GoWords.instruction("The destination is on your left", place: "Liverpool Street") == "Liverpool Street is on your left")
+        #expect(GoWords.keepingUnits("50 min to go · 170 m walk · 1.2 km") == "50\u{00A0}min to go · 170\u{00A0}m walk · 1.2\u{00A0}km")
         #expect(GoWords.againstPlan(now, planned: now.addingTimeInterval(120)) == "2 min early")
         #expect(GoWords.againstPlan(now, planned: now) == "on time")
     }
