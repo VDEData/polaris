@@ -62,9 +62,41 @@ struct PlaceSuggestionsTests {
         #expect(Self.describe(rows) == ["S:940GZZLUERB", "S:940GZZLUERC", "P:Edgware Road|London"])
     }
 
-    @Test func stratfordKeepsLondonsStationsAndDropsTheFarOnes() throws {
-        let rows = PlaceSuggestions.rows(query: "Stratford", stations: try Self.stations("stratford"), items: [])
-        #expect(Self.describe(rows) == ["S:910GSTFD", "S:940GZZLUSTD", "S:940GZZDLSTD", "S:940GZZDLSHS", "S:940GZZDLSIT"])
+    /// Battersea Power Station is a station and a place. The station row is the station, Apple's
+    /// row for the place stays, and Apple's own row for the station goes.
+    @Test(arguments: ["battersea power", "Battersea Power Station"])
+    func batterseaPowerStationIsAStationAndAPlace(query: String) throws {
+        let stations = try StationSearch.parse(Data(StationSearchTests.battersea.utf8))
+        let items = [Item(title: "Battersea Power Station", subtitle: "Circus Road West, London"),
+                     Item(title: "Battersea Power Station Underground Station", subtitle: "Battersea Park Road, London")]
+        let rows = PlaceSuggestions.rows(query: query, stations: stations, items: items)
+        #expect(Self.describe(rows) == ["S:940GZZBPSUST", "P:Battersea Power Station|Circus Road West, London"])
+    }
+
+    /// The three stations called just Stratford, one interchange in London.
+    static let stratfords: Set = ["910GSTFD", "940GZZLUSTD", "940GZZDLSTD"]
+
+    /// "Stratford" finds nine stations: the three called Stratford first, nearest first, then the
+    /// nearest of the rest. Five fit, so one of London's six goes: the farthest from you.
+    @Test func stratfordKeepsTheNearestOfTheRest() throws {
+        let stations = try Self.stations("stratford")
+        func ids(near here: Coordinate) -> [String] {
+            PlaceSuggestions.rows(query: "Stratford", stations: stations, items: [], near: here)
+                .compactMap { if case .station(let station) = $0 { station.id } else { nil } }
+        }
+        // From Russell Square both Stratford Internationals stay, and High Street, farthest, goes.
+        let central = ids(near: .init(latitude: 51.5230, longitude: -0.1246))
+        #expect(Set(central.prefix(3)) == Self.stratfords)
+        #expect(Array(central.dropFirst(3)) == ["940GZZDLSIT", "910GSTFODOM"])
+        // Beside Stratford: High Street and Stratford International's rail station; its DLR
+        // station, 77 m further, goes.
+        let beside = ids(near: .init(latitude: 51.5419, longitude: -0.0034))
+        #expect(beside == ["910GSTFD", "940GZZLUSTD", "940GZZDLSTD", "940GZZDLSHS", "910GSTFODOM"])
+        // In Stratford-upon-Avon its own two stations follow London's three. Fenny Stratford,
+        // between the two, never makes the five.
+        let warwickshire = ids(near: .init(latitude: 52.1917, longitude: -1.7073))
+        #expect(Set(warwickshire.prefix(3)) == Self.stratfords)
+        #expect(Array(warwickshire.dropFirst(3)) == ["910GSOAV", "910GSOAVPWY"])
     }
 
     @Test func nearerStationsComeFirstAmongEqualMatches() throws {
@@ -128,6 +160,9 @@ struct PlaceSuggestionsTests {
         #expect(PlaceSuggestions.match("King's Cross St. Pancras", "pancras") == .wordStart)
         #expect(PlaceSuggestions.match("Felixstowe", "tow") == .elsewhere)
         #expect(PlaceSuggestions.match("Paddington", "pa") == .elsewhere)
+        // "Station" is left out of what's typed, so it is left out of the name too.
+        #expect(PlaceSuggestions.match("Battersea Power Station", "battersea power") == .exact)
+        #expect(PlaceSuggestions.match("Battersea Power Station", "Battersea Power Station") == .exact)
     }
 
     @Test func applesStationTitlesAsStationKeys() {
@@ -135,6 +170,11 @@ struct PlaceSuggestionsTests {
         #expect(!PlaceSuggestions.isStation("Paddington Bear Statue"))
         #expect(PlaceSuggestions.stationKey("London Paddington Station") == "paddington")
         #expect(PlaceSuggestions.stationKey("Edgware Road (Bakerloo) Underground Station") == "edgware road")
+        #expect(PlaceSuggestions.stationKey("Paddington Underground Station") == "paddington")
+        #expect(PlaceSuggestions.stationKey("Canary Wharf DLR") == "canary wharf")
+        // One ending: Apple's station row keys to the station, its row for the place doesn't.
+        #expect(PlaceSuggestions.stationKey("Battersea Power Station Underground Station") == "battersea power station")
+        #expect(PlaceSuggestions.stationKey("Battersea Power Station") == "battersea power")
     }
 
     @Test func rowIdsAreUnique() throws {

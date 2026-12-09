@@ -51,6 +51,24 @@ struct StationSearchTests {
         #expect(paddington.subtitle == "Rail station · Elizabeth line")
     }
 
+    /// TfL's answer for "battersea power", as it came (no key).
+    static let battersea = #"""
+    {"matches":[{"id":"940GZZBPSUST","name":"Battersea Power Station Underground Station","lat":51.479932,"lon":-0.142142,"modes":["tube"],"icsId":"1002195"}]}
+    """#
+
+    /// One ending comes off TfL's name, not two: Battersea Power Station keeps its "Station".
+    @Test func onlyOneEndingComesOffAName() throws {
+        let stations = try StationSearch.parse(Data(Self.battersea.utf8))
+        #expect(stations.map(\.name) == ["Battersea Power Station"])
+        #expect(stations.first?.place.subtitle == "Underground station · Northern")
+        #expect(StationSearch.cleanName("Battersea Power Station Underground Station") == "Battersea Power Station")
+        #expect(StationSearch.cleanName("Canary Wharf DLR Station") == "Canary Wharf")
+        #expect(StationSearch.cleanName("Stratford (London) Rail Station") == "Stratford (London)")
+        #expect(StationSearch.cleanName("Paddington (H&C Line)-Underground") == "Paddington (H&C Line)")
+        #expect(StationSearch.cleanName("Wimbledon Tram Stop") == "Wimbledon")
+        #expect(StationSearch.cleanName("Canary Wharf") == "Canary Wharf")
+    }
+
     @Test func stationsUnknownToTheTableStillGetTheirMode() {
         let lines = StationSearch.lines(id: "940GZZLUNEW", name: "New Underground Station", modes: ["tube", "overground"])
         #expect(lines.map(\.name) == ["Underground", "Overground"])
@@ -104,8 +122,111 @@ struct StationSearchTests {
         #expect(try #require(StationSearch.request("a/b", appKey: nil)?.url?.absoluteString).contains("/StopPoint/Search/a%2Fb?"))
     }
 
-    @Test func aShortQueryAsksNothing() async {
-        #expect(await StationSearch.stations(matching: "pa", appKey: nil).isEmpty)
-        #expect(StationSearch.isCached("pa"))
+    @Test func aShortQueryAsksNothing() async throws {
+        let tfl = try FakeTfL()
+        let finder = StationSearch.Finder { try await tfl.answer($0) }
+        #expect(await finder.stations(matching: "pa", appKey: nil).isEmpty)
+        #expect(finder.isCached("pa"))
+        #expect(await tfl.count == 0)
+    }
+
+    // MARK: Requests
+
+    /// Typing "canary wharf" a letter at a time, each letter cutting off the last, asks once.
+    @Test func typingAsksOnceWhenItPauses() async throws {
+        let tfl = try FakeTfL()
+        let finder = StationSearch.Finder { try await tfl.answer($0) }
+        var typing: Task<[StationSearch.Station]?, Never>?
+        for text in ["can", "cana", "canar", "canary", "canary ", "canary w", "canary wh", "canary wha", "canary whar", "canary wharf"] {
+            typing?.cancel()
+            typing = Task { await finder.settled(text, appKey: nil, pause: .milliseconds(100)) }
+        }
+        let found = await typing?.value
+        #expect(found?.count == 3)
+        #expect(await tfl.count == 1)
+        #expect(await tfl.paths == ["/StopPoint/Search/canary wharf"])
+    }
+
+    /// The same station asked for again, however it is written, comes from memory.
+    @Test func theSameQueryAgainAsksNothing() async throws {
+        let tfl = try FakeTfL()
+        let finder = StationSearch.Finder { try await tfl.answer($0) }
+        #expect(await finder.stations(matching: "canary wharf", appKey: nil).count == 3)
+        #expect(finder.isCached("Canary Wharf station "))
+        #expect(await finder.settled("Canary Wharf station ", appKey: nil, pause: .seconds(60))?.count == 3)
+        #expect(await finder.stations(matching: "canary  wharf", appKey: nil).count == 3)
+        #expect(await tfl.count == 1)
+    }
+
+    /// Typing on after a request went out ("canary wharf", then " station") cancels the view's
+    /// task. The answer still arrives and is kept, so coming back to the same query asks nothing.
+    @Test func aRequestCutOffByTypingStillFillsTheCache() async throws {
+        let tfl = try FakeTfL(holding: true)
+        let finder = StationSearch.Finder { try await tfl.answer($0) }
+        let typing = Task { await finder.stations(matching: "canary wharf", appKey: nil) }
+        while await tfl.count == 0 { await Task.yield() }
+        typing.cancel()
+        await tfl.release()
+        _ = await typing.value
+        #expect(await finder.stations(matching: "Canary Wharf station", appKey: nil).count == 3)
+        #expect(await tfl.count == 1)
+    }
+
+    /// A second search for a query already being asked waits for that answer.
+    @Test func twoSearchesForOneQueryShareTheRequest() async throws {
+        let tfl = try FakeTfL(holding: true)
+        let finder = StationSearch.Finder { try await tfl.answer($0) }
+        let first = Task { await finder.stations(matching: "canary wharf", appKey: nil) }
+        while await tfl.count == 0 { await Task.yield() }
+        let second = Task { await finder.stations(matching: "Canary Wharf station", appKey: nil) }
+        for _ in 0..<20 { await Task.yield() }
+        #expect(finder.isCached("canary wharf"))
+        await tfl.release()
+        #expect(await first.value.count == 3)
+        #expect(await second.value.count == 3)
+        #expect(await tfl.count == 1)
+    }
+
+    /// A failed request isn't kept: the same query asks again.
+    @Test func aFailureIsNoStationsAndAsksAgainLater() async throws {
+        let tfl = try FakeTfL(failing: true)
+        let finder = StationSearch.Finder { try await tfl.answer($0) }
+        #expect(await finder.stations(matching: "canary wharf", appKey: nil).isEmpty)
+        #expect(!finder.isCached("canary wharf"))
+        #expect(await finder.stations(matching: "canary wharf", appKey: nil).isEmpty)
+        #expect(await tfl.count == 2)
+    }
+}
+
+/// TfL's place search, offline: answers with the recorded Canary Wharf search, counts the
+/// requests, and can hold them until released. A held request whose task is cancelled fails,
+/// as URLSession's does.
+actor FakeTfL {
+    private(set) var paths: [String] = []
+    private var holding: Bool
+    private let failing: Bool
+    private var held: [CheckedContinuation<Void, Never>] = []
+    private let recorded: Data
+
+    init(holding: Bool = false, failing: Bool = false) throws {
+        self.holding = holding
+        self.failing = failing
+        recorded = try ProviderParsingTests.fixture("tfl-stop-search-canary-wharf")
+    }
+
+    var count: Int { paths.count }
+
+    func answer(_ request: URLRequest) async throws -> Data {
+        paths.append(request.url?.path ?? "")
+        if holding { await withCheckedContinuation { held.append($0) } }
+        try Task.checkCancellation()
+        if failing { throw ProviderError.http(429) }
+        return recorded
+    }
+
+    func release() {
+        holding = false
+        held.forEach { $0.resume() }
+        held = []
     }
 }

@@ -17,14 +17,24 @@ struct PlaceStoreTests {
     static let tower = Place(name: "Tower of London", subtitle: "London EC3N",
                              coordinate: .init(latitude: 51.5081, longitude: -0.0759))
 
+    /// Results' From and To fields pick through place search: each pick is used and becomes a recent.
     @Test func fromAndToPicksAreRemembered() throws {
         let places = try Self.store()
-        // Where to, then To changed on Results, then From changed: all three are recents.
         let kingsCross = Place(name: "King's Cross", coordinate: .init(latitude: 51.5308, longitude: -0.1238))
-        places.remember(Self.museum)
-        places.remember(Self.tower)
-        places.remember(kingsCross)
-        #expect(places.recents.map(\.name) == ["King's Cross", "Tower of London", "The British Museum"])
+        var from: Place?, to: Place?
+        PlaceSearchView.pick(Self.tower, into: places) { to = $0 }
+        PlaceSearchView.pick(kingsCross, into: places) { from = $0 }
+        #expect(to == Self.tower)
+        #expect(from == kingsCross)
+        #expect(places.recents.map(\.name) == ["King's Cross", "Tower of London"])
+    }
+
+    /// Set Home picks through place search too: the place becomes Home, not a recent.
+    @Test func aPlaceSetAsHomeIsNotARecent() throws {
+        let places = try Self.store()
+        PlaceSearchView.pick(Self.museum, into: places) { places.home = $0 }
+        #expect(places.home == Self.museum)
+        #expect(places.recents.isEmpty)
     }
 
     @Test func thePlacePickedAgainMovesToTheTop() throws {
@@ -47,6 +57,50 @@ struct PlaceStoreTests {
         stations.forEach(places.remember)
         #expect(places.recents.count == 3)
         #expect(places.recents.compactMap { $0.lines?.first?.name } == ["DLR", "Elizabeth line", "Jubilee"])
+    }
+
+    static func stratford(_ id: String) throws -> Place {
+        try #require(StationSearchTests.stations("stratford").first { $0.id == id }).place
+    }
+
+    /// One name, a few metres apart: Stratford's Underground, DLR and rail stations are 10 to 13 m
+    /// from each other, and Stratford International's DLR and rail stations 77 m. Each stays.
+    @Test func stratfordsStationsStaySeparate() throws {
+        let places = try Self.store()
+        let picks = ["940GZZLUSTD", "940GZZDLSTD", "910GSTFD", "940GZZDLSIT", "910GSTFODOM"]
+        for id in picks { places.remember(try Self.stratford(id)) }
+        #expect(places.recents.count == 5)
+        #expect(places.recents.map(\.name) == ["Stratford International", "Stratford International", "Stratford (London)", "Stratford", "Stratford"])
+        #expect(places.recents.map { $0.lines?.first?.name } == ["Rail", "DLR", "Elizabeth line", "DLR", "Central"])
+    }
+
+    /// Stations saved before they kept their id are told apart by their lines.
+    @Test func stationsSavedWithoutAnIdGoByTheirLines() throws {
+        let places = try Self.store()
+        var underground = try Self.stratford("940GZZLUSTD"), dlr = try Self.stratford("940GZZDLSTD")
+        underground.stationId = nil
+        dlr.stationId = nil
+        places.remember(underground)
+        places.remember(dlr)
+        #expect(places.recents.map { $0.lines?.first?.name } == ["DLR", "Central"])
+    }
+
+    /// The same station picked twice from search is one recent.
+    @Test func theSameStationPickedAgainIsOneRecent() throws {
+        let places = try Self.store()
+        places.remember(try Self.stratford("940GZZDLSTD"))
+        places.remember(try Self.stratford("940GZZLUSTD"))
+        places.remember(try Self.stratford("940GZZDLSTD"))
+        #expect(places.recents.map { $0.lines?.first?.name } == ["DLR", "Central"])
+    }
+
+    /// Stratford Underground as Home doesn't stop Stratford DLR, 13 m away, becoming a recent.
+    @Test func aStationAtHomeDoesNotHideItsNeighbour() throws {
+        let places = try Self.store()
+        places.home = try Self.stratford("940GZZLUSTD")
+        places.remember(try Self.stratford("940GZZDLSTD"))
+        places.remember(try Self.stratford("940GZZLUSTD"))
+        #expect(places.recents.map { $0.lines?.first?.name } == ["DLR"])
     }
 
     @Test func eightAtMost() throws {
@@ -79,6 +133,7 @@ struct PlaceStoreTests {
         let reopened = PlaceStore(defaults: defaults)
         #expect(reopened.recents.map(\.name) == ["Canary Wharf"])
         #expect(reopened.recents.first?.lines == jubilee.lines)
+        #expect(reopened.recents.first?.stationId == "940GZZLUCYF")
     }
 
     /// Recents saved before stations had lines still load.

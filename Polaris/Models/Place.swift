@@ -54,6 +54,9 @@ struct Place: Codable, Hashable, Sendable, Identifiable {
     /// A station's lines, as search showed them, so a saved Canary Wharf still says which one.
     /// Optional: places saved before stations had lines decode without it.
     var lines: [Line]?
+    /// TfL's id for a station picked from search ("940GZZLUSTD"), so two stations of one name a
+    /// few metres apart (Stratford's Underground and DLR) stay two places. Optional, as `lines`.
+    var stationId: String?
 
     /// One line (or kind of train) calling at a station: "Jubilee" on the Underground, "DLR".
     struct Line: Codable, Hashable, Sendable {

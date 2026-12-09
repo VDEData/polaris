@@ -53,15 +53,16 @@ enum PlaceSuggestions {
 
     /// How a station's name matches what's typed: "Paddington" is exact for "paddington"
     /// (and so is "London Paddington"), "Stratford High Street" starts a word, "Felixstowe"
-    /// only contains "tow".
+    /// only contains "tow". Words like "station" are left out of both, so "Battersea Power
+    /// Station" is exact for "battersea power".
     @MainActor
     static func match(_ name: String, _ query: String) -> Match {
         guard let query = StationSearch.query(from: query) else { return .elsewhere }
         let wanted = key(query)
-        var names = [key(name)]
+        let words = key(name).split(separator: " ").map(String.init).filter { !StationSearch.transitWords.contains($0) }
+        var names = [words.joined(separator: " ")]
         if names[0].hasPrefix("london ") { names.append(String(names[0].dropFirst(7))) }
         if names.contains(wanted) { return .exact }
-        let words = key(name).split(separator: " ").map(String.init)
         for start in words.indices where words[start...].joined(separator: " ").hasPrefix(wanted) { return .wordStart }
         return .elsewhere
     }
@@ -120,12 +121,20 @@ enum PlaceSuggestions {
     }
 
     /// An Apple station title as a station row's key: "London Paddington Station" → "paddington".
+    /// One ending comes off, as from TfL's names: "Battersea Power Station Underground Station"
+    /// is the station, "Battersea Power Station" the place.
     static func stationKey(_ title: String) -> String {
-        var words = key(title).split(separator: " ").map(String.init)
-        while let last = words.last, ["station", "underground", "dlr", "overground", "tube", "rail", "railway"].contains(last) { words.removeLast() }
-        if words.first == "london", words.count > 1 { words.removeFirst() }
-        return words.joined(separator: " ")
+        var name = key(title)
+        if let ending = stationEndings.first(where: { name.hasSuffix(" " + $0) }) { name.removeLast(ending.count + 1) }
+        if name.hasPrefix("london ") { name.removeFirst(7) }
+        return name
     }
+
+    /// How Apple ends a station's name, longest first: "underground station" before "station".
+    static let stationEndings: [String] = {
+        let kinds = ["underground", "overground", "dlr", "tube", "rail", "railway", "elizabeth line"]
+        return kinds.map { "\($0) station" } + ["station"] + kinds
+    }()
 
     private static func same(_ a: Item, _ b: Item) -> Bool {
         a.title.trimmingCharacters(in: .whitespaces).caseInsensitiveCompare(b.title.trimmingCharacters(in: .whitespaces)) == .orderedSame

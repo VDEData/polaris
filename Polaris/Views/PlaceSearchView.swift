@@ -208,12 +208,7 @@ struct PlaceSearchView: View {
             stationsQuery = nil
             return
         }
-        if !StationSearch.isCached(text) {
-            try? await Task.sleep(for: .milliseconds(400))
-            guard !Task.isCancelled else { return }
-        }
-        let found = await StationSearch.stations(matching: text, appKey: settings?.tflKey)
-        guard !Task.isCancelled else { return }
+        guard let found = await StationSearch.settled(text, appKey: settings?.tflKey) else { return }
         stations = found
         stationsQuery = query
     }
@@ -322,11 +317,16 @@ struct PlaceSearchView: View {
     /// still says which Stratford instead of stopping at "Stratfor...".
     private var titleLines: Int { typeSize.isAccessibilitySize ? 3 : 1 }
 
-    /// Every place picked here, for From and To as much as Where to, goes to Recents.
     private func pick(_ place: Place) {
+        Self.pick(place, into: places, onPick: onPick)
+        dismiss(or: paneClose)
+    }
+
+    /// Every place picked here, for From and To as much as Where to, goes to Recents. The pick
+    /// is handed on first, so a place just set as Home or Work isn't also a recent.
+    static func pick(_ place: Place, into places: PlaceStore, onPick: (Place) -> Void) {
         onPick(place)
         places.remember(place)
-        dismiss(or: paneClose)
     }
 }
 

@@ -33,10 +33,13 @@ final class PlaceStore {
 
     /// One place however it was found: the same name within 100 m (Apple's suggestion and its
     /// map item spell the address differently), or exactly the same spot under another name.
-    /// Two stations of one name stay apart: Canary Wharf's Jubilee and Elizabeth line stations
-    /// are 300 m apart.
+    /// Stations go by their TfL id first, then by their lines: Stratford's Underground and DLR
+    /// stations share a name 13 m apart and are still two places.
     nonisolated static func same(_ a: Place, _ b: Place?) -> Bool {
         guard let b else { return false }
+        if let one = a.stationId, let other = b.stationId { return one == other }
+        // Saved before stations kept their id: other lines, another station.
+        if let one = a.lines, let other = b.lines, one != other { return false }
         let metres = a.coordinate.distance(to: b.coordinate)
         if metres < 2 { return true }
         return metres < 100 && a.name.caseInsensitiveCompare(b.name) == .orderedSame
