@@ -241,7 +241,7 @@ class SettingsViewModel(
      * saved state, as it was on the one-page Settings; the token never is, and is never printed.
      */
     class ServerDraft internal constructor(private val handle: SavedStateHandle) {
-        /** The address typed, or null while nothing has been typed (the field shows the saved one). */
+        /** The address typed, or null while nothing has been typed or once it is put to use (the field shows the saved one). */
         var url: String?
             get() = handle[URL]
             set(value) { handle[URL] = value }
@@ -292,8 +292,9 @@ class SettingsViewModel(
         viewModelScope.launch {
             val status = when (val result = graph.alerts.useServer(address, token)) {
                 is polaris.engine.AlertStore.UseResult.Used -> {
+                    // The draft is spent: the field shows the address as it was saved (tidied), not as typed.
                     server.token = ""
-                    if (address.isBlank()) server.url = ""
+                    server.url = null
                     _serverUsed.trySend(Unit)
                     ServerStatus(couldNotLeave = result.couldNotLeave)
                 }

@@ -3,6 +3,7 @@ package polaris.android
 import android.content.Intent
 import android.view.KeyEvent
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.ComposeTestRule
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -42,7 +43,8 @@ private fun ComposeTestRule.waitGone(matcher: androidx.compose.ui.test.Semantics
 /**
  * Settings on a device, on the debug build's recorded answers and simulated key store (nothing is
  * sent, and nothing saved is read or written): each row opens its page, system back returns to the
- * list and then to the map, and a page outlasts the activity being recreated, as on a rotation.
+ * list and then to the map, a page outlasts the activity being recreated, as on a rotation, and a
+ * key lost for good is said where it is seen on opening.
  * Run it only with ANDROID_SERIAL set to an emulator, at a phone's size.
  */
 @RunWith(AndroidJUnit4::class)
@@ -55,7 +57,7 @@ class SettingsDeviceTest {
 
     private fun launch(): ActivityScenario<MainActivity> {
         val intent = Intent(instrumentation.targetContext, MainActivity::class.java)
-            .putExtra("demo", "routes").putExtra("unreadableKey", true)
+            .putExtra("demo", "routes").putExtra("unreadableKey", true).putExtra("lostKey", true)
         return ActivityScenario.launch(intent)
     }
 
@@ -91,6 +93,16 @@ class SettingsDeviceTest {
             compose.waitUntil(5_000) {
                 compose.onAllNodes(hasText(" of ", substring = true) and hasText(" on", substring = true)).fetchSemanticsNodes().isNotEmpty()
             }
+        }
+    }
+
+    /** The notice comes in once the stores are read, above the first row: it must be in view, not scrolled above it. */
+    @Test fun theLostKeyNoticeIsInViewOnOpening() {
+        launch().use {
+            openSettings()
+            compose.waitFor(hasText("could no longer be read", substring = true))
+            compose.waitForIdle()
+            compose.onNode(hasText("could no longer be read", substring = true)).assertIsDisplayed()
         }
     }
 

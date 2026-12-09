@@ -6,6 +6,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -158,5 +159,15 @@ class SettingsRowsTest {
         val again = model(rig, handle)
         assertEquals("https://mine.example.org", again.server.url)
         assertEquals("", again.server.token)
+        // Put to use as typed: the draft is spent, so the field goes back to the address as saved, tidied.
+        again.server.url = "https://Mine.example.org/"
+        again.server.token = "TOKEN-SECRET"
+        again.useServer(again.server.url!!, again.server.token)
+        // The store saves on its own IO thread, so wait for the answer rather than for this dispatcher to idle.
+        assertEquals(SettingsViewModel.ServerStatus(), again.serverStatus.first { !it.busy })
+        assertNull(again.server.url, "the field shows the saved address again")
+        assertEquals("", again.server.token)
+        assertEquals("https://mine.example.org", (rig.settings.enteredAlertsServer as AppSettings.EnteredServer.Saved).url)
+        assertTrue(handle.keys().none { handle.get<Any?>(it)?.toString()?.contains("TOKEN-SECRET") == true })
     }
 }

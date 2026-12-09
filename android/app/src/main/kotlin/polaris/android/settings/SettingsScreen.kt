@@ -156,7 +156,7 @@ fun CoverPage(night: Boolean, beside: (@Composable androidx.compose.foundation.l
             Surface(
                 modifier = Modifier
                     .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Vertical + WindowInsetsSides.End))
-                    .padding(start = layout.mapStart, end = 16.dp, top = if (layout.short) 4.dp else 12.dp, bottom = if (layout.short) 4.dp else 12.dp)
+                    .padding(start = layout.mapStart, end = BESIDE_END, top = if (layout.short) 4.dp else 12.dp, bottom = if (layout.short) 4.dp else 12.dp)
                     .widthIn(max = BESIDE_MAX)
                     .fillMaxWidth()
                     .fillMaxHeight(),
@@ -172,9 +172,12 @@ fun CoverPage(night: Boolean, beside: (@Composable androidx.compose.foundation.l
 /** The widest a card beside the leading one gets: a reading width, the map showing past it on a big screen. */
 private val BESIDE_MAX = 560.dp
 
+/** Where a card beside the leading one stops: clear of the map's lane of floating controls (the location button, 48 dp at 12 dp in), with 12 dp to spare, so the button is never half under it. */
+private val BESIDE_END = 72.dp
+
 /**
  * Whether a page can stand beside its list: a wide window that isn't short (under 480 dp tall two
- * cards leave neither room) with at least a phone's width past the fold.
+ * cards leave neither room) with at least a phone's width past the fold and the map's controls.
  */
 @Composable
 fun roomBeside(): Boolean {
@@ -182,7 +185,7 @@ fun roomBeside(): Boolean {
     if (!layout.wide || layout.short) return false
     val width = with(androidx.compose.ui.platform.LocalDensity.current) { androidx.compose.ui.platform.LocalWindowInfo.current.containerSize.width.toDp() }
     val end = WindowInsets.safeDrawing.asPaddingValues().calculateEndPadding(androidx.compose.ui.platform.LocalLayoutDirection.current)
-    return width - layout.mapStart - 16.dp - end >= 320.dp
+    return width - layout.mapStart - BESIDE_END - end >= 320.dp
 }
 
 /** The bottom padding for a cover page's list: the keyboard or the navigation bar, unless wide (a card). */
@@ -307,6 +310,10 @@ private fun ColumnScope.SettingsList(
     val places by shell.places.collectAsStateWithLifecycle()
     val alerts by graph.alerts.state.collectAsStateWithLifecycle()
     PageBar(stringResource(R.string.settings_title), back = stringResource(R.string.settings_close), onBack = onClose)
+    // The notice comes in once the stores are read, above the row the list was keeping in view, so
+    // the list would hold that row at the top and leave the notice scrolled out of sight: bring it in.
+    val lostShown = ui.lost.isNotEmpty()
+    LaunchedEffect(lostShown) { if (lostShown && list.firstVisibleItemIndex <= 1) list.scrollToItem(0) }
     LazyColumn(
         Modifier.fillMaxSize(),
         state = list,
@@ -682,13 +689,16 @@ private fun AlertServerItem(graph: AppGraph, model: SettingsViewModel) {
     val note = status.couldNotLeave?.let { stringResource(R.string.item_server_could_not_leave, it) }
     val focus = androidx.compose.ui.platform.LocalFocusManager.current
     val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
-    // Done: the keyboard goes, and the token's field says it is saved rather than standing empty and focused.
+    // Done: the keyboard goes, the token's field says it is saved rather than standing empty and
+    // focused, and the address reads as it was saved (the store tidies it), or blank with none.
     LaunchedEffect(model) {
         for (used in model.serverUsed) {
             focus.clearFocus()
             keyboard?.hide()
             token = model.server.token
-            model.server.url?.let { url = it }
+            url = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                (graph.settings.enteredAlertsServer as? AppSettings.EnteredServer.Saved)?.url
+            } ?: ""
         }
     }
     fun use(address: String, appToken: String) = model.useServer(address, appToken)
