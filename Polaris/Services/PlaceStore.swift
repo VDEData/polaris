@@ -1,12 +1,14 @@
 import Foundation
 import Observation
 
-/// Home, Work and recent destinations, kept in UserDefaults.
+/// Home, Work and recent places, kept in UserDefaults.
 @MainActor @Observable
 final class PlaceStore {
     var home: Place? { didSet { save(home, "home") } }
     var work: Place? { didSet { save(work, "work") } }
     private(set) var recents: [Place] { didSet { save(recents, "recents") } }
+
+    static let recentsLimit = 8
 
     private let defaults: UserDefaults
 
@@ -17,14 +19,28 @@ final class PlaceStore {
         recents = Self.load("recents", defaults) ?? []
     }
 
+    /// Every place picked for a trip, from where-to, From and To alike, newest first. The same
+    /// place picked again moves to the top rather than appearing twice. Your location isn't a
+    /// place to come back to, and Home and Work have their own buttons.
     func remember(_ place: Place) {
-        guard !place.isCurrentLocation else { return }
-        recents.removeAll { $0.name == place.name && $0.subtitle == place.subtitle }
+        guard !place.isCurrentLocation, !Self.same(place, home), !Self.same(place, work) else { return }
+        recents.removeAll { Self.same($0, place) }
         recents.insert(place, at: 0)
-        recents = Array(recents.prefix(8))
+        recents = Array(recents.prefix(Self.recentsLimit))
     }
 
     func forget(_ place: Place) { recents.removeAll { $0.id == place.id } }
+
+    /// One place however it was found: the same name within 100 m (Apple's suggestion and its
+    /// map item spell the address differently), or exactly the same spot under another name.
+    /// Two stations of one name stay apart: Canary Wharf's Jubilee and Elizabeth line stations
+    /// are 300 m apart.
+    nonisolated static func same(_ a: Place, _ b: Place?) -> Bool {
+        guard let b else { return false }
+        let metres = a.coordinate.distance(to: b.coordinate)
+        if metres < 2 { return true }
+        return metres < 100 && a.name.caseInsensitiveCompare(b.name) == .orderedSame
+    }
 
     private func save<T: Encodable>(_ value: T, _ key: String) {
         defaults.set(try? JSONEncoder().encode(value), forKey: "places.\(key)")
