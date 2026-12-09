@@ -8,6 +8,7 @@ struct AlertEditor: View {
     @Environment(AlertStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @Environment(\.paneClose) private var paneClose
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var addingLine = false
     @State private var customDays = false
     /// The alert as it opened, to tell whether it has been edited.
@@ -32,9 +33,13 @@ struct AlertEditor: View {
 
             Section {
                 ForEach(alert.segments) { segment in
-                    HStack(spacing: 10) {
+                    // The stretch beside its line; under it at accessibility sizes, where side by
+                    // side cuts both down to a few letters.
+                    let layout = typeSize.isAccessibilitySize
+                        ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6)) : AnyLayout(HStackLayout(spacing: 10))
+                    layout {
                         LinePill(mode: segment.legMode, line: segment.line.name, color: segment.color, compact: true)
-                        Text(segment.stretch).lineLimit(2)
+                        Text(segment.stretch).lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                     }
                 }
                 .onDelete { alert.segments.remove(atOffsets: $0) }

@@ -253,7 +253,7 @@ final class AlertStore {
                 syncProblem = nil
             } catch is CancellationError {
             } catch {
-                syncProblem = "Couldn't reach the alert server, so notifications may be out of date. It tries again next time you open the app."
+                syncProblem = "Couldn't reach the alerts server, so notifications may be out of date. It tries again next time you open the app."
             }
         }
     }
@@ -267,15 +267,15 @@ final class AlertStore {
 
     /// A real notification, sent the way trouble will be.
     func sendTest() async -> String {
-        guard let server = currentServer() else { return "No alert server is set." }
-        guard let token, registered == token else { return "This phone isn't registered with the alert server yet. Allow notifications, then try again." }
+        guard let server = currentServer() else { return "No alerts server is set." }
+        guard let token, registered == token else { return "This phone isn't registered with the alerts server yet. Allow notifications, then try again." }
         do {
             try await send("POST", path: "devices/\(token)/test", to: server)
             return "Sent. It should arrive in a few seconds."
         } catch AlertError.server(let message) {
             return message
         } catch {
-            return "Couldn't reach the alert server."
+            return "Couldn't reach the alerts server."
         }
     }
 
@@ -360,7 +360,7 @@ final class AlertStore {
             struct Problem: Decodable { var error: String?; var reason: String? }
             let problem = try? JSONDecoder().decode(Problem.self, from: data)
             // The server's own words, kept short: it is whatever address was entered.
-            let said = problem?.error ?? problem?.reason.map { "Apple refused it: \($0)" } ?? "The alert server said \(code)."
+            let said = problem?.error ?? problem?.reason.map { "Apple refused it: \($0)" } ?? "The alerts server said \(code)."
             throw AlertError.server(String(said.prefix(200)))
         }
         return data

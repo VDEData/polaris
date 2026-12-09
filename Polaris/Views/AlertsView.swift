@@ -73,16 +73,17 @@ struct AlertsView: View {
                     Button { showingServer = true } label: {
                         HStack {
                             LabeledContent {
-                                Text(server.label).lineLimit(1)
+                                Text(server.label).lineLimit(2).truncationMode(.middle).foregroundStyle(.secondary)
                             } label: {
                                 Label {
-                                    Text(SetupItem.alerts.title)
+                                    Text(SetupItem.alerts.title).foregroundStyle(Color.primary)
                                 } icon: {
                                     SettingsIcon(symbol: "antenna.radiowaves.left.and.right", color: .gray)
                                 }
                             }
-                            .foregroundStyle(Color.primary)
-                            Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+                            // Grey like a navigation row's, not the button's tint.
+                            Image(systemName: "chevron.right").font(.footnote.weight(.semibold))
+                                .foregroundStyle(Color(uiColor: .tertiaryLabel))
                         }
                     }
                 }
@@ -251,7 +252,7 @@ struct AlertSummary: View {
                 .lineLimit(1)
             }
         } else {
-            Text(AlertStore.shared.isConfigured ? "Checking TfL…" : "Not checked: no alert server").font(.caption).foregroundStyle(.tertiary)
+            Text(AlertStore.shared.isConfigured ? "Checking TfL…" : "Not checked: no alerts server").font(.caption).foregroundStyle(.tertiary)
         }
     }
 }
