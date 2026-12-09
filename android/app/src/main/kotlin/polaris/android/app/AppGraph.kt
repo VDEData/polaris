@@ -132,6 +132,14 @@ class AppGraph(
         /** The graph if this process has built it already. */
         fun cached(): AppGraph? = loaded
 
+        /**
+         * A device test's own graph, built by the test, in place of the one this process would
+         * build or has built: the next launch shows it ([load] returns it). Null: none, so the
+         * next launch builds its own. Tests only.
+         */
+        @androidx.annotation.VisibleForTesting
+        fun useInTests(graph: AppGraph?) { loaded = graph }
+
         /** Reads storage off the main thread the first time; later calls return the same graph. */
         /** [secrets] replaces the Keystore store: debug checks only (`Variant.secrets`), null in release. */
         /** [clock] and [replanSearch] replace the real ones: debug checks only, null in release. */

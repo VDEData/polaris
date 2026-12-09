@@ -39,8 +39,8 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
- * Settings as a list of rows over its pages, on the JVM: a row opens its page and back returns to
- * the list, where you are is kept across a rotation, each row's value follows the stores, and the
+ * Settings as a list of rows over its pages, on the JVM: the open page is held one at a time and
+ * back clears it, where you are is kept across a rotation, each row's value follows the stores, and the
  * alerts server's draft is held by the model, outlasting Android stopping the app as far as its
  * address goes, without its token ever reaching the saved state. What the screen draws (each
  * page's items, setup's four, the draft kept through a real page and back, back closing Settings
@@ -65,7 +65,7 @@ class SettingsRowsTest {
     private fun TestScope.model(rig: Rig, handle: SavedStateHandle = SavedStateHandle()) =
         SettingsViewModel(handle, rig.graph, io = dispatcher).also { advanceUntilIdle() }
 
-    @Test fun eachRowOpensItsPageAndBackReturnsToTheList() {
+    @Test fun theNavHoldsOnePageAtATimeAndBackClearsIt() {
         for (page in SettingsPage.entries) {
             val nav = SettingsNav()
             assertNull(nav.open, "Settings opens on its list")
@@ -104,7 +104,7 @@ class SettingsRowsTest {
         assertEquals(SettingsRows.Sources(2, 3), SettingsRows.sources(withKey.ui.value), "a switch flipped on the page shows on the list at once")
     }
 
-    @Test fun keysSaysWhatIsSetAndPutsAnUnreadableOneFirst() = runTest(dispatcher) {
+    @Test fun keysSaysWhatIsSetAndPutsAnUnreadableOneBeforeOneNotSaved() = runTest(dispatcher) {
         assertNull(SettingsRows.keys(SettingsViewModel.Ui()))
         assertEquals(SettingsRows.Keys.Set(0, 3), SettingsRows.keys(model(rig()).ui.value))
         // A key built into the app counts as set, as does one typed on the page.
@@ -128,6 +128,17 @@ class SettingsRowsTest {
         refused.type(SettingsViewModel.Item.google, "not-kept")
         refused.flush(); advanceUntilIdle()
         assertEquals(SettingsRows.Keys.NotSaved(SettingsViewModel.Item.google), SettingsRows.keys(refused.ui.value))
+        // Both at once: Google, first in order, not saved, and TfL's unreadable. The unreadable one is said.
+        val lockedAndRefusing = object : SecretStore {
+            override fun read(account: String) = if (account == AppSettings.TFL) SecretRead.Unreadable else SecretRead.Absent
+            override fun write(value: String, account: String) = false
+        }
+        val both = model(rig(secrets = lockedAndRefusing))
+        both.type(SettingsViewModel.Item.google, "not-kept")
+        both.flush(); advanceUntilIdle()
+        assertEquals(SettingsViewModel.KeyState.notSaved, both.ui.value.field(SettingsViewModel.Item.google).state)
+        assertEquals(SettingsViewModel.KeyState.unreadable, both.ui.value.field(SettingsViewModel.Item.tfl).state)
+        assertEquals(SettingsRows.Keys.Unreadable(SettingsViewModel.Item.tfl), SettingsRows.keys(both.ui.value))
     }
 
     @Test fun alertsServerSaysWhichServerOrThatAlertsAreOff() {
