@@ -42,7 +42,7 @@ make two journeys, 12:01 and 12:07, on one card.
 (planned to the lowest cap, 1,000 requests). The phone counts every Google request
 in Google's own month (Pacific time, `GoogleUsage`): deep search asks all five ways
 under 700, one way under 900, and not at all past 900, when routes come from TfL and
-Transitous alone. The count shows under Sources in Settings.
+Transitous alone. The count shows under Route sources in Settings.
 
 **Live map and Go.** Everything sits on one live map with a sheet over it, as in
 Apple and Google Maps, with your dot's beam showing which way the phone faces:
@@ -219,9 +219,10 @@ and the same request budgets. Around it:
   running for) opening the full board; who found it and the hand-off to Citymapper or Google
   Maps. Wide, a ride's board docks on the map beside the itinerary. Home lists what's leaving
   near you once location is allowed, each line opening its next departures.
-- **Settings and setup:** appearance, sources, deep search, the Google and TfL keys and the
-  Transitous contact (sealed as above), saved places, the data credits in full and the
-  open-source licences. A new install sees setup once; everything in it is optional and can be
+- **Settings and setup:** a short list that says how each thing stands, with a page each for
+  route sources and deep search, the Google and TfL keys and the Transitous contact (sealed as
+  above), and the alerts server (beside the list on a wide screen); appearance, saved places, the
+  data credits in full and the open-source licences. A new install sees setup once; everything in it is optional and can be
   added later in Settings. Live buses come next.
 - **Go:** following a trip step by step from the route's page: what to do now and next, the live
   board for the ride you are waiting for or on (kept fresh while you ride, so a held train is

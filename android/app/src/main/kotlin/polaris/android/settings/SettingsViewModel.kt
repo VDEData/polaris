@@ -234,6 +234,77 @@ class SettingsViewModel(
 
     private val jobs = mutableListOf<kotlinx.coroutines.Job>()
 
+    /**
+     * The alerts server's fields as typed, until "Use this server": kept while Settings (or setup)
+     * is open, so going back to the list and in again, or a rotation, keeps them; dropped when it
+     * closes, which leaves the server in use as it was (as iOS's draft). The address is in the
+     * saved state, as it was on the one-page Settings; the token never is, and is never printed.
+     */
+    class ServerDraft internal constructor(private val handle: SavedStateHandle) {
+        /** The address typed, or null while nothing has been typed (the field shows the saved one). */
+        var url: String?
+            get() = handle[URL]
+            set(value) { handle[URL] = value }
+
+        /** The token typed: here only, for as long as the page's model lives. */
+        var token: String = ""
+
+        override fun toString() = "ServerDraft(redacted)"
+
+        private companion object { const val URL = "server.url" }
+    }
+
+    val server = ServerDraft(handle)
+
+    /** What the last "Use this server" said, for its page. Holds no token. */
+    data class ServerStatus(
+        val busy: Boolean = false,
+        val problem: ServerProblem? = null,
+        /** The server this phone couldn't be removed from, when it moved to another. */
+        val couldNotLeave: String? = null,
+    )
+
+    sealed interface ServerProblem {
+        data class Refused(val message: String) : ServerProblem
+        data object NoToken : ServerProblem
+        data object NotSaved : ServerProblem
+    }
+
+    private val _serverStatus = MutableStateFlow(ServerStatus())
+    val serverStatus: StateFlow<ServerStatus> = _serverStatus.asStateFlow()
+
+    /** A server was put to use: the page clears its token field and puts the keyboard away. */
+    private val _serverUsed = Channel<Unit>(Channel.CONFLATED)
+    val serverUsed = _serverUsed
+
+    fun clearServerProblem() {
+        if (_serverStatus.value.problem != null) _serverStatus.update { it.copy(problem = null) }
+    }
+
+    /**
+     * Checks the address, removes this phone from the server it leaves and registers the alerts
+     * with the new one (iOS's "Use this server"); a blank address and token go back to the built-in
+     * server or none. On the page's model, so going back to the list mid-way doesn't cancel it.
+     */
+    fun useServer(address: String, token: String) {
+        if (_serverStatus.value.busy) return
+        _serverStatus.value = ServerStatus(busy = true)
+        viewModelScope.launch {
+            val status = when (val result = graph.alerts.useServer(address, token)) {
+                is polaris.engine.AlertStore.UseResult.Used -> {
+                    server.token = ""
+                    if (address.isBlank()) server.url = ""
+                    _serverUsed.trySend(Unit)
+                    ServerStatus(couldNotLeave = result.couldNotLeave)
+                }
+                is polaris.engine.AlertStore.UseResult.Refused -> ServerStatus(problem = ServerProblem.Refused(result.problem.message))
+                polaris.engine.AlertStore.UseResult.NoToken -> ServerStatus(problem = ServerProblem.NoToken)
+                polaris.engine.AlertStore.UseResult.NotSaved -> ServerStatus(problem = ServerProblem.NotSaved)
+            }
+            _serverStatus.value = status
+        }
+    }
+
     /** The page has gone: the writer stops once what was queued is written (it holds no reference after). */
     override fun onCleared() {
         order.close()

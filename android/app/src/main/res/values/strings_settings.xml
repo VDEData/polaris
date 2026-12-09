@@ -4,13 +4,15 @@
     <string name="settings_title">Settings</string>
     <string name="settings_open">Settings</string>
     <string name="settings_close">Close Settings</string>
+    <string name="settings_back">Back to Settings</string>
 
     <string name="settings_appearance">Appearance</string>
     <string name="settings_appearance_system">System</string>
     <string name="settings_appearance_light">Light</string>
     <string name="settings_appearance_dark">Dark</string>
 
-    <string name="settings_sources">Sources</string>
+    <string name="settings_sources_title">Route sources</string>
+    <string name="settings_sources_on">%1$d of %2$d on</string>
     <string name="settings_source_google">Full routes. Needs an API key.</string>
     <string name="settings_source_tfl">London\'s official planner, National Rail included.</string>
     <string name="settings_source_transitous">Open timetables for all of Great Britain.</string>
@@ -19,6 +21,14 @@
     <string name="settings_google_count">Google this month: %1$s of %2$s free requests. Deep search asks Google once past %3$s, and not at all past %4$s.</string>
 
     <string name="settings_connections">Keys and contact</string>
+    <string name="settings_keys_none">None set</string>
+    <string name="settings_keys_count">%1$d of %2$d set</string>
+    <string name="settings_keys_unreadable">%s can\'t be read</string>
+    <string name="settings_keys_not_saved">%s wasn\'t saved</string>
+    <string name="settings_server">Alerts server</string>
+    <string name="settings_server_none">Not set, so alerts are off</string>
+    <string name="settings_server_built_in">%s, built in</string>
+    <string name="settings_server_unreadable">Saved, but can\'t be read right now</string>
     <string name="item_google_title">Google Routes API key</string>
     <string name="item_google_note">Adds Google\'s routes and fares to every search. From console.cloud.google.com: enable the Routes API and limit the key to it and to Android apps, with a daily cap.</string>
     <string name="item_google_identity_show">Restricting the key? Show this build\'s details</string>
@@ -67,7 +77,6 @@
 
     <string name="settings_about">About</string>
     <string name="settings_licences">Open-source licences</string>
-    <string name="settings_licences_detail">MapLibre, OkHttp, AndroidX, Material Symbols and the rest, with their licence texts</string>
     <string name="settings_version">Polaris %s</string>
     <string name="licences_title">Open-source licences</string>
     <string name="licences_back">Back to Settings</string>
