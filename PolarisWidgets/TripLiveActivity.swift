@@ -127,6 +127,8 @@ private struct LockScreenTrip: View {
                     Text(state.title).font(.headline).lineLimit(2)
                     Text(state.detail).font(.subheadline).foregroundStyle(Palette.ink.opacity(0.65)).lineLimit(2)
                 }
+                // The second line when it's needed, not "platform…" on one.
+                .fixedSize(horizontal: false, vertical: true)
                 .layoutPriority(1)
                 Spacer(minLength: 4)
                 // How long you have, and what it costs you if that isn't enough:
@@ -135,10 +137,13 @@ private struct LockScreenTrip: View {
                     Text(state.countdownLabel).font(.caption).foregroundStyle(Palette.ink.opacity(0.65))
                     Countdown(to: state.countdownTo, showsTime: state.isArrived).font(.title3.weight(.semibold))
                     if !isStale, let cost = state.missCostText {
+                        // Whole: the words on the left wrap instead. Not the timer, which asks for any width.
                         Text("If missed").font(.caption).foregroundStyle(Palette.ink.opacity(0.65)).padding(.top, 3)
+                            .fixedSize()
                         Text(cost)
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(state.missIsCostly ? Palette.warning : Palette.ink)
+                            .fixedSize()
                     }
                 }
                 .lineLimit(1)
@@ -152,15 +157,23 @@ private struct LockScreenTrip: View {
                 HStack(spacing: 6) {
                     Text(isStale ? "Open Polaris to update" : "Step \(state.step) of \(state.stepCount)")
                     Spacer(minLength: 4)
-                    Text("\(destination) at \(state.arrival, format: .dateTime.hour().minute())")
+                    // A long name gives way; the time doesn't.
+                    HStack(spacing: 0) {
+                        Text(destination)
+                        Text(" at \(state.arrival, format: .dateTime.hour().minute())").fixedSize()
+                    }
                 }
                 .foregroundStyle(Palette.ink.opacity(0.65))
             }
             .lineLimit(1)
+            // A little smaller before a name is cut.
+            .minimumScaleFactor(0.85)
             .font(.footnote)
         }
         .foregroundStyle(Palette.ink)
         .padding(16)
+        // The Lock Screen gives a Live Activity a fixed height: past this the words are cut.
+        .dynamicTypeSize(...DynamicTypeSize.xxLarge)
     }
 }
 

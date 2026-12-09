@@ -32,8 +32,9 @@ struct GuidanceBanner: View {
                     .fixedSize(horizontal: false, vertical: true)
                 Text(banner.detail)
                     .font(.headline)
-                    // The platform comes last: whole at the larger sizes too.
-                    .lineLimit(typeSize.isAccessibilitySize ? 4 : router.isNarrow ? 3 : 2)
+                    // The platform comes last: whole at the larger sizes too, however many
+                    // lines that takes beside the cover's clock.
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : router.isNarrow ? 3 : 2)
                 if let offer = trip.offerMessage {
                     // A faster way takes the last line, in blue: the whole line where it fits, the
                     // gain and the time where the banner is narrow (beside the cover's clock).
@@ -316,50 +317,22 @@ struct LiveGuideHeader: View {
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
+        // At the largest sizes the buttons go under the title, which takes the whole width:
+        // beside them, on the cover's narrower pane, "Arrive tomorrow 07:20" breaks mid-word.
+        let stacked = typeSize.isAccessibilitySize
+        let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+                             : AnyLayout(HStackLayout(alignment: .center, spacing: 10))
         VStack(alignment: .leading, spacing: 2) {
-            HStack(alignment: .center, spacing: 10) {
+            layout {
                 Text(trip.headerTitle)
                     .font(.title.weight(.semibold))
                     .monospacedDigit()
-                    // "Arrive tomorrow 07:20" beside the buttons takes three at the largest sizes.
-                    .lineLimit(typeSize.isAccessibilitySize ? 3 : 2)
+                    .lineLimit(stacked ? nil : 2)
                     .minimumScaleFactor(0.8)
                     .contentTransition(.numericText())
                     .accessibilityAddTraits(.isHeader)
-                Spacer(minLength: 0)
-                // The system's glass buttons, as Home's Settings is: a circle for the symbol,
-                // a capsule for End, both at the large size for a 44 pt target.
-                Button("Settings", systemImage: "gearshape", action: onSettings)
-                    .labelStyle(.iconOnly)
-                    .fontWeight(.semibold)
-                    .buttonStyle(.glass)
-                    .buttonBorderShape(.circle)
-                    .controlSize(.large)
-                    .tint(Theme.ink)
-                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-                if trip.arrived {
-                    // There: nothing to stop, so not red. In End's place, so it's where you'd look.
-                    Button("Done", action: onEnd)
-                        .fontWeight(.semibold)
-                        .buttonStyle(.glassProminent)
-                        .tint(Theme.tint)
-                        .buttonBorderShape(.capsule)
-                        .controlSize(.large)
-                        .accessibilityHint("Closes the journey")
-                        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-                } else {
-                    // Filled red with white text, as Maps' End.
-                    Button("End", role: .destructive, action: onEnd)
-                        .fontWeight(.semibold)
-                        .foregroundStyle(.white)
-                        .buttonStyle(.glassProminent)
-                        .tint(.red)
-                        .buttonBorderShape(.capsule)
-                        .controlSize(.large)
-                        .accessibilityHint("Stops following the journey")
-                        // Bar buttons, as the system sizes them: "End" whole at every text size.
-                        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-                }
+                if !stacked { Spacer(minLength: 0) }
+                HStack(spacing: 10) { buttons }
             }
             Text(trip.headerDetail)
                 .font(.subheadline)
@@ -370,5 +343,41 @@ struct LiveGuideHeader: View {
         }
         // Keyed to the title as shown: a walk moves the estimate by seconds every tick.
         .animation(.snappy, value: trip.headerTitle)
+    }
+
+    // The system's glass buttons, as Home's Settings is: a circle for the symbol, a capsule for
+    // End, both at the large size for a 44 pt target.
+    @ViewBuilder private var buttons: some View {
+        Button("Settings", systemImage: "gearshape", action: onSettings)
+            .labelStyle(.iconOnly)
+            .fontWeight(.semibold)
+            .buttonStyle(.glass)
+            .buttonBorderShape(.circle)
+            .controlSize(.large)
+            .tint(Theme.ink)
+            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+        if trip.arrived {
+            // There: nothing to stop, so not red. In End's place, so it's where you'd look.
+            Button("Done", action: onEnd)
+                .fontWeight(.semibold)
+                .buttonStyle(.glassProminent)
+                .tint(Theme.tint)
+                .buttonBorderShape(.capsule)
+                .controlSize(.large)
+                .accessibilityHint("Closes the journey")
+                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+        } else {
+            // Filled red with white text, as Maps' End.
+            Button("End", role: .destructive, action: onEnd)
+                .fontWeight(.semibold)
+                .foregroundStyle(.white)
+                .buttonStyle(.glassProminent)
+                .tint(.red)
+                .buttonBorderShape(.capsule)
+                .controlSize(.large)
+                .accessibilityHint("Stops following the journey")
+                // Bar buttons, as the system sizes them: "End" whole at every text size.
+                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+        }
     }
 }

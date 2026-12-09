@@ -265,7 +265,7 @@ struct GoFollowsYouTests {
         #expect(trip.banner.detail == "Leaves in 5 min")
         #expect(trip.banner.then == "Towards Stratford")
         #expect(trip.manualStep == .boarded(journey.legs[3]))
-        #expect(trip.activityState().title == "Change for the Jubilee line")
+        #expect(trip.activityState().title == "Change here for the Jubilee line")
         // A walk out to a street isn't a change.
         #expect(!trip.isChange(at: 0) && !trip.isChange(at: 4))
     }

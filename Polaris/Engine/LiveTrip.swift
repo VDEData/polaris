@@ -1036,7 +1036,7 @@ final class LiveTrip {
         case .walking, .changing, .upcoming:
             if let ride = nextRide {
                 // A change inside a station says so, not "walk to" the station you're in.
-                state.title = phase == .changing ? "Change for \(GoWords.service(ride))" : "Walk to \(ride.fromName)"
+                state.title = phase == .changing ? "Change here for \(GoWords.service(ride))" : "Walk to \(ride.fromName)"
                 state.detail = "\(pill(ride))" + (standing(ride).map { " from \($0)" } ?? " towards \(ride.headsign ?? ride.toName)")
                 state.lineName = pill(ride)
                 state.lineColor = ride.lineColor.map(\.hex)
