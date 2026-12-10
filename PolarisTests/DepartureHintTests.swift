@@ -149,6 +149,21 @@ import Testing
         #expect(!says(leadIn: 3, at: Self.at("18:03")).contains("Make the"))
     }
 
+    @Test func aTrainLeavingBeforeTheWalkThereEndsIsDimmed() throws {
+        let leg = DepartureTests.northernLeg()
+        let board = try DepartureTests.board(leg)
+        let earlier = try #require(board.departures.first { $0.expected.clock == "18:05" })
+        let planned = try #require(board.planned)
+        func strip(leadIn minutes: Double) -> DepartureStrip {
+            DepartureStrip(leg: leg, state: .loaded(board), reach: Reach(leadIn: minutes * 60))
+        }
+        #expect(strip(leadIn: 3).canReach(earlier, at: Self.sixPM))
+        #expect(!strip(leadIn: 6).canReach(earlier, at: Self.sixPM))
+        #expect(!strip(leadIn: 3).canReach(earlier, at: Self.at("18:03")))
+        // Yours, still a walk away in time.
+        #expect(strip(leadIn: 6).canReach(planned, at: Self.sixPM))
+    }
+
     // MARK: Yours is the route's train
 
     @Test func yoursAtAnotherMinuteThanTheRouteIsTiedToIt() throws {

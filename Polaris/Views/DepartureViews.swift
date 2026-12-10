@@ -104,7 +104,7 @@ struct DepartureStrip: View {
                     // A planned train TfL says isn't running isn't yours to catch: no highlight.
                     Tick(departure: departure, caption: caption(departure, board: board, now: now),
                          isPlanned: departure.id == board.plannedID && departure.notRunning == nil,
-                         isGone: departure.expected < soonest(now),
+                         isGone: !canReach(departure, at: now),
                          line: mixed ? Self.lineLabel(departure, for: leg) ?? "" : nil)
                 }
             }
@@ -129,6 +129,12 @@ struct DepartureStrip: View {
         let difference = board.arrivalDifference(departure)
             ?? departure.expected.timeIntervalSince(leg.departure)
         return abs(difference) < 30 ? "same" : difference.signedMinutesText
+    }
+
+    /// A train you can be at the stop for: one you can't is dimmed, though yours keeps its
+    /// highlight and says "yours" until it has left.
+    func canReach(_ departure: Departure, at now: Date) -> Bool {
+        departure.expected >= soonest(now)
     }
 
     /// When you can be at the stop at the soonest, as of `now`.
