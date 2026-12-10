@@ -135,8 +135,17 @@ struct ResultsSheet: View {
                 didDemo = true
                 router.path.append(.journey(first, query))
             }
-            if TimesDemo.options, !model.isSearching, !didDemo {
-                didDemo = true
+        }
+        // Canned routes come in at once, so "searching" never visibly changes: once, a moment
+        // after the list has come up, open the journey or Options for checking on screen.
+        .task(id: model.searchedAt) {
+            guard model.searchedAt != nil, Demo.opensDetail || TimesDemo.options, !didDemo else { return }
+            try? await Task.sleep(for: .seconds(1))
+            guard !didDemo, !model.isSearching else { return }
+            didDemo = true
+            if Demo.opensDetail, let first = self.ranked.top.first?.journey {
+                router.path.append(.journey(first, query))
+            } else if TimesDemo.options {
                 openOptions()
                 if TimesDemo.typedNine {
                     options?.pick(.depart)
@@ -209,23 +218,28 @@ struct ResultsSheet: View {
     }
 
     /// "Times have moved on", why, and the one button that searches again (the whole row takes
-    /// the tap too). Shaped as the options row is: words, then a bordered capsule.
+    /// the tap too). Shaped as the options row is: words, then a bordered capsule. At the largest
+    /// text sizes the button goes under the words, which would otherwise be squeezed beside it.
     private func staleBar(_ reason: StaleResults.Reason, now: Date) -> some View {
         let detail = StaleResults.detail(reason, time: query.time, now: now)
-        return HStack(spacing: 12) {
-            Image(systemName: "clock.arrow.circlepath")
-                .font(.title3)
-                .foregroundStyle(Theme.tint)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Times have moved on").font(.subheadline.weight(.semibold))
-                Text(detail)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+        let stacked = typeSize.isAccessibilitySize
+        let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10)) : AnyLayout(HStackLayout(spacing: 12))
+        return layout {
+            HStack(spacing: 12) {
+                Image(systemName: "clock.arrow.circlepath")
+                    .font(.title3)
+                    .foregroundStyle(Theme.tint)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Times have moved on").font(.subheadline.weight(.semibold))
+                    Text(detail)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .accessibilityElement(children: .combine)
             }
-            .accessibilityElement(children: .combine)
-            Spacer(minLength: 8)
+            if !stacked { Spacer(minLength: 8) }
             Button { refresh(reason) } label: {
                 Text(reason == .timePassed ? "Leave now" : "Refresh")
                     .font(.subheadline.weight(.semibold))

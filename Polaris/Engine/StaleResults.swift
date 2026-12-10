@@ -78,9 +78,16 @@ enum StaleResults {
 /// Launch flags for checking honest times on screen, with `-demo -demoDisrupted` (canned routes,
 /// nothing fetched).
 enum TimesDemo {
-    /// `-demoStale`: the list was found 9 minutes ago and its routes start 8 minutes earlier, so
-    /// the first ones have gone and the bar is up.
+    /// `-demoStale`: the first list was found 9 minutes ago and its routes start 8 minutes
+    /// earlier, so the first ones have gone and the bar is up. A search after that is current.
     static let stale = ProcessInfo.processInfo.arguments.contains("-demoStale")
+    @MainActor private static var staleUsed = false
+
+    /// True for the first search only, with `-demoStale`.
+    @MainActor static func takeStale() -> Bool {
+        defer { staleUsed = true }
+        return stale && !staleUsed
+    }
     /// `-demoTomorrow`: the demo trip departs at 09:00 tomorrow, and the canned routes move there.
     static let tomorrow = ProcessInfo.processInfo.arguments.contains("-demoTomorrow")
 
@@ -100,7 +107,7 @@ enum TimesDemo {
     }
 
     /// The canned routes moved to the trip's time when it's set well ahead, or back for `stale`.
-    static func retimed(_ journeys: [Journey], for query: JourneyQuery) -> [Journey] {
+    static func retimed(_ journeys: [Journey], for query: JourneyQuery, stale: Bool) -> [Journey] {
         var shift: TimeInterval = stale ? -8 * 60 : 0
         if let first = journeys.map(\.departure).min(), query.time.date.timeIntervalSinceNow > 3600 {
             shift = query.time.isArriveBy
