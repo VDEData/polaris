@@ -73,12 +73,15 @@ enum NoticeStyle {
 /// A route card's line for its worst notice.
 struct NoticeLabel: View {
     var notice: ServiceNotice
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         Label(NoticeStyle.onCard(notice), systemImage: NoticeStyle.symbol(notice))
             .font(.footnote.weight(notice.severity == .closed ? .semibold : .regular))
             .foregroundStyle(NoticeStyle.color(notice))
-            .lineLimit(3)
+            // Whole at the largest sizes, where three lines hold only the start of it.
+            .lineLimit(typeSize.isAccessibilitySize ? nil : 3)
+            .fixedSize(horizontal: false, vertical: typeSize.isAccessibilitySize)
     }
 }
 
@@ -101,6 +104,7 @@ struct LegNotices: View {
 struct NoticeList: View {
     var notices: [ServiceNotice]
     @State private var open: Set<String> = []
+    @Environment(\.dynamicTypeSize) private var typeSize
     #if DEBUG
     @State private var showAll = Demo.opensNotices
     #else
@@ -156,22 +160,25 @@ struct NoticeList: View {
 
     private func summary(_ worst: ServiceNotice) -> some View {
         Button { withAnimation(.snappy) { showAll = true } } label: {
-            HStack(spacing: 12) {
-                icon(worst)
-                Text(Self.headline(worst))
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(NoticeStyle.warns(worst) ? AnyShapeStyle(Theme.warning) : AnyShapeStyle(.primary))
-                    .lineLimit(2)
-                Spacer(minLength: 8)
-                if notices.count > 1 {
-                    Text("+\(notices.count - 1)")
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2)
-                        .background(Theme.ink.opacity(0.07), in: .capsule)
+            Group {
+                if typeSize.isAccessibilitySize {
+                    // At the largest sizes the headline gets the whole width under the icon and
+                    // the badge, so a line's name is never split or cut.
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            icon(worst)
+                            Spacer(minLength: 8)
+                            more(worst)
+                        }
+                        headline(worst).fixedSize(horizontal: false, vertical: true)
+                    }
                 } else {
-                    SourceBadge(provider: worst.source)
+                    HStack(spacing: 12) {
+                        icon(worst)
+                        headline(worst).lineLimit(2)
+                        Spacer(minLength: 8)
+                        more(worst)
+                    }
                 }
             }
             .padding(.horizontal, 12)
@@ -185,10 +192,47 @@ struct NoticeList: View {
         .accessibilityHint("Shows TfL's notices")
     }
 
+    private func headline(_ worst: ServiceNotice) -> some View {
+        Text(Self.headline(worst))
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(NoticeStyle.warns(worst) ? AnyShapeStyle(Theme.warning) : AnyShapeStyle(.primary))
+    }
+
+    /// How many more notices there are, or whose notice it is when it's the only one.
+    @ViewBuilder private func more(_ worst: ServiceNotice) -> some View {
+        if notices.count > 1 {
+            Text("+\(notices.count - 1)")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2)
+                .background(Theme.ink.opacity(0.07), in: .capsule)
+        } else {
+            SourceBadge(provider: worst.source)
+        }
+    }
+
     private func icon(_ notice: ServiceNotice) -> some View {
         Image(systemName: NoticeStyle.symbol(notice))
             .foregroundStyle(NoticeStyle.color(notice))
-            .frame(width: 16)
+            .frame(minWidth: 16)
+    }
+
+    /// What an opened row says under its title: the part of the line, where the routes
+    /// through a closure went, and TfL's words.
+    @ViewBuilder private func about(_ notice: ServiceNotice, expanded: Bool) -> some View {
+        if let section = notice.section {
+            Text(section).font(.footnote.weight(.medium))
+        }
+        if notice.severity == .closed {
+            Text("Routes through it are listed last").font(.footnote).foregroundStyle(Theme.warning)
+        }
+        Text(Self.words(notice))
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+            .lineLimit(expanded ? nil : 3)
+            .multilineTextAlignment(.leading)
+            .fixedSize(horizontal: false, vertical: true)
     }
 
     private func row(_ notice: ServiceNotice) -> some View {
@@ -197,26 +241,31 @@ struct NoticeList: View {
         return Button {
             withAnimation(.snappy) { if expanded { open.remove(key) } else { open.insert(key) } }
         } label: {
-            HStack(alignment: .firstTextBaseline, spacing: 12) {
-                icon(notice)
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(alignment: .firstTextBaseline) {
+            Group {
+                if typeSize.isAccessibilitySize {
+                    // At the largest sizes the words get the whole width under the icon and the badge.
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            icon(notice)
+                            Spacer(minLength: 8)
+                            SourceBadge(provider: notice.source)
+                        }
                         Text(notice.title).font(.subheadline.weight(.semibold))
-                        Spacer(minLength: 8)
-                        SourceBadge(provider: notice.source)
+                            .fixedSize(horizontal: false, vertical: true)
+                        about(notice, expanded: expanded)
                     }
-                    if let section = notice.section {
-                        Text(section).font(.footnote.weight(.medium))
+                } else {
+                    HStack(alignment: .firstTextBaseline, spacing: 12) {
+                        icon(notice)
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(alignment: .firstTextBaseline) {
+                                Text(notice.title).font(.subheadline.weight(.semibold))
+                                Spacer(minLength: 8)
+                                SourceBadge(provider: notice.source)
+                            }
+                            about(notice, expanded: expanded)
+                        }
                     }
-                    if notice.severity == .closed {
-                        Text("Routes through it are listed last").font(.footnote).foregroundStyle(Theme.warning)
-                    }
-                    Text(Self.words(notice))
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(expanded ? nil : 3)
-                        .multilineTextAlignment(.leading)
-                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             .padding(.horizontal, 12)

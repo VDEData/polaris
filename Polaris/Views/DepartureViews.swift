@@ -46,8 +46,11 @@ struct DepartureStrip: View {
                 window(board, now: now, Self.windows[4])
             }
             if linksToBoard {
-                HStack(spacing: 3) {
+                // The stop's name whole, on more lines at the largest sizes.
+                HStack(alignment: .firstTextBaseline, spacing: 3) {
                     Text("All departures from \(board.stopName)")
+                        .lineLimit(nil)
+                        .fixedSize(horizontal: false, vertical: true)
                     Image(systemName: "chevron.right").imageScale(.small)
                 }
                 .font(.caption.weight(.semibold))
@@ -221,6 +224,7 @@ struct BoardSheet: View {
 
     @Environment(DepartureStore.self) private var departures
     @Environment(MapScene.self) private var scene
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         ScrollViewReader { reader in
@@ -263,15 +267,25 @@ struct BoardSheet: View {
         VStack(alignment: .leading, spacing: 6) {
             Text(departures.board(leg)?.value?.stopName ?? leg.fromName)
                 .font(.title2.weight(.bold))
-            HStack(spacing: 6) {
+            if typeSize.isAccessibilitySize {
+                // At the largest sizes the line's name and the sentence each get the whole width.
                 LinePill(leg: leg, compact: true)
-                Text("and anything else stopping at \(leg.toName)")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                also.fixedSize(horizontal: false, vertical: true)
+            } else {
+                HStack(spacing: 6) {
+                    LinePill(leg: leg, compact: true)
+                    also
+                }
             }
         }
         .padding(.horizontal, 4)
         .padding(.top, 4)
+    }
+
+    private var also: some View {
+        Text("and anything else stopping at \(leg.toName)")
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
     }
 
     private func rows(_ board: DepartureBoard, now: Date) -> some View {
@@ -331,6 +345,7 @@ private struct BoardRow: View {
     var destination: String
     @Environment(Router.self) private var router
     @Environment(\.boardIsNarrow) private var boardIsNarrow
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     /// Under 400 pt for its row: the window is narrow, or the board is in a panel.
     private var isNarrow: Bool { router.isNarrow || boardIsNarrow }
@@ -338,18 +353,79 @@ private struct BoardRow: View {
     private var isGone: Bool { departure.expected < now }
 
     var body: some View {
-        HStack(alignment: .center, spacing: 12) {
-            VStack(alignment: .leading, spacing: 1) {
-                Text(departure.expected.clock)
-                    .font(.body.weight(.semibold))
-                    .monospacedDigit()
-                    .strikethrough(departure.isCancelled)
-                    .foregroundStyle(departure.isLate || departure.isCancelled ? Theme.warning : Theme.ink)
-                if departure.isLate {
-                    Text(departure.scheduled.clock).font(.caption).monospacedDigit().strikethrough().foregroundStyle(.secondary)
+        Group {
+            if typeSize.isAccessibilitySize { stacked } else { row }
+        }
+        .padding(.horizontal, 12)
+        .frame(minHeight: 60)
+        .background {
+            if isPlanned { RoundedRectangle(cornerRadius: 12).fill(Theme.tint.opacity(0.12)).padding(3) }
+        }
+        .opacity(isGone && !isPlanned ? 0.7 : 1)
+        .accessibilityElement(children: .combine)
+    }
+
+    /// At the largest sizes a row is wider than the screen side by side: one thing under another,
+    /// each wrapping to the width, with when it leaves and how long until then first.
+    private var stacked: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    clock
+                    Spacer(minLength: 8)
+                    wait(alignment: .trailing)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    clock
+                    wait(alignment: .leading)
                 }
             }
-            .frame(width: 50, alignment: .leading)
+            pill
+            headsign.fixedSize(horizontal: false, vertical: true)
+            Text(detail(naming: false))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, 8)
+    }
+
+    private var clock: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(departure.expected.clock)
+                .font(.body.weight(.semibold))
+                .monospacedDigit()
+                .strikethrough(departure.isCancelled)
+                .foregroundStyle(departure.isLate || departure.isCancelled ? Theme.warning : Theme.ink)
+            if departure.isLate {
+                Text(departure.scheduled.clock).font(.caption).monospacedDigit().strikethrough().foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    /// How long until it goes, and "Yours" or what it does to your arrival.
+    private func wait(alignment: HorizontalAlignment) -> some View {
+        VStack(alignment: alignment, spacing: 2) {
+            HStack(spacing: 3) {
+                if departure.isRealtime { LiveDot() }
+                Text(status)
+                    .font(.subheadline.weight(isPlanned ? .bold : .medium))
+                    .monospacedDigit()
+                    .foregroundStyle(departure.isCancelled ? Theme.warning : Theme.ink)
+            }
+            if isPlanned {
+                Text("Yours").font(.caption.weight(.semibold)).foregroundStyle(Theme.tint)
+            } else if let difference, !departure.isCancelled {
+                Text(difference.signedMinutesText).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var row: some View {
+        HStack(alignment: .center, spacing: 12) {
+            clock
+                .frame(width: 50, alignment: .leading)
             VStack(alignment: .leading, spacing: 3) {
                 if isNarrow {
                     // Narrow, the line's name and the headsign stay whole: side by side when they
@@ -370,34 +446,19 @@ private struct BoardRow: View {
                         headsign.lineLimit(1)
                     }
                 }
-                Text(detail)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                // The stop off by name where it fits on the line, otherwise just when it gets there,
+                // on a second line if need be: the page's heading names the stop, and a cut-off
+                // platform helps nobody.
+                ViewThatFits(in: .horizontal) {
+                    if !isNarrow { Text(detail(naming: true)).lineLimit(1) }
+                    Text(detail(naming: false)).fixedSize(horizontal: false, vertical: true)
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
             }
             Spacer(minLength: 6)
-            VStack(alignment: .trailing, spacing: 2) {
-                HStack(spacing: 3) {
-                    if departure.isRealtime { LiveDot() }
-                    Text(status)
-                        .font(.subheadline.weight(isPlanned ? .bold : .medium))
-                        .monospacedDigit()
-                        .foregroundStyle(departure.isCancelled ? Theme.warning : Theme.ink)
-                }
-                if isPlanned {
-                    Text("Yours").font(.caption.weight(.semibold)).foregroundStyle(Theme.tint)
-                } else if let difference, !departure.isCancelled {
-                    Text(difference.signedMinutesText).font(.caption).foregroundStyle(.secondary)
-                }
-            }
+            wait(alignment: .trailing)
         }
-        .padding(.horizontal, 12)
-        .frame(minHeight: 60)
-        .background {
-            if isPlanned { RoundedRectangle(cornerRadius: 12).fill(Theme.tint.opacity(0.12)).padding(3) }
-        }
-        .opacity(isGone && !isPlanned ? 0.7 : 1)
-        .accessibilityElement(children: .combine)
     }
 
     private var pill: LinePill {
@@ -409,10 +470,9 @@ private struct BoardRow: View {
             .font(.subheadline.weight(.medium))
     }
 
-    private var detail: String {
+    private func detail(naming: Bool) -> String {
         var parts: [String] = []
-        // The page's heading names the stop already; a narrow window has no room to repeat it.
-        if let there = departure.arrivalThere { parts.append(isNarrow ? "Arrives \(there.clock)" : "\(destination) \(there.clock)") }
+        if let there = departure.arrivalThere { parts.append(naming ? "\(destination) \(there.clock)" : "Arrives \(there.clock)") }
         if let platform = departure.platform { parts.append("platform \(platform)") }
         return parts.joined(separator: " · ")
     }
