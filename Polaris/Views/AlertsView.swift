@@ -8,9 +8,13 @@ struct AlertsView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.paneClose) private var paneClose
     @Environment(\.openURL) private var openURL
+    @Environment(\.scenePhase) private var scenePhase
     @State private var editing: RouteAlert?
     @State private var testResult: String?
     @State private var testing = false
+    /// The alerts server's page, pushed from a flag rather than a link in a row: applying a server
+    /// there takes away the row that opened it, and the page must stay until its note is read.
+    @State private var showingServer = false
     /// Inside Settings it's pushed; from the home page it's its own sheet.
     var isSheet = true
 
@@ -28,16 +32,16 @@ struct AlertsView: View {
     }
 
     private var contentForm: some View {
-        Form {
+        let blocker = store.blocker
+        return Form {
             if store.alerts.isEmpty {
                 Section {
                     ContentUnavailableView("No lines yet", systemImage: "bell.badge")
                         .listRowBackground(Color.clear)
                 }
                 Section {
-                    Button("Add a line", systemImage: "plus") { editing = RouteAlert() }
-                        .formButton()
-                        .disabled(!store.isConfigured)
+                    addButton(blocker)
+                    if let blocker { blockerRows(blocker) }
                 }
             } else {
                 Section {
@@ -49,13 +53,13 @@ struct AlertsView: View {
                         }
                     }
                     .onDelete { offsets in offsets.map { store.alerts[$0].id }.forEach(store.delete) }
-                    Button("Add a line", systemImage: "plus") { editing = RouteAlert() }
-                        .formButton()
-                        .disabled(!store.isConfigured)
+                    addButton(blocker)
+                    if let blocker { blockerRows(blocker) }
                 } header: {
                     Text("Your lines")
                 } footer: {
-                    if let problem = store.statusProblem ?? store.syncProblem {
+                    // A server that didn't answer is said beside Add a line already.
+                    if let problem = store.statusProblem ?? store.syncProblem, blocker != .unreachable, blocker != .refused {
                         Text(problem).foregroundStyle(Theme.warning)
                     } else if let checked = store.checkedAt {
                         Text("TfL checked at \(checked.clock).")
@@ -63,45 +67,106 @@ struct AlertsView: View {
                 }
             }
 
-            // The server, as a row with what's in use: the way to set one up, in place of the
-            // paragraph that used to say where to find it. Always there, so applying a server
-            // on its page doesn't take the page away before its note is read.
-            Group {
+            // Your own server, to change it here as well as in Settings. The built-in one needs
+            // nothing from anyone, and a missing or refusing server is offered beside Add a line.
+            if let server = store.server, !server.isBuiltIn, blocker?.fix != .openServer {
                 Section {
-                    NavigationLink {
-                        AlertServerPage()
-                    } label: {
-                        LabeledContent {
-                            Text(store.server.map { $0.isBuiltIn ? "Built in" : $0.label } ?? "Not set")
-                        } label: {
-                            Label {
-                                Text(store.isConfigured ? "Alerts server" : "Connect alerts server")
-                            } icon: {
-                                SettingsIcon(symbol: "antenna.radiowaves.left.and.right", color: .gray)
-                            }
+                    Button { showingServer = true } label: {
+                        HStack {
+                            // Settings' own row, so at the largest sizes the address goes under
+                            // the name rather than the name wrapping under the icon.
+                            SettingsRow(SetupItem.alerts.title, symbol: "antenna.radiowaves.left.and.right", color: .gray,
+                                        value: server.label)
+                                .foregroundStyle(Color.primary)
+                            // Grey like a navigation row's, not the button's tint.
+                            Image(systemName: "chevron.right").font(.footnote.weight(.semibold))
+                                .foregroundStyle(Color(uiColor: .tertiaryLabel))
                         }
                     }
                 }
             }
 
-            if !store.alerts.isEmpty, store.isConfigured { notifications }
+            // Off altogether is said beside Add a line instead.
+            if !store.alerts.isEmpty, store.isConfigured, blocker != .notificationsOff { notifications }
         }
         .navigationTitle("Alerts")
         .navigationBarTitleDisplayMode(.inline)
-        .refreshable { await store.refreshStatus(force: true) }
+        .navigationDestination(isPresented: $showingServer) { AlertServerPage() }
+        // Each asks only in its own case: TfL's status for your lines, or the server with none.
+        .refreshable {
+            await store.refreshStatus(force: true)
+            await store.checkServer(force: true)
+        }
         .task {
             await store.refreshPermission()
             await store.refreshStatus()
+            // With no lines, nothing else would say whether the server answers.
+            await store.checkServer()
+        }
+        // Back from the phone's Settings, where notifications may have just been turned on: read
+        // them again (asking nothing, sending nothing), since the task above doesn't run again.
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { Task { await store.refreshPermission() } }
         }
         .paneSheet(item: $editing, id: "new-alert") { alert in
             NavigationStack { AlertEditor(alert: alert, isNew: true) }
         }
     }
 
+    /// Off only while there's no server to keep a line on (none set, or the Keychain won't give
+    /// the saved one); the reason is right under it.
+    private func addButton(_ blocker: AlertBlocker?) -> some View {
+        Button("Add a line", systemImage: "plus") { editing = RouteAlert() }
+            .formButton()
+            .disabled(blocker?.blocksAdding == true)
+    }
+
+    /// Why alerts can't work now, then the one thing that fixes it.
+    @ViewBuilder private func blockerRows(_ blocker: AlertBlocker) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Image(systemName: blocker.symbol)
+                .foregroundStyle(blocker == .noServer ? AnyShapeStyle(.secondary) : AnyShapeStyle(Theme.warning))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(blocker.title).font(.subheadline.weight(.semibold))
+                Text(blocker.detail).font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+        .padding(.vertical, 2)
+        .accessibilityElement(children: .combine)
+        Button {
+            switch blocker.fix {
+            case .openServer: showingServer = true
+            case .retry: Task { await store.retry() }
+            case .openNotificationSettings: openURL(URL(string: UIApplication.openNotificationSettingsURLString)!)
+            }
+        } label: {
+            if blocker.fix == .openServer {
+                HStack {
+                    Text(blocker.fixTitle)
+                    Spacer()
+                    Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+                }
+            } else if blocker.fix == .retry, store.checking {
+                // Waits for the check it started (up to the 20-second timeout), so taps don't stack.
+                HStack {
+                    Text(blocker.fixTitle)
+                    Spacer()
+                    ProgressView()
+                }
+            } else {
+                Text(blocker.fixTitle)
+            }
+        }
+        .formButton()
+        .disabled(blocker.fix == .retry && store.checking)
+    }
+
     @ViewBuilder private var notifications: some View {
         Section {
             switch store.permission?.authorizationStatus {
             case .denied:
+                // Reached only while a server problem is said beside Add a line first.
                 Button("Notifications are off for Polaris", systemImage: "bell.slash") {
                     openURL(URL(string: UIApplication.openNotificationSettingsURLString)!)
                 }
@@ -198,7 +263,7 @@ struct AlertSummary: View {
                 .lineLimit(1)
             }
         } else {
-            Text(AlertStore.shared.isConfigured ? "Checking TfL…" : "Not checked: no alert server").font(.caption).foregroundStyle(.tertiary)
+            Text(AlertStore.shared.isConfigured ? "Checking TfL…" : "Not checked: no alerts server").font(.caption).foregroundStyle(.tertiary)
         }
     }
 }
@@ -228,8 +293,8 @@ struct AlertIssueRow: View {
     }
 }
 
-/// The alerts server on a page of its own, reached from Alerts when none is set: the same
-/// fields as in Settings.
+/// The alerts server on a page of its own, reached from Alerts when none is set or yours is in
+/// use: the same fields as in Settings' "Your own keys and server".
 struct AlertServerPage: View {
     @State private var draft = AlertServerDraft()
     @FocusState private var focus: String?

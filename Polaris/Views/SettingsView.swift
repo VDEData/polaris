@@ -6,10 +6,6 @@ struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.paneClose) private var paneClose
     @State private var picking: SavedSlot?
-    /// A key field being typed into.
-    @FocusState private var editingKey: String?
-    /// The alerts server as typed; closing Settings without "Use this server" drops it.
-    @State private var serverDraft = AlertServerDraft()
 
     enum SavedSlot: String, Identifiable {
         case home = "Home", work = "Work"
@@ -18,7 +14,7 @@ struct SettingsView: View {
 
     var body: some View {
         NavigationStack {
-            settingsForm.keepsSheetWhenUnfolded(editingKey != nil)
+            settingsForm
         }
     }
 
@@ -45,8 +41,9 @@ struct SettingsView: View {
                     NavigationLink {
                         RouteSourcesView()
                     } label: {
+                        // Only sources a search would ask: Google without a key isn't on.
                         SettingsRow("Route sources", symbol: "arrow.triangle.branch", color: .teal,
-                                    value: "\(ProviderID.allCases.filter(settings.isEnabled).count) on")
+                                    value: settings.sourcesOnText(allowance: GoogleUsage.shared.allowance, now: .now))
                     }
                 }
 
@@ -55,7 +52,15 @@ struct SettingsView: View {
                     savedRow(.work, place: places.work)
                 }
 
-                ConnectionSections(draft: serverDraft, focus: $editingKey)
+                // Keys and an alerts server for people who build Polaris themselves, off the
+                // main list: what's built into the app needs none of it.
+                Section {
+                    NavigationLink {
+                        OwnServerPage()
+                    } label: {
+                        SettingsRow(ConnectionSections.title, symbol: "key.fill", color: .gray)
+                    }
+                }
 
                 Section("Data") {
                     // The credits each source's terms ask for. Markdown, so the links can be tapped.
@@ -82,13 +87,13 @@ struct SettingsView: View {
     }
 
     /// A saved place: its name, or "Add" in the tint while it isn't set; either way a tap picks it.
+    /// "Add" is the row's value, so at accessibility sizes it goes under the name, not beside it.
     private func savedRow(_ slot: SavedSlot, place: Place?) -> some View {
         Button { picking = slot } label: {
             HStack {
                 SettingsRow(slot.rawValue, symbol: slot == .home ? "house.fill" : "briefcase.fill", color: slot == .home ? .blue : .brown,
-                            value: place?.name)
+                            value: place?.name ?? "Add", valueColor: place == nil ? Theme.tint : .secondary)
                     .foregroundStyle(Color.primary)
-                if place == nil { Text("Add").foregroundStyle(Theme.tint) }
                 Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
             }
         }
@@ -107,12 +112,14 @@ struct SettingsRow: View {
     var symbol: String
     var color: Color
     var value: String?
+    var valueColor: Color
 
-    init(_ title: String, symbol: String, color: Color, value: String? = nil) {
+    init(_ title: String, symbol: String, color: Color, value: String? = nil, valueColor: Color = .secondary) {
         self.title = title
         self.symbol = symbol
         self.color = color
         self.value = value
+        self.valueColor = valueColor
     }
 
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -124,12 +131,13 @@ struct SettingsRow: View {
                 // The value under the title, so neither is squeezed into breaking mid-word.
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
-                    if let value { Text(value).foregroundStyle(Color.secondary) }
+                    if let value { Text(value).foregroundStyle(valueColor) }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             } else {
                 Text(title).frame(maxWidth: .infinity, alignment: .leading)
-                if let value { Text(value).foregroundStyle(Color.secondary).lineLimit(1) }
+                // Cut in the middle, so a long address keeps its host and its end.
+                if let value { Text(value).foregroundStyle(valueColor).lineLimit(1).truncationMode(.middle) }
             }
         }
     }
@@ -168,15 +176,24 @@ struct RouteSourcesView: View {
         Form {
             Section {
                 ForEach(ProviderID.allCases, id: \.self) { provider in
-                    Toggle(isOn: Binding(get: { settings.isEnabled(provider) }, set: { settings.setEnabled(provider, $0) })) {
+                    let state = settings.sourceState(provider, allowance: GoogleUsage.shared.allowance, now: .now)
+                    // Without a key Google can't be asked, so its switch shows off and can't be
+                    // moved; it comes back as it was once a key is set.
+                    let needsKey = state == .cantRun(SourceState.needsKey)
+                    Toggle(isOn: Binding(get: { settings.isEnabled(provider) && !needsKey }, set: { settings.setEnabled(provider, $0) })) {
                         Label {
                             Text(provider.name)
-                            if let note = note(provider) {
-                                Text(note).foregroundStyle(provider == .google ? Theme.warning : .secondary)
+                            if let note = note(provider, state) {
+                                Text(note).foregroundStyle(state == .on ? AnyShapeStyle(.secondary) : AnyShapeStyle(Theme.warning))
                             }
                         } icon: {
                             SettingsIcon(symbol: Self.symbol(provider), color: Theme.color(provider))
                         }
+                    }
+                    .disabled(needsKey)
+                    if needsKey {
+                        NavigationLink("Add a Google key") { OwnServerPage() }
+                            .foregroundStyle(Theme.tint)
                     }
                 }
             }
@@ -198,14 +215,11 @@ struct RouteSourcesView: View {
         .navigationBarTitleDisplayMode(.inline)
     }
 
-    /// Only what a person couldn't guess: Google needs a key until one is set; Apple gives a time,
-    /// not a route.
-    private func note(_ provider: ProviderID) -> String? {
-        switch provider {
-        case .google: settings.isEnabled(.google) && settings.googleKey == nil ? "No key set, so not asked" : nil
-        case .apple: "Estimate only"
-        case .tfl, .transitous: nil
-        }
+    /// Only what a person couldn't guess: why a source that's on won't be asked (Google with no
+    /// key, or none of its free allowance left); Apple gives a time, not a route.
+    private func note(_ provider: ProviderID, _ state: SourceState) -> String? {
+        if case .cantRun(let why) = state { return why }
+        return provider == .apple ? "Estimate only" : nil
     }
 
     /// What each source gives, as a symbol: routes, the Underground, timetables, a time.
@@ -223,20 +237,39 @@ struct RouteSourcesView: View {
 struct SettingsIcon: View {
     var symbol: String
     var color: Color
-    @ScaledMetric(relativeTo: .body) private var size: CGFloat = 29
+    var size: CGFloat = 29
 
     init(symbol: String, color: Color, size: CGFloat = 29) {
         self.symbol = symbol
         self.color = color
-        _size = ScaledMetric(wrappedValue: size, relativeTo: .body)
+        self.size = size
     }
 
     var body: some View {
-        Image(systemName: symbol)
-            .font(.system(size: size * 0.5, weight: .semibold))
-            .foregroundStyle(.white)
-            .frame(width: size, height: size)
-            .background(color.gradient, in: .circle)
+        // It grows with the text only up to the first accessibility size: past that, at about
+        // 90 points on the cover, it took the room the title needed and broke words in two.
+        Disc(symbol: symbol, color: color, size: size)
+            .dynamicTypeSize(...DynamicTypeSize.accessibility1)
             .accessibilityHidden(true)
+    }
+
+    private struct Disc: View {
+        var symbol: String
+        var color: Color
+        @ScaledMetric(relativeTo: .body) private var size: CGFloat = 29
+
+        init(symbol: String, color: Color, size: CGFloat) {
+            self.symbol = symbol
+            self.color = color
+            _size = ScaledMetric(wrappedValue: size, relativeTo: .body)
+        }
+
+        var body: some View {
+            Image(systemName: symbol)
+                .font(.system(size: size * 0.5, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: size, height: size)
+                .background(color.gradient, in: .circle)
+        }
     }
 }

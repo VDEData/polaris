@@ -8,8 +8,11 @@ struct AlertEditor: View {
     @Environment(AlertStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @Environment(\.paneClose) private var paneClose
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var addingLine = false
     @State private var customDays = false
+    @FocusState private var naming: Bool
+    private static let nameRow = "name"
     /// The alert as it opened, to tell whether it has been edited.
     @State private var original: RouteAlert?
 
@@ -32,9 +35,13 @@ struct AlertEditor: View {
 
             Section {
                 ForEach(alert.segments) { segment in
-                    HStack(spacing: 10) {
+                    // The stretch beside its line; under it at accessibility sizes, where side by
+                    // side cuts both down to a few letters.
+                    let layout = typeSize.isAccessibilitySize
+                        ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6)) : AnyLayout(HStackLayout(spacing: 10))
+                    layout {
                         LinePill(mode: segment.legMode, line: segment.line.name, color: segment.color, compact: true)
-                        Text(segment.stretch).lineLimit(2)
+                        Text(segment.stretch).lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                     }
                 }
                 .onDelete { alert.segments.remove(atOffsets: $0) }
@@ -125,6 +132,8 @@ struct AlertEditor: View {
 
             Section("Name") {
                 TextField(alert.defaultName, text: $alert.name)
+                    .focused($naming)
+                    .id(Self.nameRow)
             }
 
             if !isNew {
@@ -137,6 +146,7 @@ struct AlertEditor: View {
                 }
             }
         }
+        .keepsRowAboveKeyboard(Self.nameRow, while: naming)
         .onAppear { if original == nil { original = alert } }
         // A page pushed inside a sheet, or an edit not yet saved.
         .keepsSheetWhenUnfolded(!isNew || (original.map { $0 != alert } ?? false))

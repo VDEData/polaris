@@ -37,13 +37,20 @@ final class AppSettings {
 
     /// Keys pasted in Settings live in the Keychain and beat the build-time ones.
     /// Written only when changed here, never while being read in (`loading`).
-    var googleKeyOverride: String { didSet { if !loading { Keychain.set(googleKeyOverride, for: "google") } } }
-    var tflKeyOverride: String { didSet { if !loading { Keychain.set(tflKeyOverride, for: "tfl") } } }
+    var googleKeyOverride: String { didSet { if !loading { secrets.write(googleKeyOverride, for: "google") } } }
+    var tflKeyOverride: String { didSet { if !loading { secrets.write(tflKeyOverride, for: "tfl") } } }
     /// Who Transitous can reach about this install's requests (User-Agent); blank is the build's.
-    var contactOverride: String { didSet { if !loading { Keychain.set(contactOverride, for: "contact") } } }
+    var contactOverride: String { didSet { if !loading { secrets.write(contactOverride, for: "contact") } } }
 
-    init(defaults: UserDefaults = .standard) {
+    /// Where pasted keys live (the Keychain; a test's own store), and the keys built into the app.
+    private let secrets: any SecretStore
+    private let builtIn: @Sendable (String) -> String?
+
+    init(defaults: UserDefaults = .standard, secrets: any SecretStore = SystemKeychain(),
+         builtIn: @escaping @Sendable (String) -> String? = { Bundle.main.object(forInfoDictionaryKey: $0) as? String }) {
         self.defaults = defaults
+        self.secrets = secrets
+        self.builtIn = builtIn
         disabledProviders = Set((defaults.stringArray(forKey: "disabledProviders") ?? []).compactMap(ProviderID.init))
         deepSearch = defaults.object(forKey: "deepSearch") as? Bool ?? true
         sortOrder = defaults.string(forKey: "sortOrder").flatMap(SortOrder.init) ?? .best
@@ -73,7 +80,7 @@ final class AppSettings {
         for (account, apply) in [("google", { (v: String) in self.googleKeyOverride = v }),
                                  ("tfl", { (v: String) in self.tflKeyOverride = v }),
                                  ("contact", { (v: String) in self.contactOverride = v })] {
-            switch Keychain.read(account) {
+            switch secrets.read(account) {
             case .value(let v): apply(v)
             case .notFound: apply("")
             case .unreadable: pending = true
@@ -84,14 +91,14 @@ final class AppSettings {
 
     var googleKey: String? {
         if keysPending { loadKeys() }
-        return Self.firstNonEmpty(googleKeyOverride, Bundle.main.object(forInfoDictionaryKey: "GoogleRoutesAPIKey") as? String)
+        return Self.firstNonEmpty(googleKeyOverride, builtIn("GoogleRoutesAPIKey"))
     }
     var tflKey: String? {
         if keysPending { loadKeys() }
-        return Self.firstNonEmpty(tflKeyOverride, Bundle.main.object(forInfoDictionaryKey: "TfLAppKey") as? String)
+        return Self.firstNonEmpty(tflKeyOverride, builtIn("TfLAppKey"))
     }
-    var hasBuiltInGoogleKey: Bool { Self.firstNonEmpty(Bundle.main.object(forInfoDictionaryKey: "GoogleRoutesAPIKey") as? String) != nil }
-    var hasBuiltInTfLKey: Bool { Self.firstNonEmpty(Bundle.main.object(forInfoDictionaryKey: "TfLAppKey") as? String) != nil }
+    var hasBuiltInGoogleKey: Bool { Self.firstNonEmpty(builtIn("GoogleRoutesAPIKey")) != nil }
+    var hasBuiltInTfLKey: Bool { Self.firstNonEmpty(builtIn("TfLAppKey")) != nil }
 
     func isEnabled(_ provider: ProviderID) -> Bool { !disabledProviders.contains(provider) }
 
@@ -99,8 +106,47 @@ final class AppSettings {
         if enabled { disabledProviders.remove(provider) } else { disabledProviders.insert(provider) }
     }
 
+    /// Whether a search would ask this source now, and if not, why.
+    func sourceState(_ provider: ProviderID, allowance: GoogleAllowance, now: Date) -> SourceState {
+        SourceState.of(provider, enabled: isEnabled(provider), hasGoogleKey: googleKey != nil, deep: deepSearch,
+                       allowance: allowance, now: now)
+    }
+
+    /// "3 on": the sources a search would ask now, so Google without a key isn't counted.
+    func sourcesOnText(allowance: GoogleAllowance, now: Date) -> String {
+        SourceState.onText(ProviderID.allCases.map { sourceState($0, allowance: allowance, now: now) })
+    }
+
     private static func firstNonEmpty(_ values: String?...) -> String? {
         values.lazy.compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty }
+    }
+}
+
+/// Whether a source would be asked on the next search: what Route sources shows and counts.
+/// Google needs a key and some of its free allowance left, as a search decides it
+/// (`SearchModel.googlePlan`); the others only need to be on.
+enum SourceState: Equatable, Sendable {
+    case on
+    /// Switched off in Route sources.
+    case turnedOff
+    /// On, but a search won't ask it, for this reason.
+    case cantRun(String)
+
+    static let needsKey = "Needs a key", allowanceUsed = "Free allowance used this month"
+
+    static func of(_ provider: ProviderID, enabled: Bool, hasGoogleKey: Bool, deep: Bool,
+                   allowance: GoogleAllowance, now: Date) -> SourceState {
+        guard enabled else { return .turnedOff }
+        guard provider == .google else { return .on }
+        switch SearchModel.googlePlan(enabled: true, hasKey: hasGoogleKey, deep: deep, allowance: allowance, now: now) {
+        case .ask: return .on
+        case .off: return .cantRun(hasGoogleKey ? allowanceUsed : needsKey)
+        }
+    }
+
+    static func onText(_ states: [SourceState]) -> String {
+        let on = states.filter { $0 == .on }.count
+        return on == 0 ? "None on" : "\(on) on"
     }
 }
 
