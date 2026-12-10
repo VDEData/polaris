@@ -240,7 +240,15 @@ struct JourneySheet: View {
     /// the planned trains with their live times while they can still be caught, the next ones you
     /// could catch once they can't, and each later ride from when you'd reach it.
     static func liveTimes(_ journey: Journey, now: Date, board: (Leg) -> DepartureBoard?) -> TripTimeline {
-        TripTimeline.make(journey, log: TripLog(began: now), current: 0, now: now, board: board)
+        var live = TripTimeline.make(journey, log: TripLog(began: now), current: 0, now: now, board: board)
+        // The walk to the first ride starts now, but Go keeps that ride's planned train until it
+        // has gone (you may hurry). A train the walk gets there after is one the strip has dimmed
+        // (`Reach`), so an arrival off it is a guess, and isn't sent.
+        if journey.legs.count > 1, !journey.legs[0].mode.isTransit, journey.legs[1].mode.isTransit,
+           live.steps[0].arrival > live.steps[1].departure {
+            live.steps[1].isEstimate = true
+        }
+        return live
     }
 
     /// "On my way to Canary Wharf, taking the Jubilee. Arriving about 14:38." with the live arrival,

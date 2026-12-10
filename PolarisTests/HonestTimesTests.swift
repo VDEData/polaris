@@ -312,6 +312,20 @@ struct HonestTimesTests {
         #expect(!text.contains(route.arrival.clock), "the planned arrival can't happen either")
     }
 
+    @Test func anArrivalOffATrainTheWalkCantReachIsNotSent() {
+        // Set off at 14:05 with a 4 min walk to the 14:09. Shared at 14:08, the walk there runs to
+        // 14:12, so the 14:09 can't be the train: the page's strip has it dimmed.
+        let route = journey(leaves: thu(14, 5))
+        let ride = route.legs[1]
+        let live = JourneySheet.liveTimes(route, now: now) { $0.id == ride.id ? board(for: ride, plannedLate: 0) : nil }
+        let text = JourneySheet.shareText(route, live: live, destination: "B", now: now, calendar: calendar)
+        #expect(!text.contains("Arriving"), "\(text)")
+        // A minute after setting off the walk still makes it: the arrival goes.
+        let early = JourneySheet.liveTimes(route, now: thu(14, 5)) { $0.id == ride.id ? board(for: ride, plannedLate: 0) : nil }
+        #expect(JourneySheet.shareText(route, live: early, destination: "B", now: thu(14, 5), calendar: calendar)
+                    .contains("Arriving about \(route.arrival.clock)"))
+    }
+
     @Test func aTripForLaterSaysItsDayWhenShared() {
         let route = journey(leaves: thu(9, 45, plusDays: 1))
         let live = JourneySheet.liveTimes(route, now: now) { _ in nil }
