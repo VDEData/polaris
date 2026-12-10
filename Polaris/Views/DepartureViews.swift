@@ -459,6 +459,9 @@ private struct BoardRow: View {
             Spacer(minLength: 6)
             wait(alignment: .trailing)
         }
+        // A row that runs to three lines in a narrow panel keeps clear of the rule above it and of
+        // the highlight on yours; a two-line row is still the 60 pt minimum.
+        .padding(.vertical, 6)
     }
 
     private var pill: LinePill {
