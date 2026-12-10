@@ -35,13 +35,13 @@ struct RouteOptionsTests {
         model.setDate(eleven)
         model.setDate(quarterPast)
         #expect(run.searched == query, "nothing applies while Options is up")
-        #expect(model.dismissed(pageStays: true, applyingTo: &query))
+        #expect(model.dismissed(pageStays: true, applyingTo: &query, now: ten))
         #expect(query.time == .departAt(quarterPast))
         // The page's task, run on every change of trip: one search for the changed one.
         await run.run(query, resolve: { $0 }, start: { starts.append($0) })
         #expect(starts.count == 2, "the first trip, then one for the new time")
         // Another close signal (the binding and a push both firing): nothing more.
-        #expect(!model.dismissed(pageStays: true, applyingTo: &query))
+        #expect(!model.dismissed(pageStays: true, applyingTo: &query, now: ten))
         await run.run(query, resolve: { $0 }, start: { starts.append($0) })
         #expect(starts.count == 2, "asked again for a trip already searched: nothing more")
     }
@@ -49,10 +49,11 @@ struct RouteOptionsTests {
     @Test func showingAgainKeepsThePendingTime() {
         let model = RouteOptionsModel(settings: settings())
         model.show(current: .leaveNow)
+        // Arrive by starts an hour ahead (an arrival now has already passed).
         model.pick(.arrive, now: ten)
         // Its button tapped again beside the panel, or the sheet rebuilt as a panel by a fold.
         model.show(current: .leaveNow)
-        #expect(model.time == .arriveBy(ten))
+        #expect(model.time == .arriveBy(eleven))
         #expect(model.isShowing)
     }
 

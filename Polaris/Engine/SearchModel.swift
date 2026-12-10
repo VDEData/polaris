@@ -24,6 +24,8 @@ final class SearchModel {
     private(set) var checkingNetwork = false
     /// From and to are the same place (or within `samePlaceDistance`): nothing to plan, nothing asked.
     private(set) var alreadyThere = false
+    /// When this list's search started: how old its times are (`StaleResults`).
+    private(set) var searchedAt: Date?
     private var found: [Journey] = []
     private var task: Task<Void, Never>?
     private let usage: GoogleUsage
@@ -90,6 +92,7 @@ final class SearchModel {
     nonisolated static func isFresh(checked: Date, now: Date) -> Bool { now.timeIntervalSince(checked) < networkFreshFor }
 
     func search(_ query: JourneyQuery, settings: AppSettings) {
+        searchedAt = .now
         task?.cancel()
         // The cancelled search's status check won't clear it.
         checkingNetwork = false
@@ -104,7 +107,9 @@ final class SearchModel {
         guard !alreadyThere else { return }
         #if DEBUG
         if Demo.disrupted {
-            found = Demo.disruptedJourneys(query)
+            let stale = TimesDemo.takeStale()
+            found = TimesDemo.folding(TimesDemo.retimed(Demo.disruptedJourneys(query), for: query, stale: stale))
+            if stale { searchedAt = Date.now.addingTimeInterval(-9 * 60) }
             network = Demo.disruptedNetwork
             statuses = [.google: .off("Turned off"), .tfl: .done(found.filter { $0.providers.contains(.tfl) }.count),
                         .transitous: .done(found.filter { $0.providers.contains(.transitous) }.count), .apple: .off("Turned off")]

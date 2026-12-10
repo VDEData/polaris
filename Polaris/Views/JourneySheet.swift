@@ -69,7 +69,11 @@ struct JourneySheet: View {
             // the page's one wide button to itself. Neither where the Duo's column holds only Back.
             if trip == nil, !router.columnHoldsOneButton {
                 ToolbarItem(placement: .topBarTrailing) {
-                    ShareLink(item: shareText) { Label("Share", systemImage: "square.and.arrow.up") }
+                    // Worked out again each minute (and as boards load), so a page left open
+                    // shares the times as they are, not as they were when it opened.
+                    TimelineView(.everyMinute) { context in
+                        ShareLink(item: shareText(now: context.date)) { Label("Share", systemImage: "square.and.arrow.up") }
+                    }
                 }
                 if AlertStore.shared.isConfigured, hasTfLLines {
                     ToolbarItem(placement: .topBarTrailing) {
@@ -205,16 +209,18 @@ struct JourneySheet: View {
 
     /// When to set off. A walk all the way has no train to catch, so it never runs late: until its
     /// time it says when, as the times beside it do, and after that whenever you're ready.
-    static func leaveText(_ journey: Journey, now: Date) -> String {
+    static func leaveText(_ journey: Journey, now: Date, calendar: Calendar = .current) -> String {
         let minutes = Int((journey.departure.timeIntervalSince(now) / 60).rounded(.down))
+        // An hour or more off: the time, with its day when it isn't today ("Leave tomorrow at 09:45").
+        let at = RouteOptions.day(journey.departure, now: now, calendar: calendar).map { "Leave \($0) at " } ?? "Leave at "
         if journey.isWalkOnly {
-            if minutes >= 60 { return "Leave at \(journey.departure.clock)" }
+            if minutes >= 60 { return at + RouteOptions.clock(journey.departure, calendar: calendar) }
             return minutes >= 1 ? "Leave in \(minutes) min" : "Leave when you're ready"
         }
-        if minutes >= 60 { return "Leave at \(journey.departure.clock)" }
+        if minutes >= 60 { return at + RouteOptions.clock(journey.departure, calendar: calendar) }
         if minutes >= 1 { return "Leave in \(minutes) min" }
         if minutes >= -1 { return "Leave now" }
-        return "Was due to leave at \(journey.departure.clock)"
+        return "Was due to leave at \(RouteOptions.clock(journey.departure, calendar: calendar))"
     }
 
     private func leaveIsUrgent(_ now: Date) -> Bool {
@@ -223,10 +229,52 @@ struct JourneySheet: View {
         return seconds < 120 && seconds > -600
     }
 
-    private var shareText: String {
+    /// What Share sends at `now`: during Go the trip as it's going, otherwise the journey re-timed
+    /// from its rides' boards as loaded (nothing is fetched for it).
+    private func shareText(now: Date) -> String {
+        let live = trip?.timeline ?? Self.liveTimes(journey, now: now) { departures.board($0)?.value?.asOf(now) }
+        return Self.shareText(journey, live: live, destination: query.destination.name, now: now)
+    }
+
+    /// The journey re-timed from the boards loaded for it, as Go would time it if it started now:
+    /// the planned trains with their live times while they can still be caught, the next ones you
+    /// could catch once they can't, and each later ride from when you'd reach it.
+    static func liveTimes(_ journey: Journey, now: Date, board: (Leg) -> DepartureBoard?) -> TripTimeline {
+        var live = TripTimeline.make(journey, log: TripLog(began: now), current: 0, now: now, board: board)
+        // The walk to the first ride starts now, but Go keeps that ride's planned train until it
+        // has gone (you may hurry). A train the walk gets there after is one the strip has dimmed
+        // (`Reach`), so an arrival off it is a guess, and isn't sent.
+        if journey.legs.count > 1, !journey.legs[0].mode.isTransit, journey.legs[1].mode.isTransit,
+           live.steps[0].arrival > live.steps[1].departure {
+            live.steps[1].isEstimate = true
+        }
+        return live
+    }
+
+    /// "On my way to Canary Wharf, taking the Jubilee. Arriving about 14:38." with the live arrival,
+    /// or for a trip that isn't soon, when it leaves and on which day. Where the arrival would be a
+    /// guess (the planned train has gone and no board says what follows), it isn't sent.
+    static func shareText(_ journey: Journey, live: TripTimeline?, destination: String, now: Date, calendar: Calendar = .current) -> String {
+        let timed = live?.journey ?? journey
         let lines = journey.transitLegs.compactMap { $0.line.map(LinePill.shortName) }
         let how = lines.isEmpty ? "walking" : "taking the \(lines.formatted(.list(type: .and)))"
-        return "On my way to \(query.destination.name), \(how). Arriving about \(journey.arrival.clock)."
+        let leaves = timed.departure
+        let soon = leaves.timeIntervalSince(now) < 60 * 60
+        var text: String
+        if soon {
+            text = "On my way to \(destination), \(how)."
+        } else {
+            let day = RouteOptions.day(leaves, now: now, calendar: calendar).map { "\($0) at " } ?? "at "
+            text = "Going to \(destination), leaving \(day)\(RouteOptions.clock(leaves, calendar: calendar)), \(how)."
+        }
+        let guessed = live?.steps.contains(where: \.isEstimate) ?? false
+        if !guessed {
+            // Its day where it isn't the day already said (an arrival after midnight).
+            let said = soon ? now : leaves
+            let day = calendar.isDate(timed.arrival, inSameDayAs: said) ? nil : RouteOptions.day(timed.arrival, now: now, calendar: calendar)
+            text += " Arriving about \(RouteOptions.clock(timed.arrival, calendar: calendar))\(day.map { " \($0)" } ?? "")."
+        }
+        return text
     }
 
     /// Which sources found this journey: one row, opened for how each found it.
@@ -320,7 +368,7 @@ struct Itinerary: View {
                        departure: timed.legs[index].departure, arrival: timed.legs[index].arrival,
                        tripBoard: trip.flatMap { leg.mode.isTransit ? $0.board(for: leg) : nil },
                        platform: trip?.platform(for: leg) ?? leg.platform,
-                       state: state(index), reachable: reachable(index),
+                       state: state(index), reach: Reach.forRide(index, of: timed, leaving: query.time, underWay: trip != nil),
                        isAboard: trip.map { $0.legIndex == index && leg.mode.isTransit && !$0.isWaiting && !$0.missedRide } ?? false,
                        atStop: index > 0 ? timed.legs[index - 1].arrival : timed.legs[index].departure,
                        notices: journey.notices.filter { $0.leg == leg.id },
@@ -337,22 +385,25 @@ struct Itinerary: View {
         .surface()
     }
 
-    /// For a change, you can't be at the stop before the ride before gets in.
-    private func reachable(_ index: Int) -> Date? {
-        let timed = timed
-        guard let previous = timed.legs[..<index].lastIndex(where: \.mode.isTransit) else { return nil }
-        let walk = timed.legs[previous + 1 ..< index].reduce(0) { $0 + $1.duration }
-        return timed.legs[previous].arrival.addingTimeInterval(walk)
+    private func state(_ index: Int) -> StepState {
+        guard let trip else { return .planned }
+        return Self.state(index, legIndex: trip.legIndex, upcoming: trip.isUpcoming, arrived: trip.arrived)
     }
 
-    private func state(_ index: Int) -> LegRow.State {
-        guard let trip else { return .planned }
-        return index < trip.legIndex ? .done : index == trip.legIndex ? .current : .planned
+    /// A step's place on the timeline during Go. Set for later (tomorrow's trip) nothing is under
+    /// way yet, and once you've arrived every step is done: neither has a "Now".
+    static func state(_ index: Int, legIndex: Int, upcoming: Bool, arrived: Bool) -> StepState {
+        if upcoming { return .planned }
+        if arrived { return .done }
+        return index < legIndex ? .done : index == legIndex ? .current : .planned
     }
 }
 
+/// Where a step stands during Go: still to come, the one you're on ("Now"), or done.
+enum StepState { case planned, current, done }
+
 private struct LegRow: View {
-    enum State { case planned, current, done }
+    typealias State = StepState
 
     var leg: Leg
     var index: Int
@@ -367,7 +418,8 @@ private struct LegRow: View {
     /// Where it leaves from: during Go, the platform of the train you'll catch.
     var platform: String?
     var state: State
-    var reachable: Date?
+    /// When you can be at its stop at the soonest (`Reach.forRide`).
+    var reach = Reach()
     /// During Go, on this ride now: its board would only say your own train has gone.
     var isAboard = false
     /// When you get to the stop, so waiting counts against the ride.
@@ -616,12 +668,12 @@ private struct LegRow: View {
             Group {
                 if router.isPane {
                     Button(action: onBoard) {
-                        DepartureStrip(leg: leg, state: tripBoard.map { .loaded($0) } ?? departures.board(leg), reachable: reachable,
+                        DepartureStrip(leg: leg, state: tripBoard.map { .loaded($0) } ?? departures.board(leg), reach: reach,
                                        notRunningShown: notRunningShown)
                     }
                 } else {
                     NavigationLink(value: Page.board(leg)) {
-                        DepartureStrip(leg: leg, state: tripBoard.map { .loaded($0) } ?? departures.board(leg), reachable: reachable,
+                        DepartureStrip(leg: leg, state: tripBoard.map { .loaded($0) } ?? departures.board(leg), reach: reach,
                                        notRunningShown: notRunningShown)
                     }
                 }
