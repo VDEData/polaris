@@ -115,6 +115,12 @@ enum GoWords {
         return Int(minute(date) - minute(planned))
     }
 
+    /// "41 min", "1 h 05", from one time to another as the clock shows them (`minutes`): what's
+    /// said beside a time on screen ("Arrive 11:41") agrees with it and the clock.
+    static func minutesText(from date: Date, to later: Date) -> String {
+        TimeInterval(minutes(from: date, to: later) * 60).minutesText
+    }
+
     /// "2 min early", "on time", "4 min late": an arrival against the plan's, by the minutes shown,
     /// so the header, the banner and the Lock Screen say the same beside the same time.
     static func againstPlan(_ arrival: Date, planned: Date) -> String {
@@ -234,7 +240,8 @@ extension LiveTrip {
             return GoBanner(icon: .ride(leg), headline: headline, detail: (gone?.leg == legIndex ? "Next " : "") + leaves(leg, index: legIndex), then: nil)
         case .riding:
             let arrival = rideArrival
-            let minutes = max(0, Int(arrival.timeIntervalSince(now) / 60))
+            // Beside the time it says, so by the clock's minutes ("in 9 min, at 11:09" at 11:00:40).
+            let minutes = max(0, GoWords.minutes(from: now, to: arrival))
             let when = minutes == 0 ? "Next stop" : "In \(minutes) min, at \(arrival.clock)"
             // The train you're on, once Go knows which, not the one the plan had.
             let detail = yourDeparture.map { "On the \($0.expected.clock), \(when.prefix(1).lowercased() + when.dropFirst())" } ?? when
@@ -340,10 +347,11 @@ extension LiveTrip {
         case .arrived:
             return "\(destination) · \(GoWords.againstPlan(arrivedAt ?? eta, planned: journey.arrival))"
         case .upcoming:
-            return "\(destination) · \(eta.timeIntervalSince(timeline.journey.departure).minutesText) journey"
+            return "\(destination) · \(GoWords.minutesText(from: timeline.journey.departure, to: eta)) journey"
         default:
-            let left = eta.timeIntervalSince(now)
-            var parts = [destination, left > 0 ? "\(left.minutesText) to go" : "Due now"]
+            // Beside "Arrive 11:41" and the clock: 11:00:40 is 41 min to go, as they read.
+            let left = GoWords.minutes(from: now, to: eta)
+            var parts = [destination, left > 0 ? "\(GoWords.minutesText(from: now, to: eta)) to go" : "Due now"]
             if let walk = remainingWalk, !leg.mode.isTransit { parts.append("\(Self.distanceText(walk)) walk") }
             return parts.joined(separator: " · ")
         }

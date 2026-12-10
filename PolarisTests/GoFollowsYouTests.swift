@@ -531,6 +531,41 @@ struct GoFollowsYouTests {
         }
     }
 
+    /// "N min to go" from the clock and the arrival as they're shown, as early or late is: at
+    /// 06:43:40 beside "Arrive 07:24" that's 41 (06:43 to 07:24), not the 40 min 20 s left. And
+    /// either side of the next minute, where the guessed departure moves.
+    @Test func minutesToGoAreSaidFromTheMinutesShown() throws {
+        let journey = Self.bakerloo
+        let drive = T.Drive(journey, at: Self.at("06:38:00"), boards: [:], fix: T.paddington)
+        let trip = drive.trip!
+        drive.tick("06:38:00", at: T.paddington)
+        for time in ["06:43:40", "06:43:59", "06:44:01"] {
+            drive.tick(time)
+            // On the minute, so the seconds left and the minutes shown part.
+            #expect(trip.eta.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 60) == 0)
+            let arrive = try #require(trip.headerTitle.split(separator: " ").last.map(String.init))
+            #expect(trip.headerTitle == "Arrive \(arrive)")
+            let minutes = Int(Self.at(arrive + ":00").timeIntervalSince(Self.at(time.prefix(5) + ":00")) / 60)
+            #expect(trip.headerDetail == GoWords.keepingUnits("One Canada Square · \(minutes) min to go"), "\(time)")
+        }
+    }
+
+    /// On board, "in 4 min, at 06:49" from the minutes shown too, at 40 seconds past.
+    @Test func minutesToGetOffAreSaidFromTheMinutesShown() {
+        let journey = Self.bakerloo
+        let drive = T.Drive(journey, at: Self.at("06:38:00"), boards: T.bakerlooBoards(journey), fix: T.paddington)
+        let trip = drive.trip!
+        drive.tick("06:38:00", at: T.paddington)
+        drive.tick("06:41:30")
+        trip.take(.boarded(journey.legs[1]))
+        drive.tick("06:44:40")
+        #expect(trip.phase == .riding)
+        let arrival = trip.rideArrival
+        #expect(arrival.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 60) == 0)
+        let minutes = Int(arrival.timeIntervalSince(Self.at("06:44:00")) / 60)
+        #expect(trip.banner.detail.lowercased().hasSuffix("in \(minutes) min, at \(arrival.clock)"), "\(trip.banner.detail)")
+    }
+
     /// "I'm here" near the end of the last walk, where the fix won't settle on the pin; not
     /// further off, nor with no fix to go on.
     @Test func imHereArrives() {
