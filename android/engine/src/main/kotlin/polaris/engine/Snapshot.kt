@@ -126,7 +126,15 @@ object Snapshot {
     }
 
     @Serializable
-    internal data class NoticeDTO(val title: String, val detail: String, val severity: String, val source: String, val leg: String)
+    internal data class NoticeDTO(
+        val title: String,
+        val detail: String,
+        val severity: String,
+        val source: String,
+        val leg: String,
+        val section: String? = null,
+        val isClosure: Boolean? = null,
+    )
 
     @Serializable
     internal data class JourneyDTO(
@@ -146,7 +154,7 @@ object Snapshot {
             fare = fare, hasDisruption = disrupted,
             notices = notices.mapNotNull { n ->
                 val severity = ServiceNotice.Severity.entries.firstOrNull { it.name == n.severity } ?: return@mapNotNull null
-                ServiceNotice(n.title, n.detail, severity, provider(n.source) ?: ProviderID.tfl, n.leg)
+                ServiceNotice(n.title, n.detail, severity, provider(n.source) ?: ProviderID.tfl, n.leg, n.section, n.isClosure)
             },
         )
 
@@ -154,7 +162,7 @@ object Snapshot {
             fun of(j: Journey) = JourneyDTO(
                 j.id, j.departure.toEpochMilli(), j.arrival.toEpochMilli(), j.legs.map(LegDTO::of),
                 j.sources.map { listOf(it.provider.name, it.variant) }, j.fare, j.hasDisruption,
-                j.notices.map { NoticeDTO(it.title, it.detail, it.severity.name, it.source.name, it.leg) },
+                j.notices.map { NoticeDTO(it.title, it.detail, it.severity.name, it.source.name, it.leg, it.section, it.isClosure) },
             )
         }
     }

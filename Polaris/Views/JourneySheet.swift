@@ -565,12 +565,9 @@ private struct LegRow: View {
     }
 
     @ViewBuilder private var transitDetail: some View {
-        ForEach(notices, id: \.title) { notice in
-            // The header gives the reason a stretch has no service; here it marks the ride, and TfL's
-            // whole message opens on a tap.
-            AlertLine(alert: ServiceAlert(header: notice.title, detail: notice.detail.isEmpty ? nil : notice.detail),
-                      minor: notice.severity == .minor)
-        }
+        // The header gives the reason a stretch has no service; here it marks the ride, and TfL's
+        // whole message opens on a tap.
+        LegNotices(notices: notices)
         let info = [leg.stopCount.map { "\($0) stop\($0 == 1 ? "" : "s")" }, leg.duration.minutesText].compactMap { $0 }
         Button {
             if !leg.intermediateStops.isEmpty { withAnimation(.snappy) { showStops.toggle() } }
@@ -691,36 +688,6 @@ struct WalkSteps: View {
         case .loading, nil:
             ProgressView().controlSize(.small)
         }
-    }
-}
-
-/// An operator's status line ("Minor delays"), opening to the full message.
-struct AlertLine: View {
-    var alert: ServiceAlert
-    /// Worth knowing rather than a warning.
-    var minor = false
-    @State private var expanded = false
-
-    var body: some View {
-        Button {
-            withAnimation(.snappy) { expanded.toggle() }
-        } label: {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Image(systemName: minor ? "info.circle" : "exclamationmark.triangle.fill")
-                    .foregroundStyle(minor ? AnyShapeStyle(.secondary) : AnyShapeStyle(Theme.warning))
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(alert.header).font(.caption.weight(.semibold))
-                    if expanded, let detail = alert.detail {
-                        Text(detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-                Spacer(minLength: 0)
-            }
-            .multilineTextAlignment(.leading)
-            .contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-        .accessibilityHint(expanded ? "" : "Shows the full message")
     }
 }
 

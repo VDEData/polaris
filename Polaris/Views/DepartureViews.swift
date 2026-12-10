@@ -5,8 +5,12 @@ import SwiftUI
 struct DepartureStrip: View {
     var leg: Leg
     var state: Loadable<DepartureBoard>?
-    /// When you can be at this stop at the soonest: after the ride before, for a change.
+    /// When you can be at this stop at the soonest: after the ride before, for a change. With a
+    /// lead-in, the time it can't be before (`Reach.notBefore`).
     var reachable: Date?
+    /// Time on foot still to come before the stop, for a first ride: the walk there. Added to
+    /// the later of now and `reachable` against the strip's own clock, so it moves with the minutes.
+    var leadIn: TimeInterval = 0
     /// Ends with "All departures from …", for a strip that opens the board.
     var linksToBoard = true
     /// The page above already says the planned train isn't running.
@@ -35,23 +39,22 @@ struct DepartureStrip: View {
     private func content(_ board: DepartureBoard, now: Date) -> some View {
         let board = board.asOf(now)
         return VStack(alignment: .leading, spacing: 6) {
+            // The widest set of ticks that fits, each with its own hints, so a hint never names a
+            // train the strip leaves out. At the largest text sizes two ticks are wider than the
+            // column: yours alone.
             ViewThatFits(in: .horizontal) {
-                ticks(board, now: now, before: 2, after: 3)
-                ticks(board, now: now, before: 1, after: 3)
-                ticks(board, now: now, before: 1, after: 2)
-                ticks(board, now: now, before: 0, after: 1)
-                // At the largest text sizes two ticks are wider than the column: yours alone.
-                ticks(board, now: now, before: 0, after: 0)
-            }
-            if let line = verdict(board, now: now) {
-                Text(line.text)
-                    .font(.caption)
-                    .foregroundStyle(line.warn ? Theme.warning : .secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                window(board, now: now, Self.windows[0])
+                window(board, now: now, Self.windows[1])
+                window(board, now: now, Self.windows[2])
+                window(board, now: now, Self.windows[3])
+                window(board, now: now, Self.windows[4])
             }
             if linksToBoard {
-                HStack(spacing: 3) {
+                // The stop's name whole, on more lines at the largest sizes.
+                HStack(alignment: .firstTextBaseline, spacing: 3) {
                     Text("All departures from \(board.stopName)")
+                        .lineLimit(nil)
+                        .fixedSize(horizontal: false, vertical: true)
                     Image(systemName: "chevron.right").imageScale(.small)
                 }
                 .font(.caption.weight(.semibold))
@@ -60,19 +63,61 @@ struct DepartureStrip: View {
         }
     }
 
-    private func ticks(_ board: DepartureBoard, now: Date, before: Int, after: Int) -> some View {
+    /// How many ticks before yours and after it, widest first.
+    static let windows: [(before: Int, after: Int)] = [(2, 3), (1, 3), (1, 2), (0, 1), (0, 0)]
+
+    /// The trains a window shows: around yours, or around when the ride leaves if the board hasn't it.
+    func shown(_ board: DepartureBoard, before: Int, after: Int) -> [Departure] {
         let anchor = board.planned.flatMap { p in board.departures.firstIndex { $0.id == p.id } }
             ?? board.departures.firstIndex { $0.expected >= leg.departure.addingTimeInterval(-60) }
             ?? 0
-        let shown = board.departures[max(0, anchor - before)..<min(board.departures.count, anchor + after + 1)]
-        return HStack(spacing: 4) {
-            ForEach(shown) { departure in
-                // A planned train TfL says isn't running isn't yours to catch: no highlight.
-                Tick(departure: departure, caption: caption(departure, board: board, now: now),
-                     isPlanned: departure.id == board.plannedID && departure.notRunning == nil, isGone: departure.expected < max(now, reachable ?? now))
+        return Array(board.departures[max(0, anchor - before)..<min(board.departures.count, anchor + after + 1)])
+    }
+
+    /// The line a train is on, when it isn't the ride's: a board lists everything that reaches the
+    /// stop off, so a Circle line train can sit among the Metropolitan's.
+    static func lineLabel(_ departure: Departure, for leg: Leg) -> String? {
+        guard let line = leg.line, Journey.normalise(departure.line) != Journey.normalise(line) else { return nil }
+        return LinePill.shortName(departure.line)
+    }
+
+    /// "18:12", or "18:12 Metropolitan line" for a train on another line.
+    private func train(_ departure: Departure) -> String {
+        let clock = departure.expected.clock
+        guard Self.lineLabel(departure, for: leg) != nil else { return clock }
+        let line = departure.line
+        switch departure.mode {
+        case .bus, .coach: return "\(clock) \(line) bus"
+        case .tube, .overground, .elizabeth, .dlr, .tram:
+            return line.lowercased().hasSuffix(" line") ? "\(clock) \(line)" : "\(clock) \(line) line"
+        default: return "\(clock) \(line)"
+        }
+    }
+
+    private func window(_ board: DepartureBoard, now: Date, _ window: (before: Int, after: Int)) -> some View {
+        let shown = shown(board, before: window.before, after: window.after)
+        // Beside another line's train every tick keeps a line's room, so the times stay level.
+        let mixed = shown.contains { Self.lineLabel($0, for: leg) != nil }
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .top, spacing: 4) {
+                ForEach(shown) { departure in
+                    // A planned train TfL says isn't running isn't yours to catch: no highlight.
+                    Tick(departure: departure, caption: caption(departure, board: board, now: now),
+                         isPlanned: departure.id == board.plannedID && departure.notRunning == nil,
+                         isGone: !canReach(departure, at: now),
+                         line: mixed ? Self.lineLabel(departure, for: leg) ?? "" : nil)
+                }
+            }
+            .fixedSize(horizontal: true, vertical: false)
+            if let line = verdict(board, now: now, shown: Set(shown.map(\.id))) {
+                Text(line.text)
+                    .font(.caption)
+                    .foregroundStyle(line.warn ? Theme.warning : .secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    // The ticks decide which window fits; the hints wrap to whatever width that leaves.
+                    .frame(minWidth: 0, idealWidth: 0, maxWidth: .infinity, alignment: .leading)
             }
         }
-        .fixedSize(horizontal: true, vertical: false)
     }
 
     private func caption(_ departure: Departure, board: DepartureBoard, now: Date) -> String {
@@ -86,11 +131,33 @@ struct DepartureStrip: View {
         return abs(difference) < 30 ? "same" : difference.signedMinutesText
     }
 
+    /// A train you can be at the stop for: one leaving after you get there, not the second you do.
+    /// One you can't is dimmed, though yours keeps its highlight and says "yours" until it has left.
+    func canReach(_ departure: Departure, at now: Date) -> Bool {
+        departure.expected > soonest(now)
+    }
+
+    /// Another train against yours at the stop off: "7 min later", "2 min sooner", or within half
+    /// a minute "at the same time". Never "0 min" and never a minus sign.
+    static func compared(_ seconds: TimeInterval) -> String {
+        guard abs(seconds) >= 30 else { return "at the same time" }
+        let minutes = Int((abs(seconds) / 60).rounded())
+        return seconds > 0 ? "\(minutes) min later" : "\(minutes) min sooner"
+    }
+
+    /// When you can be at the stop at the soonest, as of `now`.
+    private func soonest(_ now: Date) -> Date {
+        Reach(notBefore: reachable, leadIn: leadIn).earliest(at: now)
+    }
+
     /// The cost of missing it, or the reward for running.
-    func verdict(_ board: DepartureBoard, now: Date) -> (text: String, warn: Bool)? {
+    /// - Parameter shown: the trains the strip shows (nil: all of them). A hint names only these;
+    ///   about one it leaves out it says what it costs without a time, or nothing.
+    func verdict(_ board: DepartureBoard, now: Date, shown: Set<String>? = nil) -> (text: String, warn: Bool)? {
         let board = board.asOf(now)
         guard let planned = board.planned else { return nil }
         let there = leg.toName.isEmpty ? "there" : leg.toName
+        let isShown = { (departure: Departure) in shown?.contains(departure.id) ?? true }
         // Struck through and captioned "not running"; the reason is said once, above when the page
         // shows it, otherwise here.
         if let reason = planned.notRunning {
@@ -101,20 +168,57 @@ struct DepartureStrip: View {
             return ("TfL said at \(checked.clock) that your \(planned.scheduled.clock) wasn't running. Check before you go.", true)
         }
         if planned.isCancelled {
-            if let next = board.nextAfterPlanned {
-                return ("Your \(planned.scheduled.clock) is cancelled. The next is \(next.expected.clock).", true)
+            if let next = board.nextAfterPlanned, isShown(next) {
+                return ("Your \(planned.scheduled.clock) is cancelled. The next is the \(train(next)).", true)
             }
             return ("Your \(planned.scheduled.clock) is cancelled.", true)
         }
+        // Yours has left, or leaves before you can be at the stop: say so first, then the next
+        // you can catch. Missing it is no longer a choice, so nothing about missing it.
+        let earliest = soonest(now)
+        if !canReach(planned, at: now) {
+            let lead = planned.expected < now ? "Your \(planned.expected.clock) has gone."
+                : "You can't get to your \(planned.expected.clock) in time."
+            guard let next = board.nextAfterPlanned(from: earliest), let cost = board.arrivalDifference(next) else {
+                return (lead, true)
+            }
+            let which = isShown(next) ? "The \(train(next))" : "The next you can catch"
+            return ("\(lead) \(which) gets you there \(Self.compared(cost)).", true)
+        }
         var parts: [String] = []
+        // The route says one time and the board shows yours at another (sources round, or the live
+        // time moved): say they're the same train, unless being late already says why.
+        let routeTime = leg.departure.clock
+        if planned.expected.clock != routeTime, !(planned.isLate && planned.scheduled.clock == routeTime) {
+            parts.append("Your \(routeTime) shows here as \(planned.expected.clock).")
+        }
         if planned.isLate { parts.append("Running \(Int(planned.delay / 60)) min late.") }
-        if let earlier = board.earlierThanPlanned(after: max(now, reachable ?? now)), let gain = board.arrivalDifference(earlier), gain < -30 {
-            parts.append("Make the \(earlier.expected.clock) and you reach \(there) \(Int((-gain / 60).rounded())) min sooner.")
+        if let earlier = board.earlierThanPlanned(after: soonest(now)), isShown(earlier),
+           let gain = board.arrivalDifference(earlier), gain < -30 {
+            parts.append("Make the \(train(earlier)) and you reach \(there) \(Int((-gain / 60).rounded())) min sooner.")
         }
         if let next = board.nextAfterPlanned, let cost = board.arrivalDifference(next) {
-            parts.append("Miss it and the \(next.expected.clock) gets you there \(Int((cost / 60).rounded())) min later.")
+            if abs(cost) < 30 {
+                parts.append(isShown(next) ? "Miss it and the \(train(next)) gets you there at the same time."
+                    : "Miss it and you still reach \(there) at the same time.")
+            } else if cost < 0 {
+                // Leaving after yours, it goes a quicker way: missing yours costs nothing.
+                parts.append(isShown(next) ? "The \(train(next)) leaves later but gets you there \(Self.compared(cost))."
+                    : "A later train gets you there \(Self.compared(cost)).")
+            } else {
+                parts.append(isShown(next) ? "Miss it and the \(train(next)) gets you there \(Self.compared(cost))."
+                    : "Miss it and you reach \(there) \(Self.compared(cost)).")
+            }
         }
         return parts.isEmpty ? nil : (parts.joined(separator: " "), planned.isLate)
+    }
+}
+
+extension DepartureStrip {
+    /// A strip that knows when you can be at the stop (`Reach.forRide`).
+    init(leg: Leg, state: Loadable<DepartureBoard>?, reach: Reach, linksToBoard: Bool = true, notRunningShown: Bool = false) {
+        self.init(leg: leg, state: state, reachable: reach.notBefore, leadIn: reach.leadIn,
+                  linksToBoard: linksToBoard, notRunningShown: notRunningShown)
     }
 }
 
@@ -125,11 +229,26 @@ private struct Tick: View {
     var caption: String
     var isPlanned: Bool
     var isGone: Bool
+    /// Another line's name above the time; empty to keep the row beside one; nil when every tick
+    /// shown is on the ride's line.
+    var line: String? = nil
     @ScaledMetric(relativeTo: .footnote) private var width = 44
     @ScaledMetric(relativeTo: .footnote) private var height = 40
+    @ScaledMetric(relativeTo: .caption2) private var dot = 6
 
     var body: some View {
         VStack(spacing: 1) {
+            if let line {
+                HStack(spacing: 3) {
+                    Circle().fill(departure.lineColor.map(Color.init) ?? .gray).frame(width: dot, height: dot)
+                    Text(line).lineLimit(1)
+                }
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.secondary)
+                // The empty row only keeps the times level.
+                .opacity(line.isEmpty ? 0 : 1)
+                .accessibilityHidden(line.isEmpty)
+            }
             Text(departure.expected.clock)
                 .font(.footnote.weight(isPlanned ? .bold : .medium))
                 .monospacedDigit()
@@ -139,6 +258,7 @@ private struct Tick: View {
                 .font(.caption2.weight(isPlanned ? .semibold : .regular))
                 .foregroundStyle(isPlanned ? AnyShapeStyle(Theme.tint) : AnyShapeStyle(.secondary))
         }
+        .padding(.horizontal, line?.isEmpty == false ? 4 : 0)
         .frame(minWidth: width, minHeight: height)
         .background {
             if isPlanned { RoundedRectangle(cornerRadius: 9).fill(Theme.tint.opacity(0.14)) }
@@ -155,6 +275,7 @@ struct BoardSheet: View {
 
     @Environment(DepartureStore.self) private var departures
     @Environment(MapScene.self) private var scene
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         ScrollViewReader { reader in
@@ -197,15 +318,25 @@ struct BoardSheet: View {
         VStack(alignment: .leading, spacing: 6) {
             Text(departures.board(leg)?.value?.stopName ?? leg.fromName)
                 .font(.title2.weight(.bold))
-            HStack(spacing: 6) {
+            if typeSize.isAccessibilitySize {
+                // At the largest sizes the line's name and the sentence each get the whole width.
                 LinePill(leg: leg, compact: true)
-                Text("and anything else stopping at \(leg.toName)")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                also.fixedSize(horizontal: false, vertical: true)
+            } else {
+                HStack(spacing: 6) {
+                    LinePill(leg: leg, compact: true)
+                    also
+                }
             }
         }
         .padding(.horizontal, 4)
         .padding(.top, 4)
+    }
+
+    private var also: some View {
+        Text("and anything else stopping at \(leg.toName)")
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
     }
 
     private func rows(_ board: DepartureBoard, now: Date) -> some View {
@@ -265,6 +396,7 @@ private struct BoardRow: View {
     var destination: String
     @Environment(Router.self) private var router
     @Environment(\.boardIsNarrow) private var boardIsNarrow
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     /// Under 400 pt for its row: the window is narrow, or the board is in a panel.
     private var isNarrow: Bool { router.isNarrow || boardIsNarrow }
@@ -272,18 +404,79 @@ private struct BoardRow: View {
     private var isGone: Bool { departure.expected < now }
 
     var body: some View {
-        HStack(alignment: .center, spacing: 12) {
-            VStack(alignment: .leading, spacing: 1) {
-                Text(departure.expected.clock)
-                    .font(.body.weight(.semibold))
-                    .monospacedDigit()
-                    .strikethrough(departure.isCancelled)
-                    .foregroundStyle(departure.isLate || departure.isCancelled ? Theme.warning : Theme.ink)
-                if departure.isLate {
-                    Text(departure.scheduled.clock).font(.caption).monospacedDigit().strikethrough().foregroundStyle(.secondary)
+        Group {
+            if typeSize.isAccessibilitySize { stacked } else { row }
+        }
+        .padding(.horizontal, 12)
+        .frame(minHeight: 60)
+        .background {
+            if isPlanned { RoundedRectangle(cornerRadius: 12).fill(Theme.tint.opacity(0.12)).padding(3) }
+        }
+        .opacity(isGone && !isPlanned ? 0.7 : 1)
+        .accessibilityElement(children: .combine)
+    }
+
+    /// At the largest sizes a row is wider than the screen side by side: one thing under another,
+    /// each wrapping to the width, with when it leaves and how long until then first.
+    private var stacked: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    clock
+                    Spacer(minLength: 8)
+                    wait(alignment: .trailing)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    clock
+                    wait(alignment: .leading)
                 }
             }
-            .frame(width: 50, alignment: .leading)
+            pill
+            headsign.fixedSize(horizontal: false, vertical: true)
+            Text(detail(naming: false))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, 8)
+    }
+
+    private var clock: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(departure.expected.clock)
+                .font(.body.weight(.semibold))
+                .monospacedDigit()
+                .strikethrough(departure.isCancelled)
+                .foregroundStyle(departure.isLate || departure.isCancelled ? Theme.warning : Theme.ink)
+            if departure.isLate {
+                Text(departure.scheduled.clock).font(.caption).monospacedDigit().strikethrough().foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    /// How long until it goes, and "Yours" or what it does to your arrival.
+    private func wait(alignment: HorizontalAlignment) -> some View {
+        VStack(alignment: alignment, spacing: 2) {
+            HStack(spacing: 3) {
+                if departure.isRealtime { LiveDot() }
+                Text(status)
+                    .font(.subheadline.weight(isPlanned ? .bold : .medium))
+                    .monospacedDigit()
+                    .foregroundStyle(departure.isCancelled ? Theme.warning : Theme.ink)
+            }
+            if isPlanned {
+                Text("Yours").font(.caption.weight(.semibold)).foregroundStyle(Theme.tint)
+            } else if let difference, !departure.isCancelled {
+                Text(difference.signedMinutesText).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var row: some View {
+        HStack(alignment: .center, spacing: 12) {
+            clock
+                .frame(width: 50, alignment: .leading)
             VStack(alignment: .leading, spacing: 3) {
                 if isNarrow {
                     // Narrow, the line's name and the headsign stay whole: side by side when they
@@ -304,34 +497,22 @@ private struct BoardRow: View {
                         headsign.lineLimit(1)
                     }
                 }
-                Text(detail)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                // The stop off by name where it fits on the line, otherwise just when it gets there,
+                // on a second line if need be: the page's heading names the stop, and a cut-off
+                // platform helps nobody.
+                ViewThatFits(in: .horizontal) {
+                    if !isNarrow { Text(detail(naming: true)).lineLimit(1) }
+                    Text(detail(naming: false)).fixedSize(horizontal: false, vertical: true)
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
             }
             Spacer(minLength: 6)
-            VStack(alignment: .trailing, spacing: 2) {
-                HStack(spacing: 3) {
-                    if departure.isRealtime { LiveDot() }
-                    Text(status)
-                        .font(.subheadline.weight(isPlanned ? .bold : .medium))
-                        .monospacedDigit()
-                        .foregroundStyle(departure.isCancelled ? Theme.warning : Theme.ink)
-                }
-                if isPlanned {
-                    Text("Yours").font(.caption.weight(.semibold)).foregroundStyle(Theme.tint)
-                } else if let difference, !departure.isCancelled {
-                    Text(difference.signedMinutesText).font(.caption).foregroundStyle(.secondary)
-                }
-            }
+            wait(alignment: .trailing)
         }
-        .padding(.horizontal, 12)
-        .frame(minHeight: 60)
-        .background {
-            if isPlanned { RoundedRectangle(cornerRadius: 12).fill(Theme.tint.opacity(0.12)).padding(3) }
-        }
-        .opacity(isGone && !isPlanned ? 0.7 : 1)
-        .accessibilityElement(children: .combine)
+        // A row that runs to three lines in a narrow panel keeps clear of the rule above it and of
+        // the highlight on yours; a two-line row is still the 60 pt minimum.
+        .padding(.vertical, 6)
     }
 
     private var pill: LinePill {
@@ -343,10 +524,9 @@ private struct BoardRow: View {
             .font(.subheadline.weight(.medium))
     }
 
-    private var detail: String {
+    private func detail(naming: Bool) -> String {
         var parts: [String] = []
-        // The page's heading names the stop already; a narrow window has no room to repeat it.
-        if let there = departure.arrivalThere { parts.append(isNarrow ? "Arrives \(there.clock)" : "\(destination) \(there.clock)") }
+        if let there = departure.arrivalThere { parts.append(naming ? "\(destination) \(there.clock)" : "Arrives \(there.clock)") }
         if let platform = departure.platform { parts.append("platform \(platform)") }
         return parts.joined(separator: " · ")
     }

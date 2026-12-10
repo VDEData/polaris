@@ -113,6 +113,8 @@ struct DepartureProvider: Sendable {
             }
             departures.append(departure)
             if sameLine, let line = leg.line {
+                // A status for a named stretch stays, wherever the ride is on the line: without the
+                // line's station order a ride inside the stretch looks like one elsewhere.
                 for alert in time.place.alerts ?? [] {
                     guard let header = alert.headerText, !header.isEmpty, concerns(alert, line: line) else { continue }
                     let item = ServiceAlert(header: header, detail: alert.descriptionText)

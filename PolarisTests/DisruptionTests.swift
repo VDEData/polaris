@@ -43,11 +43,14 @@ struct DisruptionTests {
         // Going through without stopping is fine.
         #expect(status.notices(for: Self.ride(.elizabeth, "Elizabeth line", from: "Whitechapel", to: "Abbey Wood",
                                               via: ["Canary Wharf", "Custom House"])).isEmpty)
-        // So is the DLR there; the Jubilee only has minor delays at its far end.
+        // So is the DLR there. The Jubilee only has minor delays at its far end ("between Wembley Park
+        // and Stanmore … GOOD SERVICE on the rest of the line"); calling at neither end, this ride can't
+        // be placed without the line's station order, so it is told, the stretch named.
         #expect(status.notices(for: Self.ride(.dlr, "DLR", from: "Bank", to: "Canary Wharf")).isEmpty)
         let jubilee = status.notices(for: Self.ride(.tube, "Jubilee", from: "London Bridge", to: "Canary Wharf"))
         #expect(jubilee.map(\.severity) == [.minor])
         #expect(jubilee.first?.title == "Minor delays on the Jubilee")
+        #expect(jubilee.first?.section == "Wembley Park to Stanmore")
     }
 
     @Test func tellsAStretchFromItsEnd() throws {

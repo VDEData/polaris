@@ -67,7 +67,7 @@ struct ResultsSheet: View {
                 // The best route first, then what's reported on these lines folded into one row
                 // (it opens on a tap), then the rest: the best way is always in the first screenful.
                 if let lead = ranked.top.first { routeCard(lead, isLead: true) }
-                let notices = notices(ranked)
+                let notices = Notices.shown(for: ranked)
                 if !notices.isEmpty { NoticeList(notices: notices) }
                 ForEach(ranked.top.dropFirst()) { routeCard($0, isLead: false) }
                 appleHintIfQuicker(reference)
@@ -396,18 +396,6 @@ struct ResultsSheet: View {
         return text
     }
 
-    /// Everything reported about the lines and stations these routes use, worst first.
-    private func notices(_ ranked: JourneyRanker.Ranked) -> [ServiceNotice] {
-        var seen = Set<String>()
-        var all = (ranked.top + ranked.more).flatMap(\.journey.notices)
-        #if DEBUG
-        if Demo.addsNotices, !ranked.top.isEmpty { all += Demo.notices }
-        #endif
-        return all
-            .filter { seen.insert($0.title + $0.detail).inserted }
-            .sorted { $0.severity != $1.severity ? $0.severity > $1.severity : $0.title < $1.title }
-    }
-
     /// Turned tall on a Duo with the sheet at full height there is room for the best route's
     /// first ride to show what else is leaving, which on a phone takes a tap into the journey.
     /// The best route only: one board as it is shown, kept a minute (`DepartureStore`).
@@ -605,10 +593,7 @@ struct RouteRow: View {
                 .foregroundStyle(Theme.warning)
                 .lineLimit(typeSize.isAccessibilitySize ? nil : 3)
             } else if let notice = journey.worstNotice {
-                Label(notice.title, systemImage: notice.severity == .minor ? "info.circle" : "exclamationmark.triangle.fill")
-                    .font(.footnote.weight(notice.severity == .closed ? .semibold : .regular))
-                    .foregroundStyle(notice.severity == .minor ? AnyShapeStyle(.secondary) : AnyShapeStyle(Theme.warning))
-                    .lineLimit(2)
+                NoticeLabel(notice: notice)
             }
 
             if notRunning == nil, let boarding {
@@ -719,110 +704,6 @@ struct RouteRow: View {
         return [isLead ? "Best route" : nil, journey.worstNotice?.title, journey.duration.minutesText, option.spokenNote,
                 "leave \(journey.departure.clock), arrive \(journey.arrival.clock)", lines, boarding, details, journey.isRealtime ? "live times" : nil]
             .compactMap { $0 }.joined(separator: ", ")
-    }
-}
-
-/// What TfL reports wrong on the lines and stations these routes use: one row, the worst
-/// notice's headline (in the warning colour for a closure or delays) and how many more, until it
-/// is tapped; then each notice, whose operator's words open on a tap. A closure says where the
-/// routes through it went.
-struct NoticeList: View {
-    var notices: [ServiceNotice]
-    @State private var open: Set<String> = []
-    @State private var showAll = false
-
-    var body: some View {
-        if !showAll, let worst = notices.first {
-            summary(worst)
-        } else {
-            list
-        }
-    }
-
-    private var list: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(notices.enumerated()), id: \.element.title) { index, notice in
-                if index > 0 { Divider().padding(.leading, 40) }
-                row(notice)
-            }
-            Divider().padding(.leading, 40)
-            Button("Show fewer") { withAnimation(.snappy) { showAll = false } }
-                .font(.footnote.weight(.semibold))
-                .padding(.leading, 40)
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-        }
-        .padding(.vertical, 4)
-        .surface()
-    }
-
-    private func summary(_ worst: ServiceNotice) -> some View {
-        Button { withAnimation(.snappy) { showAll = true } } label: {
-            HStack(spacing: 12) {
-                icon(worst)
-                Text(worst.title)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(worst.severity == .minor ? AnyShapeStyle(.primary) : AnyShapeStyle(Theme.warning))
-                    .lineLimit(2)
-                Spacer(minLength: 8)
-                if notices.count > 1 {
-                    Text("+\(notices.count - 1)")
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2)
-                        .background(Theme.ink.opacity(0.07), in: .capsule)
-                } else {
-                    SourceBadge(provider: worst.source)
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 12)
-            .contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-        .surface()
-        .accessibilityLabel(notices.count > 1 ? "\(worst.title), and \(notices.count - 1) more reported" : worst.title)
-        .accessibilityHint("Shows the notices")
-    }
-
-    private func icon(_ notice: ServiceNotice) -> some View {
-        Image(systemName: notice.severity == .minor ? "info.circle" : "exclamationmark.triangle.fill")
-            .foregroundStyle(notice.severity == .minor ? AnyShapeStyle(.secondary) : AnyShapeStyle(Theme.warning))
-            .frame(width: 16)
-    }
-
-    private func row(_ notice: ServiceNotice) -> some View {
-        let key = notice.title + notice.detail
-        let expanded = open.contains(key)
-        return Button {
-            withAnimation(.snappy) { if expanded { open.remove(key) } else { open.insert(key) } }
-        } label: {
-            HStack(alignment: .firstTextBaseline, spacing: 12) {
-                icon(notice)
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(alignment: .firstTextBaseline) {
-                        Text(notice.title).font(.subheadline.weight(.semibold))
-                        Spacer(minLength: 8)
-                        SourceBadge(provider: notice.source)
-                    }
-                    if notice.severity == .closed {
-                        Text("Routes through it are listed last").font(.footnote).foregroundStyle(Theme.warning)
-                    }
-                    if !notice.detail.isEmpty, expanded {
-                        Text(notice.detail)
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(expanded ? nil : 2)
-                            .multilineTextAlignment(.leading)
-                    }
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-            .contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-        .accessibilityHint(expanded ? "Shows less" : "Shows TfL's full notice")
     }
 }
 

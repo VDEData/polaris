@@ -71,6 +71,13 @@ struct DepartureBoard: Hashable, Sendable {
         return Self.soonestThere(running.filter { $0.expected > planned.expected })
     }
 
+    /// The same, among those leaving once you can be at the stop: after yours has gone, or
+    /// when you can't get there in time for it.
+    func nextAfterPlanned(from earliest: Date) -> Departure? {
+        guard let planned else { return nil }
+        return Self.soonestThere(running.filter { $0.expected > planned.expected && $0.expected > earliest })
+    }
+
     /// Something leaving before the planned one that gets there sooner, worth
     /// running for if it hasn't gone.
     func earlierThanPlanned(after now: Date) -> Departure? {
