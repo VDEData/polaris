@@ -131,7 +131,9 @@ private struct LockScreenTrip: View {
                     Text(state.title).font(.headline).lineLimit(2)
                     Text(state.detail).font(.subheadline).foregroundStyle(Palette.ink.opacity(0.65)).lineLimit(2)
                 }
-                // The second line when it's needed, not "platform…" on one.
+                // The second line when it's needed, not "platform…" on one, and a little smaller
+                // before the second line is cut.
+                .minimumScaleFactor(0.85)
                 .fixedSize(horizontal: false, vertical: true)
                 .layoutPriority(1)
                 Spacer(minLength: 4)
@@ -139,7 +141,7 @@ private struct LockScreenTrip: View {
                 // together they say whether to run or there's time for a coffee.
                 VStack(alignment: .trailing, spacing: 0) {
                     Text(state.countdownLabel).font(.caption).foregroundStyle(Palette.ink.opacity(0.65))
-                    Countdown(to: state.countdownTo, showsTime: state.showsTime).font(.title3.weight(.semibold))
+                    Countdown(to: state.countdownTo, showsTime: state.showsTime, keepsWidth: true).font(.title3.weight(.semibold))
                     if !isStale, let cost = state.missCostText {
                         // Whole: the words on the left wrap instead. Not the timer, which asks for any width.
                         Text("If missed").font(.caption).foregroundStyle(Palette.ink.opacity(0.65)).padding(.top, 3)
@@ -200,11 +202,23 @@ private struct StepIcon: View {
 
 /// Counts down to a time, then holds at zero instead of counting up. More than an hour off it
 /// says the time ("09:12"), as a timer would read "1:12:40"; once you've arrived, when.
+/// `keepsWidth`: takes the room of "00:00" whatever it shows, so a time or a timer of ten
+/// minutes or more is never cut ("12:…") by the words beside it, at any text size.
 private struct Countdown: View {
     var to: Date
     var showsTime = false
+    var keepsWidth = false
 
     var body: some View {
+        if keepsWidth {
+            Text(verbatim: "00:00").monospacedDigit().hidden().fixedSize()
+                .overlay(alignment: .trailing) { value }
+        } else {
+            value
+        }
+    }
+
+    @ViewBuilder private var value: some View {
         let left = to.timeIntervalSinceNow
         if showsTime || left > 60 * 60 {
             Text(to, format: .dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits))

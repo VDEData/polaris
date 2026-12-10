@@ -8,7 +8,7 @@ import Foundation
 @MainActor
 enum ReplanDemo {
     static let scenario = Demo.replan ?? "offer"
-    /// `-demoStage walk|wait|asked|stalled|missed|ride|change|arrived|upcoming` (with `-demoReplan early`):
+    /// `-demoStage walk|wait|asked|stalled|missed|ride|change|jubilee|arrived|upcoming` (with `-demoReplan early`):
     /// Go put straight into that state once it has started, for checking its screens.
     static let stage: String? = {
         let args = ProcessInfo.processInfo.arguments
@@ -25,6 +25,7 @@ enum ReplanDemo {
         case "asked", "stalled", "missed": 6 * 60 + 43
         case "ride": 6 * 60 + 45
         case "change": 6 * 60 + 50
+        case "jubilee": 6 * 60 + 56
         case "arrived": 7 * 60 + 19
         default: 6 * 60 + 27
         }
@@ -39,6 +40,8 @@ enum ReplanDemo {
         case "missed": trip.stage(leg: 1, saidMissed: true)
         case "ride": trip.stage(leg: 1, boarded: [1: at("06:41")])
         case "change": trip.stage(leg: 2, boarded: [1: at("06:41")])
+        // On the Jubilee, with a countdown of ten minutes or more to getting off.
+        case "jubilee": trip.stage(leg: 3, boarded: [1: at("06:41"), 3: at("06:55")])
         case "arrived": trip.stage(leg: 4, boarded: [1: at("06:41"), 3: at("06:55")], arrived: true)
         default: break
         }
