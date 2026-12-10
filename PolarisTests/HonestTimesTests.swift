@@ -232,6 +232,52 @@ struct HonestTimesTests {
         #expect(starts.count == 3)
     }
 
+    /// Holds a search at its location fix until the test opens it, and says when it's held.
+    @MainActor private final class Gate {
+        private var held: CheckedContinuation<Void, Never>?
+        private var reached: CheckedContinuation<Void, Never>?
+
+        func hold(_ trip: JourneyQuery) async -> JourneyQuery {
+            reached?.resume()
+            reached = nil
+            await withCheckedContinuation { held = $0 }
+            return trip
+        }
+
+        func untilHeld() async {
+            guard held == nil else { return }
+            await withCheckedContinuation { reached = $0 }
+        }
+
+        func open() {
+            held?.resume()
+            held = nil
+        }
+    }
+
+    // Waits on a gate: a regression fails here instead of hanging the run.
+    @Test(.timeLimit(.minutes(1))) func theLeadBoardReachesFromTheSearchItsRoutesCameFrom() async {
+        let run = RouteSearchRun()
+        let fromNow = trip()
+        await run.run(fromNow, resolve: { $0 }, start: { _ in })
+        // Options closed on 09:00 tomorrow: its search waits for a fix, over today's routes.
+        var tomorrow = fromNow
+        tomorrow.time = .departAt(thu(9, 0, plusDays: 1))
+        let gate = Gate()
+        let waiting = Task { await run.run(tomorrow, resolve: gate.hold, start: { _ in }) }
+        await gate.untilHeld()
+        #expect(run.isWaiting)
+        #expect(run.listed(tomorrow) == fromNow, "the routes on show are today's")
+        // So today's train, a 4-minute walk away, is still one you can get to, not dimmed as if
+        // you were setting off tomorrow.
+        let route = journey(leaves: thu(14, 10))
+        let reach = Reach.forRide(route.legs[1], of: route, leaving: run.listed(tomorrow).time)
+        #expect(reach.earliest(at: now) == thu(14, 12))
+        gate.open()
+        await waiting.value
+        #expect(run.listed(tomorrow) == tomorrow, "once its search starts, the list is the new trip's")
+    }
+
     // MARK: Share
 
     /// The Jubilee from Station: the planned 14:12 running 3 min late, into Canary Wharf at 14:35.

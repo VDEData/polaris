@@ -29,6 +29,11 @@ final class RouteSearchRun {
     /// The trip changed and its search hasn't started yet: the list still shows the old trip's routes.
     var isWaiting: Bool { latest != nil && latest != searched }
 
+    /// The trip the listed routes were searched for. While a changed trip waits for its search,
+    /// that is still the old one, so its time is what a route's board reaches from; `asked` stands
+    /// in before any search has started.
+    func listed(_ asked: JourneyQuery) -> JourneyQuery { searched ?? asked }
+
     /// Asks for this trip. Already searched, it just becomes the latest again (a swap and a swap
     /// back inside a fix's wait); `again` searches it anyway (pull to refresh). Otherwise resolves
     /// where you are, then starts the search, if it is still the one asked for.

@@ -502,8 +502,8 @@ struct ResultsSheet: View {
     /// The best route only: one board as it is shown, kept a minute (`DepartureStore`).
     private var showsLeadBoard: Bool { router.foldY != nil && !router.inTablePose && router.detent == .large }
 
-    private func leadBoard(_ ride: Leg, notRunningShown: Bool) -> some View {
-        DepartureStrip(leg: ride, state: departures.board(ride), linksToBoard: false, notRunningShown: notRunningShown)
+    private func leadBoard(_ ride: Leg, reach: Reach, notRunningShown: Bool) -> some View {
+        DepartureStrip(leg: ride, state: departures.board(ride), reach: reach, linksToBoard: false, notRunningShown: notRunningShown)
             .padding(.horizontal, 16)
             .padding(.bottom, 14)
             .task { await departures.load(ride) }
@@ -518,11 +518,15 @@ struct ResultsSheet: View {
 
     /// One route in its own card, as Maps lists them; the whole card opens the journey.
     private func routeCard(_ option: RouteOption, isLead: Bool, now: Date) -> some View {
-        NavigationLink(value: Page.journey(option.journey, query)) {
+        // The trip these routes were searched for, which the trip above can run ahead of while a
+        // new search waits to start (`RouteSearchRun.listed`).
+        let listed = run.listed(query)
+        return NavigationLink(value: Page.journey(option.journey, listed)) {
             VStack(alignment: .leading, spacing: 0) {
                 RouteRow(option: option, isLead: isLead, now: now)
                 if isLead, showsLeadBoard, let ride = option.journey.transitLegs.first {
-                    leadBoard(ride, notRunningShown: option.journey.notRunning != nil)
+                    leadBoard(ride, reach: Reach.forRide(ride, of: option.journey, leaving: listed.time),
+                              notRunningShown: option.journey.notRunning != nil)
                 }
             }
             .surface()

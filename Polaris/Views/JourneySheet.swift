@@ -360,7 +360,7 @@ struct Itinerary: View {
                        departure: timed.legs[index].departure, arrival: timed.legs[index].arrival,
                        tripBoard: trip.flatMap { leg.mode.isTransit ? $0.board(for: leg) : nil },
                        platform: trip?.platform(for: leg) ?? leg.platform,
-                       state: state(index), reachable: reachable(index),
+                       state: state(index), reach: Reach.forRide(index, of: timed, leaving: query.time, underWay: trip != nil),
                        isAboard: trip.map { $0.legIndex == index && leg.mode.isTransit && !$0.isWaiting && !$0.missedRide } ?? false,
                        atStop: index > 0 ? timed.legs[index - 1].arrival : timed.legs[index].departure,
                        notices: journey.notices.filter { $0.leg == leg.id },
@@ -375,14 +375,6 @@ struct Itinerary: View {
         }
         .padding(16)
         .surface()
-    }
-
-    /// For a change, you can't be at the stop before the ride before gets in.
-    private func reachable(_ index: Int) -> Date? {
-        let timed = timed
-        guard let previous = timed.legs[..<index].lastIndex(where: \.mode.isTransit) else { return nil }
-        let walk = timed.legs[previous + 1 ..< index].reduce(0) { $0 + $1.duration }
-        return timed.legs[previous].arrival.addingTimeInterval(walk)
     }
 
     private func state(_ index: Int) -> StepState {
@@ -418,7 +410,8 @@ private struct LegRow: View {
     /// Where it leaves from: during Go, the platform of the train you'll catch.
     var platform: String?
     var state: State
-    var reachable: Date?
+    /// When you can be at its stop at the soonest (`Reach.forRide`).
+    var reach = Reach()
     /// During Go, on this ride now: its board would only say your own train has gone.
     var isAboard = false
     /// When you get to the stop, so waiting counts against the ride.
@@ -667,12 +660,12 @@ private struct LegRow: View {
             Group {
                 if router.isPane {
                     Button(action: onBoard) {
-                        DepartureStrip(leg: leg, state: tripBoard.map { .loaded($0) } ?? departures.board(leg), reachable: reachable,
+                        DepartureStrip(leg: leg, state: tripBoard.map { .loaded($0) } ?? departures.board(leg), reach: reach,
                                        notRunningShown: notRunningShown)
                     }
                 } else {
                     NavigationLink(value: Page.board(leg)) {
-                        DepartureStrip(leg: leg, state: tripBoard.map { .loaded($0) } ?? departures.board(leg), reachable: reachable,
+                        DepartureStrip(leg: leg, state: tripBoard.map { .loaded($0) } ?? departures.board(leg), reach: reach,
                                        notRunningShown: notRunningShown)
                     }
                 }
