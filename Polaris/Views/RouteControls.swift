@@ -237,83 +237,88 @@ struct RouteOptionsSheet: View {
     var body: some View {
         @Bindable var settings = model.settings
         NavigationStack {
-            Form {
-                Section("Time") {
-                    Picker("Time", selection: Binding { model.kind } set: { kind in
-                        withAnimation(.snappy) { model.pick(kind) }
-                    }) {
-                        ForEach(RouteOptions.TimeKind.allCases) { Text($0.rawValue).tag($0) }
-                    }
-                    .modifier(SegmentedUnlessLarge())
-                    .labelsHidden()
-                    if model.kind != .now {
-                        // The day and the time as buttons, as the alert editor's times are: a
-                        // wheel here turned under a swipe meant for the sheet (Thu 10 Dec became
-                        // Sat 26 Dec). From the start of today, so no hour today is refused.
-                        let title = model.kind == .depart ? "Depart at" : "Arrive by"
-                        let date = Binding { model.time.date } set: { model.setDate($0) }
-                        if router.isPane {
-                            InlineDayAndTime(title: title, date: date, earliest: RouteOptions.earliest(now: .now))
-                        } else {
-                            DatePicker(title, selection: date, in: RouteOptions.earliest(now: .now)...)
-                                .datePickerStyle(.compact)
+            // The note under the time is worked out at the timeline's own moments: now, the moment
+            // the time passes, and midnight, the only times it can change, so it always says what
+            // Done would do. Only `moment` is read inside: SwiftUI can draw a timeline's later
+            // moments ahead of time, and the clock read then is too early. Around the whole form,
+            // as a row of its own left an empty row while there was no note.
+            let drawn = Date.now
+            TimelineView(.explicit([drawn] + RouteOptions.noteChanges(model.time, now: drawn))) { context in
+                let moment = context.date
+                Form {
+                    Section("Time") {
+                        Picker("Time", selection: Binding { model.kind } set: { kind in
+                            withAnimation(.snappy) { model.pick(kind) }
+                        }) {
+                            ForEach(RouteOptions.TimeKind.allCases) { Text($0.rawValue).tag($0) }
                         }
-                        // Redrawn the moment the time passes (and at midnight), so the note says
-                        // what Done would do then, not what it would have done when last drawn.
-                        TimelineView(.explicit(RouteOptions.noteChanges(model.time, now: .now))) { _ in
-                            if let note = model.rollNote() {
+                        .modifier(SegmentedUnlessLarge())
+                        .labelsHidden()
+                        if model.kind != .now {
+                            // The day and the time as buttons, as the alert editor's times are: a
+                            // wheel here turned under a swipe meant for the sheet (Thu 10 Dec became
+                            // Sat 26 Dec). From the start of today, so no hour today is refused.
+                            let title = model.kind == .depart ? "Depart at" : "Arrive by"
+                            let date = Binding { model.time.date } set: { model.setDate($0) }
+                            if router.isPane {
+                                InlineDayAndTime(title: title, date: date, earliest: RouteOptions.earliest(now: .now))
+                            } else {
+                                DatePicker(title, selection: date, in: RouteOptions.earliest(now: .now)...)
+                                    .datePickerStyle(.compact)
+                            }
+                            if let note = model.rollNote(now: moment) {
                                 Label(note, systemImage: "calendar.badge.clock")
                                     .font(.footnote)
                                     .foregroundStyle(Theme.ink)
                             }
                         }
+                        Picker("Sort by", selection: $settings.sortOrder) {
+                            ForEach(SortOrder.allCases) { Text($0.label).tag($0) }
+                        }
+                        .pickerStyle(.menu)
                     }
-                    Picker("Sort by", selection: $settings.sortOrder) {
-                        ForEach(SortOrder.allCases) { Text($0.label).tag($0) }
-                    }
-                    .pickerStyle(.menu)
-                }
 
-                Section("Changes") {
-                    Picker("Changes", selection: $settings.routeFilter.maxChanges) {
-                        Text("Any").tag(Int?.none)
-                        Text("Up to 1").tag(Int?.some(1))
-                        Text("Direct only").tag(Int?.some(0))
+                    Section("Changes") {
+                        Picker("Changes", selection: $settings.routeFilter.maxChanges) {
+                            Text("Any").tag(Int?.none)
+                            Text("Up to 1").tag(Int?.some(1))
+                            Text("Direct only").tag(Int?.some(0))
+                        }
+                        .modifier(SegmentedUnlessLarge())
+                        .labelsHidden()
                     }
-                    .modifier(SegmentedUnlessLarge())
-                    .labelsHidden()
-                }
 
-                Section("Walking") {
-                    Picker("Walking", selection: $settings.routeFilter.maxWalkMinutes) {
-                        Text("Any").tag(Int?.none)
-                        Text("Up to 10 min").tag(Int?.some(10))
-                        Text("Up to 5 min").tag(Int?.some(5))
+                    Section("Walking") {
+                        Picker("Walking", selection: $settings.routeFilter.maxWalkMinutes) {
+                            Text("Any").tag(Int?.none)
+                            Text("Up to 10 min").tag(Int?.some(10))
+                            Text("Up to 5 min").tag(Int?.some(5))
+                        }
+                        .modifier(SegmentedUnlessLarge())
+                        .labelsHidden()
                     }
-                    .modifier(SegmentedUnlessLarge())
-                    .labelsHidden()
-                }
 
-                Section("Avoid") {
-                    ForEach(ModeGroup.allCases) { group in
-                        Toggle(isOn: Binding(
-                            get: { settings.routeFilter.avoided.contains(group) },
-                            set: { avoid in
-                                if avoid { settings.routeFilter.avoided.insert(group) } else { settings.routeFilter.avoided.remove(group) }
-                            })) {
-                            Label {
-                                Text(group.label)
-                                if let detail = group.detail { Text(detail) }
-                            } icon: {
-                                Image(systemName: group.symbol).foregroundStyle(.secondary)
+                    Section("Avoid") {
+                        ForEach(ModeGroup.allCases) { group in
+                            Toggle(isOn: Binding(
+                                get: { settings.routeFilter.avoided.contains(group) },
+                                set: { avoid in
+                                    if avoid { settings.routeFilter.avoided.insert(group) } else { settings.routeFilter.avoided.remove(group) }
+                                })) {
+                                Label {
+                                    Text(group.label)
+                                    if let detail = group.detail { Text(detail) }
+                                } icon: {
+                                    Image(systemName: group.symbol).foregroundStyle(.secondary)
+                                }
                             }
                         }
                     }
                 }
+                .listSectionSpacing(.compact)
+                // As a panel on the open Duo, the panel's material shows through, as the sheet's does.
+                .scrollContentBackground(router.isPane ? .hidden : .automatic)
             }
-            .listSectionSpacing(.compact)
-            // As a panel on the open Duo, the panel's material shows through, as the sheet's does.
-            .scrollContentBackground(router.isPane ? .hidden : .automatic)
             .navigationTitle("Options")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

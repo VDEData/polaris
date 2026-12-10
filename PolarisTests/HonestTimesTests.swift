@@ -175,7 +175,7 @@ struct HonestTimesTests {
         #expect(JourneySheet.leaveText(journey(leaves: thu(9, 45, plusDays: 2)), now: early, calendar: calendar) == "Leave tomorrow at 09:45")
     }
 
-    @Test func theNoteIsRedrawnWhenDoneWouldMoveTheTime() {
+    @Test func theNoteChangesOnlyAtTheMomentsItIsRedrawn() {
         // Options left open: the sheet redraws its note at these moments, and between them Done
         // (`settled`, read at the tap) does what the note last said.
         let changes = RouteOptions.noteChanges(.departAt(thu(14, 0)), now: thu(14, 5), calendar: calendar)
@@ -188,6 +188,15 @@ struct HonestTimesTests {
         #expect(RouteOptions.passedNote(.arriveBy(thu(14, 30)), now: arrive[0].addingTimeInterval(-0.002), calendar: calendar) == nil)
         #expect(RouteOptions.passedNote(.arriveBy(thu(14, 30)), now: arrive[0], calendar: calendar) != nil)
         #expect(RouteOptions.noteChanges(.leaveNow, now: now, calendar: calendar) == [thu(0, 0, plusDays: 1)])
+    }
+
+    @Test func withTheDevicesCalendarTheLabelsReadAsDateClock() {
+        // As the app calls them (the device's calendar), the labels' clock is the one every other
+        // time on screen uses, in the afternoon too, where a 12-hour clock would differ.
+        let afternoon = Calendar.current.date(bySettingHour: 14, minute: 30, second: 0, of: .now)!
+        #expect(RouteOptions.clock(afternoon) == afternoon.clock)
+        #expect(RouteOptions.timeLabel(.departAt(afternoon), now: afternoon) == "Depart \(afternoon.clock)")
+        #expect(JourneySheet.leaveText(journey(leaves: afternoon), now: afternoon - 2 * 3600) == "Leave at \(afternoon.clock)")
     }
 
     @Test func aPassedTimeKeepsItsHourOverAClockChange() {
@@ -262,7 +271,7 @@ struct HonestTimesTests {
         #expect(StaleResults.leading(option, in: closed, now: thu(14, 3)).journey.departure == thu(14, 20))
     }
 
-    @Test func aCardMovedOnByTheClockKeepsABoardWithoutFetching() {
+    @Test func aCardMovedOnBorrowsTheBoardAlreadyLoaded() {
         let (option, journeys) = foldedCard()
         let rides = StaleResults.folded(option, in: journeys).compactMap { $0.transitLegs.first }
         #expect(rides.map(\.departure) == [option.journey.legs[1].departure, journeys[3].legs[1].departure, journeys[2].legs[1].departure])
