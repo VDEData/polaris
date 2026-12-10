@@ -7,17 +7,16 @@ import SwiftUI
 /// Which notices the results page shows.
 enum Notices {
     /// Everything reported about the lines and stations these routes use, worst first, each message
-    /// once. The best route's card says its own worst notice just above the banner, so the banner
-    /// doesn't say it again.
+    /// once. The banner sits among the route cards, each of which says its own worst notice, so
+    /// what a card on show already says isn't said again; what only routes further down meet stays.
     static func shown(for ranked: JourneyRanker.Ranked) -> [ServiceNotice] {
         var all = (ranked.top + ranked.more).flatMap(\.journey.notices)
         #if DEBUG
         if Demo.addsNotices, !ranked.top.isEmpty { all += Demo.notices }
         #endif
-        let said = ranked.top.first.flatMap { $0.journey.notRunning ?? $0.journey.worstNotice }
+        let said = ranked.top.compactMap { $0.journey.notRunning ?? $0.journey.worstNotice }
         return shown(all).filter { notice in
-            guard let said else { return true }
-            return key(notice) != key(said) || notice.title != said.title || notice.section != said.section
+            !said.contains { key($0) == key(notice) && $0.title == notice.title }
         }
     }
 

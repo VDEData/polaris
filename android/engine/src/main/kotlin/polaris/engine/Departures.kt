@@ -177,10 +177,15 @@ class DepartureProvider(private val http: HTTP) {
                 // Anything that calls where the journey gets off is a way there; without the
                 // trip's stops to check, fall back to the same line.
                 val stops = time.nextStops
+                // Where it calls on the way to the stop off, to place TfL's words about stretches.
+                var route = listOf(leg.fromName) + leg.intermediateStops + leg.toName
                 if (!stops.isNullOrEmpty()) {
-                    val there = stops.firstOrNull { isAlighting(it, leg) } ?: continue
+                    val thereIndex = stops.indexOfFirst { isAlighting(it, leg) }
+                    if (thereIndex < 0) continue
+                    val there = stops[thereIndex]
                     departure = departure.copy(arrivalThere = Time.iso(there.arrival) ?: Time.iso(there.scheduledArrival))
                     if (!(sameLine || departure.mode == leg.mode)) continue
+                    route = listOf(departure.stopName) + stops.subList(0, thereIndex).map { it.name } + there.name
                 } else if (!sameLine) {
                     continue
                 }
@@ -189,7 +194,7 @@ class DepartureProvider(private val http: HTTP) {
                 if (sameLine && line != null) {
                     for (alert in time.place.alerts ?: emptyList()) {
                         val header = alert.headerText
-                        if (header.isNullOrEmpty() || !concerns(alert, line)) continue
+                        if (header.isNullOrEmpty() || !concerns(alert, line) || isElsewhere(alert, route)) continue
                         val item = ServiceAlert(header, alert.descriptionText)
                         if (item !in alerts) alerts += item
                     }
@@ -269,6 +274,18 @@ class DepartureProvider(private val http: HTTP) {
             val text = Journey.normalise("${alert.headerText ?: ""} ${alert.descriptionText ?: ""}")
             if (Journey.normalise(line) in text) return true
             return LineColors.namedLines.none { it in text }
+        }
+
+        /**
+         * TfL's status for named stretches of a line, none of which this ride reaches, where TfL says
+         * the rest of the line runs well: the ride is on the rest, so the stretches' status isn't its.
+         * Without the rest described a ride can't be placed (it may sit inside a stretch), so it stays.
+         */
+        internal fun isElsewhere(alert: Response.Alert, route: List<String>): Boolean {
+            val clauses = NetworkStatus.clauses(alert.descriptionText ?: "")
+            val stretches = clauses.filter { it.sections.isNotEmpty() }
+            if (stretches.isEmpty() || clauses.none { it.isRest && it.status == "good service" }) return false
+            return stretches.all { NetworkStatus.placement(route, it).placement == NetworkStatus.Placement.none }
         }
 
         private fun isAlighting(stop: Response.Place, leg: Leg): Boolean {
