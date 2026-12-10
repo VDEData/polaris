@@ -185,6 +185,32 @@ struct HonestTimesTests {
         let last = StaleResults.leading(option, in: journeys, now: thu(14, 25))
         #expect(last.journey.departure == thu(14, 20))
         #expect(StaleResults.isGone(last.journey, now: thu(14, 25)))
+        // A later train that isn't running is passed over for the one after.
+        var closed = journeys
+        closed[3].notices = [ServiceNotice(title: "Jubilee closed", detail: "", severity: .closed, source: .tfl, leg: closed[3].legs[1].id)]
+        #expect(StaleResults.leading(option, in: closed, now: thu(14, 3)).journey.departure == thu(14, 20))
+    }
+
+    @Test func aCardMovedOnByTheClockKeepsABoardWithoutFetching() {
+        let (option, journeys) = foldedCard()
+        let rides = StaleResults.folded(option, in: journeys).compactMap { $0.transitLegs.first }
+        #expect(rides.map(\.departure) == [option.journey.legs[1].departure, journeys[3].legs[1].departure, journeys[2].legs[1].departure])
+        func departure(_ id: String, at time: Date) -> Departure {
+            Departure(id: id, line: "Jubilee", mode: .tube, headsign: "Stratford", stopName: "Station",
+                      stopCoordinate: .init(latitude: 51.5, longitude: -0.1), scheduled: time, expected: time,
+                      isRealtime: true, isCancelled: false)
+        }
+        let board = DepartureBoard(stopName: "Station", departures: rides.enumerated().map { departure("d\($0.offset)", at: $0.element.departure) },
+                                   plannedID: "d1")
+        // Loaded for the 14:12 when the card appeared; the clock then moves it on to the 14:20.
+        let loaded: (Leg) -> Loadable<DepartureBoard>? = { $0.id == rides[1].id ? .loaded(board) : nil }
+        #expect(StaleResults.boardState(for: rides[2], among: rides, lookup: loaded)?.value?.plannedID == "d2")
+        #expect(StaleResults.boardState(for: rides[1], among: rides, lookup: loaded)?.value?.plannedID == "d1", "its own")
+        // One that is still loading or failed gives way to a loaded one; with none, it says so.
+        let loading: (Leg) -> Loadable<DepartureBoard>? = { $0.id == rides[2].id ? .failed("No board") : loaded($0) }
+        #expect(StaleResults.boardState(for: rides[2], among: rides, lookup: loading)?.value?.plannedID == "d2")
+        let none: (Leg) -> Loadable<DepartureBoard>? = { $0.id == rides[2].id ? .loading : nil }
+        if case .loading? = StaleResults.boardState(for: rides[2], among: rides, lookup: none) {} else { Issue.record("not loading") }
     }
 
     @Test func theBarFollowsTheLeadCardsDepartures() {

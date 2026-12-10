@@ -35,16 +35,14 @@ enum StaleResults {
     }
 
     /// The departure a card leads with at `now`: its own while it can still be caught, then the
-    /// next of the same route folded into it (`otherDepartures`) that can, and once none can, the
-    /// last of them, greyed. `journeys` are the ones the list was ranked from. A later one has its
-    /// own arrival, so the "+N min" worked out against the first is dropped; the reasons, about
-    /// the lines, stay. The card, its journey page, its board and the bar all go by this.
+    /// next of the same route folded into it (`otherDepartures`) that can and is running, and
+    /// once none can, the last of those, greyed. `journeys` are the ones the list was ranked
+    /// from. A later one has its own arrival, so the "+N min" worked out against the first is
+    /// dropped; the reasons, about the lines, stay. The card, its journey page, its board and the
+    /// bar all go by this.
     static func leading(_ option: RouteOption, in journeys: [Journey], now: Date) -> RouteOption {
         guard isGone(option.journey, now: now) else { return option }
-        let signature = option.journey.routeSignature
-        let later = option.otherDepartures.filter { $0 > option.journey.departure }.sorted().compactMap { time in
-            journeys.first { $0.departure == time && $0.routeSignature == signature }
-        }
+        let later = folded(option, in: journeys).dropFirst().filter { !$0.isBlocked }
         guard let next = later.first(where: { !isGone($0, now: now) }) ?? later.last else { return option }
         var promoted = option
         promoted.journey = next
@@ -52,6 +50,28 @@ enum StaleResults {
         promoted.providers = next.providers
         promoted.minutesLater = 0
         return promoted
+    }
+
+    /// A card's own journey, then the later ones of the same route folded into it, in order.
+    static func folded(_ option: RouteOption, in journeys: [Journey]) -> [Journey] {
+        let signature = option.journey.routeSignature
+        return [option.journey] + option.otherDepartures.filter { $0 > option.journey.departure }.sorted().compactMap { time in
+            journeys.first { $0.departure == time && $0.routeSignature == signature }
+        }
+    }
+
+    /// The board a card shows for `ride`, the first ride of the departure it leads with: its own
+    /// once loaded, or else one loaded for another of the card's departures (`rides`), pointed at
+    /// this train (`board(_:pointedAt:)`), the nearest in time first. A card the clock moves on
+    /// keeps a board this way without anything being fetched for it.
+    static func boardState(for ride: Leg, among rides: [Leg],
+                           lookup: (Leg) -> Loadable<DepartureBoard>?) -> Loadable<DepartureBoard>? {
+        let own = lookup(ride)
+        if own?.value != nil { return own }
+        let borrowed = rides.filter { $0.id != ride.id }
+            .sorted { abs($0.departure.timeIntervalSince(ride.departure)) < abs($1.departure.timeIntervalSince(ride.departure)) }
+            .compactMap { lookup($0)?.value }.first
+        return borrowed.map { .loaded(board($0, pointedAt: ride)) } ?? own
     }
 
     /// A board loaded for a card's first ride, pointed at another departure of that ride: the

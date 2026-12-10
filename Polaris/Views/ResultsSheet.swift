@@ -509,22 +509,15 @@ struct ResultsSheet: View {
     /// The best route only: one board as it is shown, kept a minute (`DepartureStore`).
     private var showsLeadBoard: Bool { router.foldY != nil && !router.inTablePose && router.detent == .large }
 
-    /// - Parameter first: the card's own first ride, whose board a card leading with a later
-    ///   departure borrows, pointed at its train, until it has one of its own: the clock moving the
-    ///   card on fetches nothing.
-    private func leadBoard(_ ride: Leg, first: Leg, reach: Reach, notRunningShown: Bool) -> some View {
-        DepartureStrip(leg: ride, state: leadBoardState(ride, first: first), reach: reach, linksToBoard: false,
-                       notRunningShown: notRunningShown)
+    /// - Parameter rides: the first rides of all the card's departures. Once the clock moves the
+    ///   card on, the board loaded when it appeared is pointed at the new train
+    ///   (`StaleResults.boardState`): nothing more is fetched.
+    private func leadBoard(_ ride: Leg, rides: [Leg], reach: Reach, notRunningShown: Bool) -> some View {
+        DepartureStrip(leg: ride, state: StaleResults.boardState(for: ride, among: rides, lookup: departures.board),
+                       reach: reach, linksToBoard: false, notRunningShown: notRunningShown)
             .padding(.horizontal, 16)
             .padding(.bottom, 14)
             .task { await departures.load(ride) }
-    }
-
-    private func leadBoardState(_ ride: Leg, first: Leg) -> Loadable<DepartureBoard>? {
-        if let own = departures.board(ride) { return own }
-        guard ride.id != first.id, let borrowed = departures.board(first) else { return nil }
-        if case .loaded(let board) = borrowed { return .loaded(StaleResults.board(board, pointedAt: ride)) }
-        return borrowed
     }
 
     /// The quickest on the list, which Apple's estimate has to beat to be worth a line.
@@ -545,9 +538,9 @@ struct ResultsSheet: View {
         return NavigationLink(value: Page.journey(shown.journey, listed)) {
             VStack(alignment: .leading, spacing: 0) {
                 RouteRow(option: shown, isLead: isLead, now: now)
-                if isLead, showsLeadBoard, let ride = shown.journey.transitLegs.first,
-                   let first = option.journey.transitLegs.first {
-                    leadBoard(ride, first: first, reach: Reach.forRide(ride, of: shown.journey, leaving: listed.time),
+                if isLead, showsLeadBoard, let ride = shown.journey.transitLegs.first {
+                    leadBoard(ride, rides: StaleResults.folded(option, in: journeys).compactMap(\.transitLegs.first),
+                              reach: Reach.forRide(ride, of: shown.journey, leaving: listed.time),
                               notRunningShown: shown.journey.notRunning != nil)
                 }
             }
