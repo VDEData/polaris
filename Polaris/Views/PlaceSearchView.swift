@@ -10,11 +10,16 @@ struct PlaceSearchView: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.paneClose) private var paneClose
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(PlaceStore.self) private var places
     @Environment(LocationService.self) private var location
     @Environment(MapScene.self) private var scene: MapScene?
     @Environment(Router.self) private var router: Router?
+    @Environment(AppSettings.self) private var settings: AppSettings?
     @State private var search = PlaceSearch()
+    /// TfL's stations for what was typed, once typing paused, and the query they answer.
+    @State private var stations: [StationSearch.Station] = []
+    @State private var stationsQuery: String?
     @State private var resolving = false
     /// Every match for a chain or kind of place, to choose between.
     @State private var venues: VenueList?
@@ -60,16 +65,21 @@ struct PlaceSearchView: View {
                     if !places.recents.isEmpty {
                         Section("Recents") {
                             ForEach(places.recents) { place in
-                                row(icon: "clock.fill", tint: .gray, title: place.name, subtitle: place.subtitle) { pick(place) }
+                                row(icon: "clock.fill", tint: .gray, title: place.name, subtitle: place.subtitle, lines: place.lines) { pick(place) }
                             }
                         }
                     }
                 } else {
-                    ForEach(search.results, id: \.self) { result in
-                        let isQuery = result.subtitle.isEmpty || result.subtitle == "Search Nearby"
-                        row(icon: isQuery ? "magnifyingglass" : "mappin", tint: isQuery ? .gray : .red, title: result.title,
-                            subtitle: result.subtitle.isEmpty ? nil : result.subtitle) {
-                            Task { await open(result) }
+                    ForEach(suggestions) { suggestion in
+                        switch suggestion {
+                        case .station(let station):
+                            stationRow(station)
+                        case .place(let item, let indices):
+                            let isQuery = item.subtitle.isEmpty || item.subtitle == "Search Nearby"
+                            row(icon: isQuery ? "magnifyingglass" : "mappin", tint: isQuery ? .gray : .red, title: item.title,
+                                subtitle: item.subtitle.isEmpty ? nil : item.subtitle) {
+                                Task { await open(indices.compactMap { search.results.indices.contains($0) ? search.results[$0] : nil }) }
+                            }
                         }
                     }
                 }
@@ -78,10 +88,13 @@ struct PlaceSearchView: View {
                 Task { await showVenues(matching: search.text) }
             })
             .onChange(of: search.text) { venues = nil }
-            // Wide open on a Duo this is a page beside the map, so the places listed are pinned on it.
-            .onChange(of: venues?.venues.map(\.id)) {
+            // Stations once typing pauses: one request per settled query, none for one already asked.
+            .task(id: search.text) { await findStations(for: search.text) }
+            // Wide open on a Duo this is a page beside the map, so the places listed are pinned on
+            // it: the venues found, or the stations suggested (three Canary Wharfs, three places).
+            .onChange(of: pinKey) {
                 guard router?.foldX != nil else { return }
-                scene?.showPins(venues?.venues.map { PlaceSearch.place($0.item) } ?? [])
+                scene?.showPins(pinned)
             }
             .onDisappear { scene?.clearPins() }
             .keepsSheetWhenUnfolded(!search.text.isEmpty || venues != nil || details != nil)
@@ -143,16 +156,77 @@ struct PlaceSearchView: View {
         }
     }
 
-    /// A suggestion that stands for several places opens them as a list.
-    private func open(_ completion: MKLocalSearchCompletion) async {
+    /// A suggestion that stands for several places (a chain, or Apple's identical rows merged
+    /// into one) opens them as a list.
+    private func open(_ completions: [MKLocalSearchCompletion]) async {
+        guard let first = completions.first else { return }
         resolving = true
         defer { resolving = false }
-        guard let items = try? await search.items(for: completion), !items.isEmpty else { return }
-        if items.count == 1 {
-            pick(PlaceSearch.place(items[0], title: completion.title, subtitle: completion.subtitle))
-        } else {
-            await list(items, for: completion.title)
+        var items: [MKMapItem] = []
+        for completion in completions {
+            for item in (try? await search.items(for: completion)) ?? []
+            where !items.contains(where: { $0.location.distance(from: item.location) < 2 }) {
+                items.append(item)
+            }
         }
+        guard !items.isEmpty else { return }
+        if items.count == 1 {
+            pick(PlaceSearch.place(items[0], title: first.title, subtitle: first.subtitle))
+        } else {
+            await list(items, for: first.title)
+        }
+    }
+
+    // MARK: Stations
+
+    /// What's listed as you type: stations and Apple's suggestions in one order (`PlaceSuggestions`).
+    private var suggestions: [PlaceSuggestions.Row] {
+        // Stations for an earlier query stay while the next is asked, as long as they still match.
+        let current = stationsQuery == StationSearch.query(from: search.text)
+        let shown = current ? stations : stations.filter { PlaceSuggestions.match($0.name, search.text) != .elsewhere }
+        return PlaceSuggestions.rows(query: search.text, stations: shown,
+                                     items: search.results.map { .init(title: $0.title, subtitle: $0.subtitle) },
+                                     near: location.last)
+    }
+
+    private var pinned: [Place] {
+        if let venues { return venues.venues.map { PlaceSearch.place($0.item) } }
+        guard !search.text.isEmpty else { return [] }
+        return suggestions.compactMap { if case .station(let station) = $0 { station.place } else { nil } }
+    }
+
+    /// What's pinned, by ids that last (a `Place` gets a new one each time it's made).
+    private var pinKey: [String] {
+        if let venues { return venues.venues.map(\.id.uuidString) }
+        guard !search.text.isEmpty else { return [] }
+        return suggestions.compactMap { if case .station(let station) = $0 { station.id } else { nil } }
+    }
+
+    private func findStations(for text: String) async {
+        guard settings?.isEnabled(.tfl) != false, let query = StationSearch.query(from: text) else {
+            stations = []
+            stationsQuery = nil
+            return
+        }
+        guard let found = await StationSearch.settled(text, appKey: settings?.tflKey) else { return }
+        stations = found
+        stationsQuery = query
+    }
+
+    private func stationRow(_ station: StationSearch.Station) -> some View {
+        let distance = location.last.map { LiveTrip.distanceText(station.coordinate.distance(to: $0)) }
+        return Button { pick(station.place) } label: {
+            HStack(spacing: 12) {
+                SettingsIcon(symbol: station.lines.first?.mode.symbol ?? "tram.fill", color: .blue, size: 32)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(station.name).foregroundStyle(Color.primary).lineLimit(titleLines)
+                    LineBadges(lines: station.lines, trailing: distance)
+                }
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel([station.name, station.place.subtitle, distance].compactMap { $0 }.joined(separator: ", "))
+        .accessibilityAddTraits(.isButton)
     }
 
     private func showVenues(matching text: String) async {
@@ -221,21 +295,106 @@ struct PlaceSearchView: View {
 
     // MARK: Rows
 
-    private func row(icon: String, tint: Color, title: String, subtitle: String?, action: @escaping () -> Void) -> some View {
+    /// A place's row; a saved station shows its lines in place of its subtitle.
+    private func row(icon: String, tint: Color, title: String, subtitle: String?, lines: [Place.Line]? = nil,
+                     action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 12) {
                 SettingsIcon(symbol: icon, color: tint, size: 32)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(title).foregroundStyle(Color.primary).lineLimit(1)
-                    if let subtitle { Text(subtitle).font(.caption).foregroundStyle(Color.secondary).lineLimit(1) }
+                    Text(title).foregroundStyle(Color.primary).lineLimit(titleLines)
+                    if let lines, !lines.isEmpty {
+                        LineBadges(lines: lines).accessibilityLabel(subtitle ?? "")
+                    } else if let subtitle {
+                        Text(subtitle).font(.caption).foregroundStyle(Color.secondary).lineLimit(1)
+                    }
                 }
             }
         }
     }
 
+    /// One line for a name, and up to three at the accessibility sizes, so "Stratford (London)"
+    /// still says which Stratford instead of stopping at "Stratfor...".
+    private var titleLines: Int { typeSize.isAccessibilitySize ? 3 : 1 }
+
     private func pick(_ place: Place) {
-        onPick(place)
+        Self.pick(place, into: places, onPick: onPick)
         dismiss(or: paneClose)
+    }
+
+    /// Every place picked here, for From and To as much as Where to, goes to Recents. The pick
+    /// is handed on first, so a place just set as Home or Work isn't also a recent.
+    static func pick(_ place: Place, into places: PlaceStore, onPick: (Place) -> Void) {
+        onPick(place)
+        places.remember(place)
+    }
+}
+
+/// A station's lines in one row, as many as fit and then "+2", with anything after them
+/// (a distance) on the same line, or below it when the text is too large for both.
+struct LineBadges: View {
+    var lines: [Place.Line]
+    var trailing: String?
+
+    /// One way to lay the row out: how many badges, and whether the distance goes underneath.
+    private struct Layout: Hashable {
+        var shown: Int
+        var stacked: Bool
+    }
+
+    /// Widest first. Every badge with the distance beside them, then fewer badges and "+N";
+    /// then, when text is large, the same again with the distance underneath. One list, so each
+    /// choice has its own identity in `ViewThatFits`.
+    private var layouts: [Layout] {
+        let counts = Array(stride(from: lines.count, through: 1, by: -1))
+        let beside = counts.map { Layout(shown: $0, stacked: false) }
+        return trailing == nil ? beside : beside + counts.map { Layout(shown: $0, stacked: true) }
+    }
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            ForEach(layouts, id: \.self) { layout in
+                arranged(layout).fixedSize()
+            }
+            // Nothing fits whole (the largest text on the narrowest screen): the first line, cut short.
+            arranged(Layout(shown: min(1, lines.count), stacked: trailing != nil))
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(lines.map(\.name).joined(separator: ", "))
+    }
+
+    @ViewBuilder private func arranged(_ layout: Layout) -> some View {
+        if layout.stacked {
+            // Large text: the distance goes under the badges rather than squeezing a line's name.
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 4) { badges(layout.shown); more(layout.shown) }
+                after(lines.count)
+            }
+        } else {
+            HStack(spacing: 4) { badges(layout.shown); after(layout.shown) }
+        }
+    }
+
+    private func badges(_ shown: Int) -> some View {
+        ForEach(lines.prefix(shown), id: \.self) { line in
+            LinePill(mode: line.mode, line: line.name, color: line.color, compact: true)
+        }
+    }
+
+    @ViewBuilder private func more(_ shown: Int) -> some View {
+        if shown < lines.count {
+            Text("+\(lines.count - shown)").font(.caption.weight(.semibold)).foregroundStyle(Color.secondary)
+        }
+    }
+
+    /// The count of lines not shown, then the distance. After "+1" a dot keeps the two apart:
+    /// "+1 · 4.3 km", not "+14.3 km".
+    @ViewBuilder private func after(_ shown: Int) -> some View {
+        more(shown)
+        if let trailing {
+            Text(shown < lines.count ? "· \(trailing)" : trailing)
+                .font(.caption).foregroundStyle(Color.secondary).lineLimit(1).padding(.leading, 2)
+        }
     }
 }
 
@@ -252,7 +411,8 @@ private struct SearchField: ViewModifier {
 
     func body(content: Content) -> some View {
         if own {
-            content.safeAreaInset(edge: .top, spacing: 0) {
+            // A bar, not an inset: rows scrolled up go under it softly instead of showing through.
+            content.safeAreaBar(edge: .top, spacing: 0) {
                 HStack(spacing: 8) {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                     TextField(Self.prompt, text: $text)

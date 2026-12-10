@@ -1,10 +1,13 @@
 import CoreLocation
 import Observation
+import UIKit
 
 @MainActor @Observable
 final class LocationService: NSObject, CLLocationManagerDelegate {
     private let manager = CLLocationManager()
     private var waiting: [CheckedContinuation<Coordinate, any Error>] = []
+    /// Where you are, as views need it: moves of under 15 m don't change it, so the views that
+    /// watch it aren't redrawn every second while you walk.
     private(set) var last: Coordinate?
     private(set) var authorization: CLAuthorizationStatus
 
@@ -23,6 +26,10 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
     /// Keeps fixes coming with the screen locked (the blue pill in the status bar).
     private var backgroundSession: CLBackgroundActivitySession?
 
+    /// While the app is in front: updates as you move, so `last` follows you (and "Leaving near
+    /// you" with it) without waiting for a one-off request.
+    @ObservationIgnored private var watchTask: Task<Void, Never>?
+
     var isDenied: Bool { authorization == .denied || authorization == .restricted }
     var isAuthorized: Bool { authorization == .authorizedWhenInUse || authorization == .authorizedAlways }
     var isTracking: Bool { liveTask != nil }
@@ -37,6 +44,13 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
         // The simulator has no compass.
         if let degrees = Demo.heading { heading = Heading(degrees: degrees, accuracy: 20) }
         #endif
+        let center = NotificationCenter.default
+        center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.startWatching() }
+        }
+        center.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.stopWatching() }
+        }
     }
 
     /// The compass, for the beam on your dot; only while the app is in front.
@@ -66,6 +80,36 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
         }
     }
 
+    private func heard(_ location: CLLocation) {
+        guard location.horizontalAccuracy >= 0 else { return }
+        let coordinate = Coordinate(location.coordinate)
+        if let last, last.distance(to: coordinate) < 15 { return }
+        last = coordinate
+    }
+
+    // MARK: Watching, while the app is in front
+
+    private func startWatching() {
+        guard watchTask == nil, isAuthorized else { return }
+        watchTask = Task { [weak self] in
+            do {
+                for try await update in CLLocationUpdate.liveUpdates() {
+                    guard let self, !Task.isCancelled else { return }
+                    if let location = update.location { self.heard(location) }
+                }
+            } catch {
+                // Updates end with the task; the one-shot request covers the rest.
+            }
+        }
+    }
+
+    private func stopWatching() {
+        watchTask?.cancel()
+        watchTask = nil
+    }
+
+    // MARK: Go
+
     func startTracking() {
         guard liveTask == nil else { return }
         requestPermission()
@@ -76,7 +120,7 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
                     guard let self, !Task.isCancelled else { return }
                     if let location = update.location, location.horizontalAccuracy >= 0, location.horizontalAccuracy < 100 {
                         self.live = location
-                        self.last = Coordinate(location.coordinate)
+                        self.heard(location)
                     }
                 }
             } catch {
@@ -93,10 +137,11 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
     }
 
     nonisolated func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
-        guard let coordinate = locations.last?.coordinate else { return }
+        guard let location = locations.last else { return }
         MainActor.assumeIsolated {
-            last = Coordinate(coordinate)
-            waiting.forEach { $0.resume(returning: Coordinate(coordinate)) }
+            heard(location)
+            let coordinate = Coordinate(location.coordinate)
+            waiting.forEach { $0.resume(returning: coordinate) }
             waiting = []
         }
     }
@@ -120,7 +165,12 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
         let status = manager.authorizationStatus
         MainActor.assumeIsolated {
             authorization = status
-            if status == .authorizedWhenInUse || status == .authorizedAlways { self.manager.requestLocation() }
+            if isAuthorized {
+                self.manager.requestLocation()
+                if UIApplication.shared.applicationState == .active { startWatching() }
+            } else {
+                stopWatching()
+            }
         }
     }
 }
