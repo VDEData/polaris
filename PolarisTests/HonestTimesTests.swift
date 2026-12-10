@@ -58,8 +58,7 @@ struct HonestTimesTests {
         model.show(current: query.time)
         model.pick(.arrive, now: now)
         model.setDate(thu(9, 0))
-        #expect(RouteOptions.passedNote(model.time, now: now, calendar: calendar)?.contains("tomorrow") == true,
-                "the sheet says so while it's set")
+        #expect(model.rollNote(now: now, calendar: calendar)?.contains("tomorrow") == true, "the sheet says so while it's set")
         #expect(model.dismissed(pageStays: true, applyingTo: &query, now: now))
         #expect(query.time == .arriveBy(thu(9, 0, plusDays: 1)))
         // The critic's case: an arrival eight minutes ago can't be planned today either.
@@ -92,6 +91,7 @@ struct HonestTimesTests {
         let model = RouteOptionsModel(settings: settings())
         var query = trip(.departAt(thu(14, 0)))
         model.show(current: query.time)
+        #expect(model.rollNote(now: thu(14, 30), calendar: calendar) == nil, "it isn't moved, so nothing says it will be")
         #expect(!model.dismissed(pageStays: true, applyingTo: &query, now: thu(14, 30)))
         #expect(query.time == .departAt(thu(14, 0)))
     }

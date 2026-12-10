@@ -162,6 +162,12 @@ final class RouteOptionsModel {
         time = kind.time(at: date)
     }
 
+    /// What the sheet says under the time: the one set has passed, and closing plans it for
+    /// tomorrow. Nothing for the trip's own time left as it was, which applies as it was.
+    func rollNote(now: Date = .now, calendar: Calendar = .current) -> String? {
+        time == opened ? nil : RouteOptions.passedNote(time, now: now, calendar: calendar)
+    }
+
     /// Time, order and rules back to the usual.
     func reset() {
         time = .leaveNow
@@ -214,7 +220,7 @@ struct RouteOptionsSheet: View {
                                    selection: Binding { model.time.date } set: { model.setDate($0) },
                                    in: RouteOptions.earliest(now: .now)...)
                             .datePickerStyle(.compact)
-                        if let note = RouteOptions.passedNote(model.time, now: .now) {
+                        if let note = model.rollNote() {
                             Label(note, systemImage: "calendar.badge.clock")
                                 .font(.footnote)
                                 .foregroundStyle(Theme.ink)

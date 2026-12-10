@@ -84,6 +84,15 @@ enum TimesDemo {
     /// `-demoTomorrow`: the demo trip departs at 09:00 tomorrow, and the canned routes move there.
     static let tomorrow = ProcessInfo.processInfo.arguments.contains("-demoTomorrow")
 
+    /// `-demoOptions`: Options opens once the routes are in. With `-demoTypedNine` its time is
+    /// set to 09:00 today, as if typed in the afternoon, so the sheet says it plans for tomorrow.
+    static let options = ProcessInfo.processInfo.arguments.contains("-demoOptions")
+    static let typedNine = ProcessInfo.processInfo.arguments.contains("-demoTypedNine")
+
+    static var nineToday: Date {
+        Calendar.current.date(bySettingHour: 9, minute: 0, second: 0, of: .now) ?? .now
+    }
+
     static var tomorrowMorning: Date {
         let calendar = Calendar.current
         let tomorrow = calendar.date(byAdding: .day, value: 1, to: .now) ?? .now

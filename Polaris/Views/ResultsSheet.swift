@@ -135,6 +135,14 @@ struct ResultsSheet: View {
                 didDemo = true
                 router.path.append(.journey(first, query))
             }
+            if TimesDemo.options, !model.isSearching, !didDemo {
+                didDemo = true
+                openOptions()
+                if TimesDemo.typedNine {
+                    options?.pick(.depart)
+                    options?.setDate(TimesDemo.nineToday)
+                }
+            }
         }
         #endif
     }
