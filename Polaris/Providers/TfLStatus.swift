@@ -90,6 +90,8 @@ struct NetworkStatus: Sendable {
         let label = leg.line ?? mode.label
         let ends = [leg.fromName, leg.toName].map(Self.stationKey)
         let calls = ends + leg.intermediateStops.map(Self.stationKey)
+        // In the order the ride makes them, to tell where it meets a stretch.
+        let route = [leg.fromName] + leg.intermediateStops + [leg.toName]
 
         var found: [ServiceNotice] = []
         // Stations, grouped by notice: one closure is listed against every station it covers.
@@ -108,42 +110,133 @@ struct NetworkStatus: Sendable {
                 guard !touched.isEmpty else { continue }
                 let named = Self.stretches(description).flatMap { $0.from + $0.to }
                 let inside = !named.isEmpty && ends.contains { end in keys.contains(end) && !named.contains { Self.isCalled($0, [end]) } }
+                let clause = Self.clauses(description).first { !$0.sections.isEmpty }
                 found.append(ServiceNotice(title: "Part closure on the \(label)", detail: description,
-                                           severity: touched.count >= 2 || inside ? .closed : .delays, source: .tfl, leg: leg.id))
+                                           severity: touched.count >= 2 || inside ? .closed : .delays, source: .tfl, leg: leg.id,
+                                           section: clause.flatMap { Self.placement(route, in: $0).named }, isClosure: true))
             } else if let stop = group.first(where: { ends.contains($0.key) }) {
                 // One station. Trains not calling one way only still call the other way.
                 let oneWay = ["westbound", "eastbound", "northbound", "southbound"].contains { lower.contains($0) }
                 found.append(ServiceNotice(
                     title: stop.isClosure ? "\(stop.name) station closed" : "\(stop.name) part closed (\(label))",
-                    detail: description, severity: stop.isClosure || !oneWay ? .closed : .delays, source: .tfl, leg: leg.id))
+                    detail: description, severity: stop.isClosure || !oneWay ? .closed : .delays, source: .tfl, leg: leg.id,
+                    isClosure: true))
             }
         }
 
-        // The line's own status. A part closure is better told by its stations above. (TfL can give a
-        // line two statuses at once, "Minor delays" and "Part suspended": the first doesn't count.)
-        let toldByStations = !found.isEmpty
+        // The line's own status: one, the worst that holds on this ride. TfL gives a line several at
+        // once when its parts differ ("Severe delays between … MINOR DELAYS on the rest of the line"),
+        // each carrying the whole message, so each is checked against the part of the line it names.
         if let lineKey {
-            for line in lines where line.key == lineKey && (line.periods.isEmpty || line.periods.contains { $0.contains(leg.departure) }) {
-                guard var severity = Self.severity(line.severity) else { continue }
-                if [3, 5, 11].contains(line.severity) {
-                    if toldByStations { continue }
-                    // No station listed it: TfL names the stretch only in words. Riding from one of
-                    // its ends to the other goes through it; anything else is only worth knowing.
-                    if Self.ridesThrough(line.reason, calls: calls) {
-                        found.append(ServiceNotice(title: "Part closure on the \(label)", detail: line.reason,
-                                                   severity: .closed, source: .tfl, leg: leg.id))
-                        continue
-                    }
-                    severity = .minor
-                }
-                let name = line.isNationalRail ? line.name : "the \(line.name)"
-                let summary = line.summary.prefix(1).uppercased() + line.summary.dropFirst().lowercased()
-                found.append(ServiceNotice(title: severity == .closed ? "\(line.name): \(summary.lowercased())" : "\(summary) on \(name)",
-                                           detail: line.reason, severity: severity, source: .tfl, leg: leg.id))
-            }
+            let statuses = lines.filter { $0.key == lineKey && ($0.periods.isEmpty || $0.periods.contains { $0.contains(leg.departure) }) }
+            let worst = statuses
+                .compactMap { lineNotice($0, among: statuses, for: leg, label: label, mode: mode, calls: calls, route: route) }
+                .max { $0.severity < $1.severity }
+            if let worst { found.append(worst) }
         }
         var seen = Set<String>()
         return found.filter { seen.insert($0.title + $0.detail).inserted }
+    }
+
+    /// What one of a line's statuses says about a ride, or nil when it doesn't hold there.
+    private func lineNotice(_ line: Line, among statuses: [Line], for leg: Leg, label: String, mode: LegMode,
+                            calls: [String], route: [String]) -> ServiceNotice? {
+        guard var severity = Self.severity(line.severity) else { return nil }
+        let partClosure = [3, 5, 11].contains(line.severity)
+        // A part closure TfL lists at its stations is told by them above, on the rides that touch it.
+        if partClosure, stationsTell(line, mode: mode, at: leg.departure) { return nil }
+        let clauses = Self.clauses(line.reason)
+        var section: String?
+        if let clause = Self.clause(for: line, in: clauses) {
+            if clause.isRest {
+                // Everywhere the line's other statuses don't name.
+                let named = statuses.compactMap { Self.clause(for: $0, in: clauses) }.filter { !$0.sections.isEmpty }
+                if named.contains(where: { Self.placement(route, in: $0).placement != .none }) { return nil }
+            } else if !clause.sections.isEmpty {
+                let (placement, named) = Self.placement(route, in: clause)
+                if placement == .none {
+                    // Calling at none of what it names, the ride is on the rest of the line when TfL
+                    // says what the rest has. When it doesn't, it may be wholly inside: still told.
+                    if clauses.contains(where: \.isRest) { return nil }
+                    section = clause.sections.map(\.text).joined(separator: " and ")
+                } else {
+                    section = named
+                }
+            }
+        }
+        if partClosure {
+            // No station listed it: TfL names the stretch only in words. Riding from one of its ends to
+            // the other goes through it; anything else is only worth knowing, but shown as a closure.
+            if Self.ridesThrough(line.reason, calls: calls) {
+                return ServiceNotice(title: "Part closure on the \(label)", detail: line.reason, severity: .closed, source: .tfl,
+                                     leg: leg.id, section: section, isClosure: true)
+            }
+            severity = .minor
+        }
+        let name = line.isNationalRail ? line.name : "the \(line.name)"
+        let summary = line.summary.prefix(1).uppercased() + line.summary.dropFirst().lowercased()
+        return ServiceNotice(title: severity == .closed ? "\(line.name): \(summary.lowercased())" : "\(summary) on \(name)",
+                             detail: line.reason, severity: severity, source: .tfl, leg: leg.id, section: section,
+                             isClosure: partClosure || severity == .closed ? true : nil)
+    }
+
+    /// TfL's station notices list this line's stretch with no service, so they tell it.
+    private func stationsTell(_ line: Line, mode: LegMode, at date: Date) -> Bool {
+        let listed = stops.filter { stop in
+            let lower = stop.description.lowercased()
+            return stop.mode == mode && stop.line == line.key && (stop.period?.contains(date) ?? true)
+                && (lower.contains("no service") || lower.contains("suspended"))
+        }
+        guard !listed.isEmpty else { return false }
+        let ends = { (stretch: (from: [String], to: [String])) in Set(stretch.from + stretch.to) }
+        let told = Set(listed.flatMap { Self.stretches($0.description) }.map(ends))
+        return Self.stretches(line.reason).allSatisfy { told.contains(ends($0)) }
+    }
+
+    /// The part of TfL's message that is this status's: "minor delays" for Minor Delays, "no
+    /// service" for a part closure. Nil when TfL words it otherwise, and then it holds everywhere.
+    static func clause(for line: Line, in clauses: [Clause]) -> Clause? {
+        let words = [2, 3, 5, 11].contains(line.severity) ? ["no service", "part suspended", "suspended", "part closure"]
+            : [line.summary.lowercased()]
+        let matching = clauses.filter { words.contains($0.status) }
+        guard let first = matching.first else { return nil }
+        let sections = matching.flatMap(\.sections)
+        return Clause(status: first.status, sections: sections, via: matching.flatMap(\.via),
+                      isRest: sections.isEmpty && matching.allSatisfy(\.isRest))
+    }
+
+    enum Placement: Comparable, Sendable { case none, touches, rides }
+
+    /// Where a ride, by its stations in order, meets a clause's stretches: through one (calling at
+    /// both its ends, passing an end on the way, or calling where it goes via), touching one
+    /// (starting or ending at an end, which may be either side of it), or none (elsewhere, or
+    /// wholly inside: without the line's station order the two look alike). With the stretch as
+    /// the ride meets it: "Ealing Broadway to White City" riding east from Ealing Broadway.
+    static func placement(_ route: [String], in clause: Clause) -> (placement: Placement, named: String?) {
+        let keys = route.map(stationKey)
+        let last = keys.count - 1
+        func index(_ names: [String]) -> (Int, String)? {
+            for (i, key) in keys.enumerated() { if let name = names.first(where: { isCalled($0, [key]) }) { return (i, name) } }
+            return nil
+        }
+        var best: (placement: Placement, named: [String]) = (.none, [])
+        func note(_ placement: Placement, _ name: String) {
+            if placement > best.placement { best = (placement, [name]) }
+            else if placement == best.placement, placement != .none, !best.named.contains(name) { best.named.append(name) }
+        }
+        for section in clause.sections {
+            let from = index(section.from), to = index(section.to)
+            if let from, let to {
+                let (a, b) = from.0 <= to.0 ? (from.1, to.1) : (to.1, from.1)
+                note(.rides, "\(Section.display(a)) to \(Section.display(b))")
+            } else if let end = from ?? to {
+                note(end.0 > 0 && end.0 < last ? .rides : .touches, section.text)
+            }
+        }
+        if clause.via.contains(where: { name in keys.contains { isCalled(name, [$0]) } }), let section = clause.sections.last {
+            note(.rides, section.text)
+        }
+        return (best.placement, best.named.isEmpty ? nil : best.named.joined(separator: " and "))
     }
 
     /// The closure that stops this ride running, if TfL reports one.
@@ -197,6 +290,105 @@ struct NetworkStatus: Sendable {
             rest = tail[end...]
         }
         return found
+    }
+
+    /// One part of TfL's message: a status in its words and where it holds.
+    struct Clause: Equatable, Sendable {
+        /// Lower case: "severe delays", "minor delays", "no service", "good service".
+        var status: String
+        var sections: [Section] = []
+        /// Stations the stretch is said to go by ("via Charing Cross").
+        var via: [String] = []
+        /// "On the rest of the line": everywhere the other clauses don't name.
+        var isRest = false
+    }
+
+    /// A stretch of line, each end with its alternatives, as TfL spells them.
+    struct Section: Equatable, Sendable {
+        var from: [String]
+        var to: [String]
+        var text: String { "\(from.map(Self.display).joined(separator: " / ")) to \(to.map(Self.display).joined(separator: " / "))" }
+        /// A name as the screen shows it: "Heathrow*" (any Heathrow station) is "Heathrow".
+        static func display(_ name: String) -> String { name.hasSuffix("*") ? String(name.dropLast()) : name }
+    }
+
+    /// The words a status starts with in TfL's messages, longest first so "part suspended" wins
+    /// over "suspended".
+    static let statusWords = ["severe delays", "minor delays", "no service", "good service", "reduced service", "part suspended",
+                              "part closure", "suspended", "bus service", "special service", "diverted"]
+
+    /// TfL's message in its parts: "Severe delays between White City and Ealing Broadway / West
+    /// Ruislip and between Leytonstone and Epping / Hainault via Newbury Park MINOR DELAYS on the
+    /// rest of the line" is severe delays on two stretches (by Newbury Park) and minor delays on the
+    /// rest. A status with no stretch and no "rest of the line" holds on the whole line. Names keep
+    /// TfL's spelling, except that "St." loses its full stop and brackets go ("Heathrow (all
+    /// terminals)" is "Heathrow*", any Heathrow station).
+    static func clauses(_ text: String) -> [Clause] {
+        let text = text
+            .replacingOccurrences(of: #"\b(St|ST|st)\.\s*"#, with: "$1 ", options: .regularExpression)
+            .replacingOccurrences(of: #"\s*\((all|ALL) [^)]*\)"#, with: "*", options: .regularExpression)
+            .replacingOccurrences(of: #"\s*\([^)]*\)"#, with: "", options: .regularExpression)
+        // Where each status's words are, in order, not counting words inside longer ones.
+        var starts: [(range: Range<String.Index>, words: String)] = []
+        for words in statusWords {
+            var from = text.startIndex
+            while let range = text.range(of: words, options: .caseInsensitive, range: from..<text.endIndex) {
+                from = range.upperBound
+                if !starts.contains(where: { $0.range.overlaps(range) }) { starts.append((range, words)) }
+            }
+        }
+        starts.sort { $0.range.lowerBound < $1.range.lowerBound }
+        return starts.enumerated().map { index, start in
+            let end = index + 1 < starts.count ? starts[index + 1].range.lowerBound : text.endIndex
+            let after = start.range.upperBound
+            var clause = Clause(status: start.words)
+            let near = text.index(after, offsetBy: 40, limitedBy: end) ?? end
+            if let rest = text.range(of: "rest of", options: .caseInsensitive, range: after..<end),
+               text.distance(from: after, to: rest.lowerBound) <= 12 {
+                clause.isRest = true
+            } else if let between = text.range(of: "between ", options: .caseInsensitive, range: after..<near) {
+                (clause.sections, clause.via) = sections(text, from: between.upperBound, to: end)
+            }
+            return clause
+        }
+    }
+
+    /// "White City and Ealing Broadway / West Ruislip and between Leytonstone and Epping / Hainault
+    /// via Newbury Park …": the stretches and the stations they go by, up to `end`.
+    private static func sections(_ text: String, from start: String.Index, to end: String.Index)
+        -> (sections: [Section], via: [String]) {
+        let stops = [".", ",", ";", ":", " while", " until", " due", " because", " following", " after ", " on ", " from ",
+                     " and ", " - ", " except", " to allow", " for ", " with ", " at ", " via ", " but ", " as ", " towards "]
+        func find(_ words: String, from index: String.Index) -> Range<String.Index>? {
+            text.range(of: words, options: .caseInsensitive, range: index..<end)
+        }
+        func opens(_ words: String, at index: String.Index) -> Bool { text[index..<end].prefix(words.count).lowercased() == words }
+        func names(_ range: Range<String.Index>) -> [String] {
+            text[range].split(separator: "/").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        }
+        func nameEnd(after index: String.Index) -> String.Index { stops.compactMap { find($0, from: index)?.lowerBound }.min() ?? end }
+        var found: [Section] = []
+        var via: [String] = []
+        var index = start
+        while true {
+            // "between, Leytonstone": TfL sometimes leaves a comma there.
+            while index < end, text[index] == "," || text[index] == " " { index = text.index(after: index) }
+            guard let and = find(" and ", from: index) else { break }
+            let toEnd = nameEnd(after: and.upperBound)
+            let (from, to) = (names(index..<and.lowerBound), names(and.upperBound..<toEnd))
+            guard !from.isEmpty, !to.isEmpty, from.allSatisfy({ $0.count <= 40 }) else { break }
+            found.append(Section(from: from, to: to))
+            index = toEnd
+            if opens(" via ", at: index) {
+                let viaStart = text.index(index, offsetBy: 5)
+                let viaEnd = nameEnd(after: viaStart)
+                via += names(viaStart..<viaEnd)
+                index = viaEnd
+            }
+            guard opens(" and between", at: index) else { break }
+            index = text.index(index, offsetBy: " and between".count)
+        }
+        return (found, via)
     }
 
     /// The ride calls at both ends of a stretch with no service, so it runs through it.

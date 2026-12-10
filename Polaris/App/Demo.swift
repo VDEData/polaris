@@ -18,6 +18,8 @@ enum Demo {
     static let heading: Double? = ProcessInfo.processInfo.arguments.contains("-demoHeading") ? 50 : nil
     /// `-demoNotices` adds two more TfL notices to every search, for the busiest routes page.
     static let addsNotices = ProcessInfo.processInfo.arguments.contains("-demoNotices")
+    /// `-demoNoticesOpen` starts the results page's notices opened, for shooting them without a tap.
+    static let opensNotices = ProcessInfo.processInfo.arguments.contains("-demoNoticesOpen")
     /// `-demoFares` gives every route without one a fare, for shooting a route's header with a
     /// fare and a delta on a narrow screen.
     static let addsFares = ProcessInfo.processInfo.arguments.contains("-demoFares")

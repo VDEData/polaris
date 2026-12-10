@@ -54,6 +54,8 @@ data class NetworkStatus(val lines: List<Line>, val stops: List<Stop>) {
         val label = leg.line ?: mode.label
         val ends = listOf(leg.fromName, leg.toName).map(::stationKey)
         val calls = ends + leg.intermediateStops.map(::stationKey)
+        // In the order the ride makes them, to tell where it meets a stretch.
+        val route = listOf(leg.fromName) + leg.intermediateStops + listOf(leg.toName)
 
         val found = mutableListOf<ServiceNotice>()
         // Stations, grouped by notice: one closure is listed against every station it covers.
@@ -72,9 +74,11 @@ data class NetworkStatus(val lines: List<Line>, val stops: List<Stop>) {
                 if (touched.isEmpty()) continue
                 val named = stretches(description).flatMap { it.from + it.to }
                 val inside = named.isNotEmpty() && ends.any { end -> end in keys && named.none { isCalled(it, setOf(end)) } }
+                val clause = clauses(description).firstOrNull { it.sections.isNotEmpty() }
                 found += ServiceNotice(
                     "Part closure on the $label", description,
                     if (touched.size >= 2 || inside) ServiceNotice.Severity.closed else ServiceNotice.Severity.delays, ProviderID.tfl, leg.id,
+                    section = clause?.let { placement(route, it).named }, isClosure = true,
                 )
             } else {
                 val stop = group.firstOrNull { it.key in ends } ?: continue
@@ -84,37 +88,86 @@ data class NetworkStatus(val lines: List<Line>, val stops: List<Stop>) {
                     if (stop.isClosure) "${stop.name} station closed" else "${stop.name} part closed ($label)",
                     description,
                     if (stop.isClosure || !oneWay) ServiceNotice.Severity.closed else ServiceNotice.Severity.delays, ProviderID.tfl, leg.id,
+                    isClosure = true,
                 )
             }
         }
 
-        // The line's own status. A part closure is better told by its stations above. (TfL can give a
-        // line two statuses at once, "Minor delays" and "Part suspended": the first doesn't count.)
-        val toldByStations = found.isNotEmpty()
+        // The line's own status: one, the worst that holds on this ride. TfL gives a line several at
+        // once when its parts differ ("Severe delays between … MINOR DELAYS on the rest of the line"),
+        // each carrying the whole message, so each is checked against the part of the line it names.
         if (lineKey != null) {
-            for (line in lines) {
-                if (line.key != lineKey || !(line.periods.isEmpty() || line.periods.any { leg.departure in it })) continue
-                var severity = severity(line.severity) ?: continue
-                if (line.severity in setOf(3, 5, 11)) {
-                    if (toldByStations) continue
-                    // No station listed it: TfL names the stretch only in words. Riding from one of
-                    // its ends to the other goes through it; anything else is only worth knowing.
-                    if (ridesThrough(line.reason, calls)) {
-                        found += ServiceNotice("Part closure on the $label", line.reason, ServiceNotice.Severity.closed, ProviderID.tfl, leg.id)
-                        continue
-                    }
-                    severity = ServiceNotice.Severity.minor
-                }
-                val name = if (line.isNationalRail) line.name else "the ${line.name}"
-                val summary = line.summary.take(1).uppercase() + line.summary.drop(1).lowercase()
-                found += ServiceNotice(
-                    if (severity == ServiceNotice.Severity.closed) "${line.name}: ${summary.lowercase()}" else "$summary on $name",
-                    line.reason, severity, ProviderID.tfl, leg.id,
-                )
+            val statuses = lines.filter { it.key == lineKey && (it.periods.isEmpty() || it.periods.any { p -> leg.departure in p }) }
+            // The first of the worst, as Swift's `max` keeps.
+            var worst: ServiceNotice? = null
+            for (line in statuses) {
+                val notice = lineNotice(line, statuses, leg, label, mode, calls, route) ?: continue
+                if (worst == null || notice.severity > worst.severity) worst = notice
             }
+            if (worst != null) found += worst
         }
         val seen = mutableSetOf<String>()
         return found.filter { seen.add(it.title + it.detail) }
+    }
+
+    /** What one of a line's statuses says about a ride, or null when it doesn't hold there. */
+    private fun lineNotice(
+        line: Line, statuses: List<Line>, leg: Leg, label: String, mode: LegMode, calls: List<String>, route: List<String>,
+    ): ServiceNotice? {
+        var severity = severity(line.severity) ?: return null
+        val partClosure = line.severity in setOf(3, 5, 11)
+        // A part closure TfL lists at its stations is told by them above, on the rides that touch it.
+        if (partClosure && stationsTell(line, mode, leg.departure)) return null
+        val clauses = clauses(line.reason)
+        var section: String? = null
+        val clause = clause(line, clauses)
+        if (clause != null) {
+            if (clause.isRest) {
+                // Everywhere the line's other statuses don't name.
+                val named = statuses.mapNotNull { clause(it, clauses) }.filter { it.sections.isNotEmpty() }
+                if (named.any { placement(route, it).placement != Placement.none }) return null
+            } else if (clause.sections.isNotEmpty()) {
+                val (placement, named) = placement(route, clause)
+                if (placement == Placement.none) {
+                    // Calling at none of what it names, the ride is on the rest of the line when TfL
+                    // says what the rest has. When it doesn't, it may be wholly inside: still told.
+                    if (clauses.any { it.isRest }) return null
+                    section = clause.sections.joinToString(" and ") { it.text }
+                } else {
+                    section = named
+                }
+            }
+        }
+        if (partClosure) {
+            // No station listed it: TfL names the stretch only in words. Riding from one of its ends to
+            // the other goes through it; anything else is only worth knowing, but shown as a closure.
+            if (ridesThrough(line.reason, calls)) {
+                return ServiceNotice(
+                    "Part closure on the $label", line.reason, ServiceNotice.Severity.closed, ProviderID.tfl, leg.id,
+                    section = section, isClosure = true,
+                )
+            }
+            severity = ServiceNotice.Severity.minor
+        }
+        val name = if (line.isNationalRail) line.name else "the ${line.name}"
+        val summary = line.summary.take(1).uppercase() + line.summary.drop(1).lowercase()
+        return ServiceNotice(
+            if (severity == ServiceNotice.Severity.closed) "${line.name}: ${summary.lowercase()}" else "$summary on $name",
+            line.reason, severity, ProviderID.tfl, leg.id,
+            section = section, isClosure = if (partClosure || severity == ServiceNotice.Severity.closed) true else null,
+        )
+    }
+
+    /** TfL's station notices list this line's stretch with no service, so they tell it. */
+    private fun stationsTell(line: Line, mode: LegMode, date: Instant): Boolean {
+        val listed = stops.filter { stop ->
+            val lower = stop.description.lowercase()
+            stop.mode == mode && stop.line == line.key && (stop.period?.contains(date) ?: true) &&
+                ("no service" in lower || "suspended" in lower)
+        }
+        if (listed.isEmpty()) return false
+        val told = listed.flatMap { stretches(it.description) }.map { (it.from + it.to).toSet() }.toSet()
+        return stretches(line.reason).all { (it.from + it.to).toSet() in told }
     }
 
     /** The closure that stops this ride running, if TfL reports one. */
@@ -122,6 +175,33 @@ data class NetworkStatus(val lines: List<Line>, val stops: List<Stop>) {
 
     /** A stretch with no service, each end with its alternatives, lower case as written. */
     data class Stretch(val from: List<String>, val to: List<String>)
+
+    /** One part of TfL's message: a status in its words and where it holds. */
+    data class Clause(
+        /** Lower case: "severe delays", "minor delays", "no service", "good service". */
+        val status: String,
+        val sections: List<Section> = emptyList(),
+        /** Stations the stretch is said to go by ("via Charing Cross"). */
+        val via: List<String> = emptyList(),
+        /** "On the rest of the line": everywhere the other clauses don't name. */
+        val isRest: Boolean = false,
+    )
+
+    /** A stretch of line, each end with its alternatives, as TfL spells them. */
+    data class Section(val from: List<String>, val to: List<String>) {
+        val text: String get() = "${from.joinToString(" / ") { display(it) }} to ${to.joinToString(" / ") { display(it) }}"
+
+        companion object {
+            /** A name as the screen shows it: "Heathrow*" (any Heathrow station) is "Heathrow". */
+            fun display(name: String): String = if (name.endsWith("*")) name.dropLast(1) else name
+        }
+    }
+
+    @Suppress("EnumEntryName")
+    enum class Placement { none, touches, rides }
+
+    /** Where a ride meets a clause's stretches, and the stretch as it meets it. */
+    data class Placed(val placement: Placement, val named: String?)
 
     companion object {
         /**
@@ -165,6 +245,147 @@ data class NetworkStatus(val lines: List<Line>, val stops: List<Stop>) {
                 start = end
             }
             return found
+        }
+
+        /**
+         * The words a status starts with in TfL's messages, longest first so "part suspended" wins
+         * over "suspended".
+         */
+        val statusWords = listOf(
+            "severe delays", "minor delays", "no service", "good service", "reduced service", "part suspended",
+            "part closure", "suspended", "bus service", "special service", "diverted",
+        )
+
+        /**
+         * TfL's message in its parts: "Severe delays between White City and Ealing Broadway / West
+         * Ruislip and between Leytonstone and Epping / Hainault via Newbury Park MINOR DELAYS on the
+         * rest of the line" is severe delays on two stretches (by Newbury Park) and minor delays on the
+         * rest. A status with no stretch and no "rest of the line" holds on the whole line. Names keep
+         * TfL's spelling, except that "St." loses its full stop and brackets go ("Heathrow (all
+         * terminals)" is "Heathrow*", any Heathrow station).
+         */
+        fun clauses(raw: String): List<Clause> {
+            val text = raw
+                .replace(Regex("""\b(St|ST|st)\.\s*"""), "$1 ")
+                .replace(Regex("""\s*\((all|ALL) [^)]*\)"""), "*")
+                .replace(Regex("""\s*\([^)]*\)"""), "")
+            // Where each status's words are, in order, not counting words inside longer ones.
+            val starts = mutableListOf<Pair<IntRange, String>>()
+            for (words in statusWords) {
+                var from = 0
+                while (true) {
+                    val at = text.indexOf(words, from, ignoreCase = true)
+                    if (at < 0) break
+                    val range = at until at + words.length
+                    from = range.last + 1
+                    if (starts.none { it.first.first <= range.last && range.first <= it.first.last }) starts += range to words
+                }
+            }
+            starts.sortBy { it.first.first }
+            return starts.mapIndexed { index, (range, words) ->
+                val end = if (index + 1 < starts.size) starts[index + 1].first.first else text.length
+                val after = range.last + 1
+                val near = minOf(end, after + 40)
+                val rest = text.indexOf("rest of", after, ignoreCase = true).takeIf { it >= after && it + "rest of".length <= end }
+                val between = text.substring(after, near).indexOf("between ", ignoreCase = true)
+                when {
+                    rest != null && rest - after <= 12 -> Clause(words, isRest = true)
+                    between >= 0 -> sections(text, after + between + "between ".length, end).let { (sections, via) -> Clause(words, sections, via) }
+                    else -> Clause(words)
+                }
+            }
+        }
+
+        /**
+         * "White City and Ealing Broadway / West Ruislip and between Leytonstone and Epping / Hainault
+         * via Newbury Park …": the stretches and the stations they go by, up to `end`.
+         */
+        private fun sections(text: String, start: Int, end: Int): Pair<List<Section>, List<String>> {
+            val stops = listOf(
+                ".", ",", ";", ":", " while", " until", " due", " because", " following", " after ", " on ", " from ",
+                " and ", " - ", " except", " to allow", " for ", " with ", " at ", " via ", " but ", " as ", " towards ",
+            )
+            fun find(words: String, from: Int): Int? = text.indexOf(words, from, ignoreCase = true).takeIf { it >= from && it + words.length <= end }
+            fun opens(words: String, at: Int) = text.regionMatches(at, words, 0, words.length, ignoreCase = true) && at + words.length <= end
+            fun names(from: Int, to: Int) = text.substring(from, to).split("/").map { it.trim() }.filter { it.isNotEmpty() }
+            fun nameEnd(after: Int) = stops.mapNotNull { find(it, after) }.minOrNull() ?: end
+            val found = mutableListOf<Section>()
+            val via = mutableListOf<String>()
+            var index = start
+            while (true) {
+                // "between, Leytonstone": TfL sometimes leaves a comma there.
+                while (index < end && (text[index] == ',' || text[index] == ' ')) index++
+                val and = find(" and ", index) ?: break
+                val toEnd = nameEnd(and + " and ".length)
+                val from = names(index, and)
+                val to = names(and + " and ".length, toEnd)
+                if (from.isEmpty() || to.isEmpty() || from.any { it.length > 40 }) break
+                found += Section(from, to)
+                index = toEnd
+                if (opens(" via ", index)) {
+                    val viaStart = index + 5
+                    val viaEnd = nameEnd(viaStart)
+                    via += names(viaStart, viaEnd)
+                    index = viaEnd
+                }
+                if (!opens(" and between", index)) break
+                index += " and between".length
+            }
+            return found to via
+        }
+
+        /**
+         * The part of TfL's message that is this status's: "minor delays" for Minor Delays, "no
+         * service" for a part closure. Null when TfL words it otherwise, and then it holds everywhere.
+         */
+        fun clause(line: Line, clauses: List<Clause>): Clause? {
+            val words = if (line.severity in setOf(2, 3, 5, 11)) listOf("no service", "part suspended", "suspended", "part closure")
+            else listOf(line.summary.lowercase())
+            val matching = clauses.filter { it.status in words }
+            val first = matching.firstOrNull() ?: return null
+            val sections = matching.flatMap { it.sections }
+            return Clause(first.status, sections, matching.flatMap { it.via }, sections.isEmpty() && matching.all { it.isRest })
+        }
+
+        /**
+         * Where a ride, by its stations in order, meets a clause's stretches: through one (calling at
+         * both its ends, passing an end on the way, or calling where it goes via), touching one
+         * (starting or ending at an end, which may be either side of it), or none (elsewhere, or
+         * wholly inside: without the line's station order the two look alike). With the stretch as
+         * the ride meets it: "Ealing Broadway to White City" riding east from Ealing Broadway.
+         */
+        fun placement(route: List<String>, clause: Clause): Placed {
+            val keys = route.map(::stationKey)
+            val last = keys.size - 1
+            fun index(names: List<String>): Pair<Int, String>? {
+                for ((i, key) in keys.withIndex()) names.firstOrNull { isCalled(it, setOf(key)) }?.let { return i to it }
+                return null
+            }
+            var best = Placement.none
+            val named = mutableListOf<String>()
+            fun note(placement: Placement, name: String) {
+                if (placement > best) {
+                    best = placement
+                    named.clear()
+                    named += name
+                } else if (placement == best && placement != Placement.none && name !in named) {
+                    named += name
+                }
+            }
+            for (section in clause.sections) {
+                val from = index(section.from)
+                val to = index(section.to)
+                if (from != null && to != null) {
+                    val (a, b) = if (from.first <= to.first) from.second to to.second else to.second to from.second
+                    note(Placement.rides, "${Section.display(a)} to ${Section.display(b)}")
+                } else {
+                    val end = from ?: to ?: continue
+                    note(if (end.first > 0 && end.first < last) Placement.rides else Placement.touches, section.text)
+                }
+            }
+            val lastSection = clause.sections.lastOrNull()
+            if (lastSection != null && clause.via.any { name -> keys.any { isCalled(name, setOf(it)) } }) note(Placement.rides, lastSection.text)
+            return Placed(best, if (named.isEmpty()) null else named.joinToString(" and "))
         }
 
         /** The ride calls at both ends of a stretch with no service, so it runs through it. */

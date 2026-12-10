@@ -184,6 +184,13 @@ data class ServiceNotice(
     val severity: Severity,
     val source: ProviderID,
     val leg: String,
+    /** The part of the line it covers, when TfL names one: "Ealing Broadway to White City". */
+    val section: String? = null,
+    /**
+     * About a closure or suspension (of part of a line, or a station), whatever it means for this
+     * ride: never shown as merely worth knowing.
+     */
+    val isClosure: Boolean? = null,
 ) {
     @Suppress("EnumEntryName")
     enum class Severity {

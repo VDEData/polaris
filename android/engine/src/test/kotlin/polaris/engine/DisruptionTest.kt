@@ -45,11 +45,10 @@ class DisruptionTest {
         assertEquals(ProviderID.tfl, notice.source)
         // Going through without stopping is fine.
         assertTrue(status.notices(ride(LegMode.elizabeth, "Elizabeth line", "Whitechapel", "Abbey Wood", listOf("Canary Wharf", "Custom House"))).isEmpty())
-        // So is the DLR there; the Jubilee only has minor delays at its far end.
+        // So is the DLR there; the Jubilee only has minor delays at its far end ("between Wembley Park
+        // and Stanmore … GOOD SERVICE on the rest of the line"), which this ride doesn't reach.
         assertTrue(status.notices(ride(LegMode.dlr, "DLR", "Bank", "Canary Wharf")).isEmpty())
-        val jubilee = status.notices(ride(LegMode.tube, "Jubilee", "London Bridge", "Canary Wharf"))
-        assertEquals(listOf(ServiceNotice.Severity.minor), jubilee.map { it.severity })
-        assertEquals("Minor delays on the Jubilee", jubilee.first().title)
+        assertTrue(status.notices(ride(LegMode.tube, "Jubilee", "London Bridge", "Canary Wharf")).isEmpty())
     }
 
     @Test fun tellsAStretchFromItsEnd() {

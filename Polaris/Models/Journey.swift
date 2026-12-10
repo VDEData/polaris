@@ -203,6 +203,12 @@ struct ServiceNotice: Codable, Hashable, Sendable {
     var severity: Severity
     var source: ProviderID
     var leg: UUID
+    /// The part of the line it covers, when TfL names one: "Ealing Broadway to White City".
+    /// Optional, so a trip saved before notices carried it still opens.
+    var section: String? = nil
+    /// About a closure or suspension (of part of a line, or a station), whatever it means for this
+    /// ride: never shown as merely worth knowing.
+    var isClosure: Bool? = nil
 
     /// The operator's words without the line or station they open with ("PICCADILLY LINE: "),
     /// which the screen already shows: "No service between Rayners Lane and Uxbridge while we
