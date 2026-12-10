@@ -71,6 +71,9 @@ struct ResultsSheet: View {
             // The clock ticks the list (routes gone grey, the bar), never a search.
             TimelineView(.periodic(from: .now, by: 15)) { context in
                 list(ranked, reference: reference, now: context.date)
+                    // The day, when the trip isn't today's ("Tomorrow, Fri 11 Dec"), on the same
+                    // clock as the options row, so the two move on together at midnight.
+                    .navigationSubtitle(query.time == .leaveNow ? "" : RouteOptions.dayHeading(query.time.date, now: context.date) ?? "")
             }
             .padding(.horizontal, 16)
             .padding(.bottom, 30)
@@ -78,8 +81,6 @@ struct ResultsSheet: View {
         }
         .scrollIndicators(.hidden)
         .navigationTitle("Routes")
-        // The day, when the trip isn't today's: "Tomorrow, Fri 11 Dec".
-        .navigationSubtitle(query.time == .leaveNow ? "" : RouteOptions.dayHeading(query.time.date, now: .now) ?? "")
         .lowRestBar()
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {

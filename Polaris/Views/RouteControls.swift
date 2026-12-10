@@ -20,7 +20,7 @@ enum RouteOptions {
         case .departAt(let at): (words, date) = ("Depart", at)
         case .arriveBy(let at): (words, date) = ("Arrive by", at)
         }
-        return [words, date.clock, day(date, now: now, calendar: calendar)].compactMap { $0 }.joined(separator: " ")
+        return [words, clock(date, calendar: calendar), day(date, now: now, calendar: calendar)].compactMap { $0 }.joined(separator: " ")
     }
 
     /// A depart-at time gone by less than this runs as set: it's as good as leaving now, and the
@@ -43,6 +43,23 @@ enum RouteOptions {
         }
     }
 
+    /// When `hasPassed` turns true for this time: just after then it has passed, and not before.
+    static func passesAt(_ time: TimeMode) -> Date? {
+        switch time {
+        case .leaveNow: nil
+        case .departAt(let date): date.addingTimeInterval(departGrace)
+        case .arriveBy(let date): date
+        }
+    }
+
+    /// The moments the note under the time (`passedNote`) can next change: as the time passes, and
+    /// at midnight, when its day words move on. The sheet redraws the note then, so it says what
+    /// Done would do at any moment.
+    static func noteChanges(_ time: TimeMode, now: Date, calendar: Calendar = .current) -> [Date] {
+        let midnight = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: now))
+        return [passesAt(time).map { $0.addingTimeInterval(0.001) }, midnight].compactMap { $0 }.filter { $0 > now }.sorted()
+    }
+
     /// The time as Options applies it: one that has passed today moves to the same time tomorrow
     /// (`passedNote` says so while it's set, and every label then says "tomorrow").
     static func settled(_ time: TimeMode, now: Date, calendar: Calendar = .current) -> TimeMode {
@@ -55,13 +72,16 @@ enum RouteOptions {
     }
 
     /// "09:00 has passed today, so this plans for tomorrow, Fri 11 Dec": said under the time while
-    /// it's set to one that will move. Nil while it won't.
+    /// it's set to one that will move. Just past midnight yesterday's time moves to later today:
+    /// "23:50 has passed, so this plans for later today". Nil while it won't move.
     static func passedNote(_ time: TimeMode, now: Date, calendar: Calendar = .current) -> String? {
         let settled = settled(time, now: now, calendar: calendar)
-        guard settled != time, let day = day(settled.date, now: now, calendar: calendar) else { return nil }
+        guard settled != time else { return nil }
+        let passed = "\(clock(time.date, calendar: calendar)) has passed\(calendar.isDate(time.date, inSameDayAs: now) ? " today" : "")"
+        guard let day = day(settled.date, now: now, calendar: calendar) else { return "\(passed), so this plans for later today" }
         let date = calendar.isDate(settled.date, inSameDayAs: calendar.date(byAdding: .day, value: 1, to: now) ?? now)
-            ? ", \(dateWords(settled.date))" : ""
-        return "\(time.date.clock) has passed today, so this plans for \(day)\(date)"
+            ? ", \(dateWords(settled.date, calendar: calendar))" : ""
+        return "\(passed), so this plans for \(day)\(date)"
     }
 
     /// The day a time is on when it isn't today: "tomorrow", "Sat 12 Dec".
@@ -70,18 +90,28 @@ enum RouteOptions {
         if let tomorrow = calendar.date(byAdding: .day, value: 1, to: now), calendar.isDate(date, inSameDayAs: tomorrow) {
             return "tomorrow"
         }
-        return dateWords(date)
+        return dateWords(date, calendar: calendar)
     }
 
     /// The day in full for a heading, when it isn't today: "Tomorrow, Fri 11 Dec", "Sat 12 Dec".
     static func dayHeading(_ date: Date, now: Date, calendar: Calendar = .current) -> String? {
         guard let day = day(date, now: now, calendar: calendar) else { return nil }
-        return day == "tomorrow" ? "Tomorrow, \(dateWords(date))" : day
+        return day == "tomorrow" ? "Tomorrow, \(dateWords(date, calendar: calendar))" : day
     }
 
-    /// "Sat 12 Dec".
-    static func dateWords(_ date: Date) -> String {
-        date.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated))
+    /// "Sat 12 Dec", in the calendar's time zone and locale.
+    static func dateWords(_ date: Date, calendar: Calendar = .current) -> String {
+        date.formatted(format(calendar).weekday(.abbreviated).day().month(.abbreviated))
+    }
+
+    /// "14:05" as `Date.clock` says it, in the calendar's time zone, for the labels that also say
+    /// the day: the two always agree.
+    static func clock(_ date: Date, calendar: Calendar = .current) -> String {
+        date.formatted(format(calendar).hour(.twoDigits(amPM: .omitted)).minute(.twoDigits))
+    }
+
+    private static func format(_ calendar: Calendar) -> Date.FormatStyle {
+        Date.FormatStyle(locale: calendar.locale ?? .current, calendar: calendar, timeZone: calendar.timeZone)
     }
 
     /// The three ways to set the time, as the segmented control offers them.
@@ -182,11 +212,12 @@ final class RouteOptionsModel {
     /// itself has gone (Back), nothing applies: nothing is searched for a page no one will see.
     /// True when the trip changed.
     @discardableResult
-    func dismissed(pageStays: Bool, applyingTo query: inout JourneyQuery, now: Date = .now) -> Bool {
+    func dismissed(pageStays: Bool, applyingTo query: inout JourneyQuery, now: Date = .now,
+                   calendar: Calendar = .current) -> Bool {
         guard isShowing else { return false }
         isShowing = false
         guard pageStays, time != opened else { return false }
-        let applied = RouteOptions.settled(time, now: now)
+        let applied = RouteOptions.settled(time, now: now, calendar: calendar)
         guard applied != query.time else { return false }
         query.time = applied
         return true
@@ -227,10 +258,14 @@ struct RouteOptionsSheet: View {
                             DatePicker(title, selection: date, in: RouteOptions.earliest(now: .now)...)
                                 .datePickerStyle(.compact)
                         }
-                        if let note = model.rollNote() {
-                            Label(note, systemImage: "calendar.badge.clock")
-                                .font(.footnote)
-                                .foregroundStyle(Theme.ink)
+                        // Redrawn the moment the time passes (and at midnight), so the note says
+                        // what Done would do then, not what it would have done when last drawn.
+                        TimelineView(.explicit(RouteOptions.noteChanges(model.time, now: .now))) { _ in
+                            if let note = model.rollNote() {
+                                Label(note, systemImage: "calendar.badge.clock")
+                                    .font(.footnote)
+                                    .foregroundStyle(Theme.ink)
+                            }
                         }
                     }
                     Picker("Sort by", selection: $settings.sortOrder) {

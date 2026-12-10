@@ -7,7 +7,20 @@ import Testing
 /// silently, Share with the live arrival, and a timeline that only says "Now" while you travel.
 @MainActor
 struct HonestTimesTests {
-    private let calendar = Calendar.current
+    /// London time in British English, whatever the device is set to: the labels take the zone
+    /// and the locale from the calendar they're given.
+    private let calendar: Calendar = {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Europe/London")!
+        calendar.locale = Locale(identifier: "en_GB")
+        return calendar
+    }()
+
+    /// "14:05" on the test's calendar, worked out here rather than by the code under test.
+    private func clock(_ date: Date) -> String {
+        date.formatted(Date.FormatStyle(locale: calendar.locale!, calendar: calendar, timeZone: calendar.timeZone)
+            .hour(.twoDigits(amPM: .omitted)).minute(.twoDigits))
+    }
 
     /// Thursday 10 December 2026 at this time, in the test's own calendar.
     private func thu(_ hour: Int, _ minute: Int, second: Int = 0, plusDays days: Int = 0) -> Date {
@@ -119,10 +132,9 @@ struct HonestTimesTests {
         #expect(RouteOptions.summary(time: .arriveBy(thu(9, 0, plusDays: 1)), sort: .best, filters: 0, now: now, calendar: calendar)
                 == "Arrive by 09:00 tomorrow")
         let saturday = thu(9, 0, plusDays: 2)
-        let day = RouteOptions.day(saturday, now: now, calendar: calendar)
-        #expect(day?.hasPrefix("Sat") == true && day?.contains("12") == true)
+        #expect(RouteOptions.day(saturday, now: now, calendar: calendar) == "Sat 12 Dec")
         #expect(RouteOptions.summary(time: .departAt(saturday), sort: .fastest, filters: 0, now: now, calendar: calendar)
-                == "Depart 09:00 \(day ?? "") · Fastest first")
+                == "Depart 09:00 Sat 12 Dec · Fastest first")
         #expect(RouteOptions.summary(time: .departAt(thu(18, 0)), sort: .best, filters: 0, now: now, calendar: calendar) == "Depart 18:00")
         #expect(RouteOptions.day(thu(23, 59), now: now, calendar: calendar) == nil)
     }
@@ -130,8 +142,8 @@ struct HonestTimesTests {
     @Test func theRoutesHeaderSaysTheDayWhenItIsntToday() {
         #expect(RouteOptions.dayHeading(thu(18, 0), now: now, calendar: calendar) == nil, "today needs no day")
         let tomorrow = RouteOptions.dayHeading(thu(9, 0, plusDays: 1), now: now, calendar: calendar)
-        #expect(tomorrow == "Tomorrow, \(RouteOptions.dateWords(thu(9, 0, plusDays: 1)))")
-        #expect(RouteOptions.dayHeading(thu(9, 0, plusDays: 2), now: now, calendar: calendar)?.hasPrefix("Sat") == true)
+        #expect(tomorrow == "Tomorrow, Fri 11 Dec")
+        #expect(RouteOptions.dayHeading(thu(9, 0, plusDays: 2), now: now, calendar: calendar) == "Sat 12 Dec")
     }
 
     @Test func theJourneySaysItsDay() {
@@ -140,8 +152,67 @@ struct HonestTimesTests {
         let later = journey(leaves: thu(18, 0))
         #expect(JourneySheet.leaveText(later, now: now, calendar: calendar) == "Leave at 18:00")
         let saturday = journey(leaves: thu(9, 45, plusDays: 2))
-        #expect(JourneySheet.leaveText(saturday, now: now, calendar: calendar)
-                == "Leave \(RouteOptions.day(saturday.departure, now: now, calendar: calendar) ?? "") at 09:45")
+        #expect(JourneySheet.leaveText(saturday, now: now, calendar: calendar) == "Leave Sat 12 Dec at 09:45")
+    }
+
+    @Test func aPassedTimeRollsOverMidnightAndSaysSo() {
+        // Late on Thursday: a time gone today moves to Friday, and the labels say tomorrow.
+        let late = thu(23, 55)
+        #expect(RouteOptions.settled(.departAt(thu(23, 30)), now: late, calendar: calendar) == .departAt(thu(23, 30, plusDays: 1)))
+        #expect(RouteOptions.passedNote(.departAt(thu(23, 30)), now: late, calendar: calendar)
+                == "23:30 has passed today, so this plans for tomorrow, Fri 11 Dec")
+        #expect(RouteOptions.timeLabel(.departAt(thu(0, 10, plusDays: 1)), now: late, calendar: calendar) == "Depart 00:10 tomorrow")
+        #expect(RouteOptions.dayHeading(thu(0, 10, plusDays: 1), now: late, calendar: calendar) == "Tomorrow, Fri 11 Dec")
+        // Just past midnight Friday is today: the same 00:10 loses its day, and Thursday's 23:50,
+        // gone, moves to tonight's and says so (it said nothing, being today).
+        let early = thu(0, 5, plusDays: 1)
+        #expect(RouteOptions.timeLabel(.departAt(thu(0, 10, plusDays: 1)), now: early, calendar: calendar) == "Depart 00:10")
+        #expect(RouteOptions.dayHeading(thu(0, 10, plusDays: 1), now: early, calendar: calendar) == nil)
+        #expect(RouteOptions.settled(.departAt(thu(23, 50)), now: early, calendar: calendar) == .departAt(thu(23, 50, plusDays: 1)))
+        #expect(RouteOptions.timeLabel(.departAt(thu(23, 50, plusDays: 1)), now: early, calendar: calendar) == "Depart 23:50")
+        #expect(RouteOptions.passedNote(.departAt(thu(23, 50)), now: early, calendar: calendar)
+                == "23:50 has passed, so this plans for later today")
+        #expect(JourneySheet.leaveText(journey(leaves: thu(9, 45, plusDays: 2)), now: early, calendar: calendar) == "Leave tomorrow at 09:45")
+    }
+
+    @Test func theNoteIsRedrawnWhenDoneWouldMoveTheTime() {
+        // Options left open: the sheet redraws its note at these moments, and between them Done
+        // (`settled`, read at the tap) does what the note last said.
+        let changes = RouteOptions.noteChanges(.departAt(thu(14, 0)), now: thu(14, 5), calendar: calendar)
+        #expect(changes.count == 2)
+        #expect(RouteOptions.passedNote(.departAt(thu(14, 0)), now: changes[0].addingTimeInterval(-0.002), calendar: calendar) == nil)
+        #expect(RouteOptions.passedNote(.departAt(thu(14, 0)), now: changes[0], calendar: calendar)?.contains("tomorrow") == true)
+        #expect(RouteOptions.settled(.departAt(thu(14, 0)), now: changes[0], calendar: calendar) == .departAt(thu(14, 0, plusDays: 1)))
+        #expect(changes[1] == thu(0, 0, plusDays: 1), "and at midnight, when its day words move on")
+        let arrive = RouteOptions.noteChanges(.arriveBy(thu(14, 30)), now: now, calendar: calendar)
+        #expect(RouteOptions.passedNote(.arriveBy(thu(14, 30)), now: arrive[0].addingTimeInterval(-0.002), calendar: calendar) == nil)
+        #expect(RouteOptions.passedNote(.arriveBy(thu(14, 30)), now: arrive[0], calendar: calendar) != nil)
+        #expect(RouteOptions.noteChanges(.leaveNow, now: now, calendar: calendar) == [thu(0, 0, plusDays: 1)])
+    }
+
+    @Test func aPassedTimeKeepsItsHourOverAClockChange() {
+        // The clocks go forward at 01:00 on Sunday 29 March 2026 and back at 02:00 on Sunday
+        // 25 October: Sunday's 09:00 is 23 or 25 hours after Saturday's, and still 09:00.
+        for (month, day, name) in [(3, 28, "Sun 29 Mar"), (10, 24, "Sun 25 Oct")] {
+            let saturday = { (hour: Int, minute: Int) in
+                calendar.date(from: DateComponents(year: 2026, month: month, day: day, hour: hour, minute: minute))!
+            }
+            let settled = RouteOptions.settled(.departAt(saturday(9, 0)), now: saturday(12, 0), calendar: calendar)
+            #expect(clock(settled.date) == "09:00", "\(name)")
+            #expect(abs(settled.date.timeIntervalSince(saturday(9, 0)) - 24 * 3600) == 3600, "\(name): a day an hour short or long")
+            #expect(RouteOptions.timeLabel(settled, now: saturday(12, 0), calendar: calendar) == "Depart 09:00 tomorrow")
+            #expect(RouteOptions.passedNote(.departAt(saturday(9, 0)), now: saturday(12, 0), calendar: calendar)
+                    == "09:00 has passed today, so this plans for tomorrow, \(name)")
+            #expect(RouteOptions.dayHeading(settled.date, now: saturday(12, 0), calendar: calendar) == "Tomorrow, \(name)")
+        }
+        // 01:30 on 29 March never comes: Saturday's 01:30 moves to a time that does, on Sunday,
+        // and every label shows that time rather than the one set.
+        let saturday0130 = calendar.date(from: DateComponents(year: 2026, month: 3, day: 28, hour: 1, minute: 30))!
+        let noon = calendar.date(from: DateComponents(year: 2026, month: 3, day: 28, hour: 12))!
+        let settled = RouteOptions.settled(.departAt(saturday0130), now: noon, calendar: calendar)
+        #expect(clock(settled.date) != "01:30", "\(clock(settled.date))")
+        #expect(RouteOptions.day(settled.date, now: noon, calendar: calendar) == "tomorrow")
+        #expect(RouteOptions.timeLabel(settled, now: noon, calendar: calendar) == "Depart \(clock(settled.date)) tomorrow")
     }
 
     // MARK: Gone and out of date
@@ -258,13 +329,19 @@ struct HonestTimesTests {
             #expect(StaleResults.reason(time: .leaveNow, lead: lead, searchedAt: thu(14, 6), startsHere: false,
                                         searchedFrom: nil, here: nil, now: at) == nil)
         }
-        // No fix for the search (it used the saved place) while the dot is elsewhere: what counts is
-        // where you were when it searched, not the place it searched from.
-        let here = Coordinate(latitude: 51.53, longitude: -0.12)
-        #expect(StaleResults.reason(time: .leaveNow, lead: journey(leaves: thu(14, 20)), searchedAt: thu(14, 6), startsHere: true,
-                                    searchedFrom: here, here: here, now: thu(14, 7)) == nil)
-        #expect(StaleResults.reason(time: .leaveNow, lead: journey(leaves: thu(14, 20)), searchedAt: thu(14, 6), startsHere: true,
-                                    searchedFrom: nil, here: here, now: thu(14, 7)) == nil, "no fix then: nothing to compare")
+        // Where you were when it searched is what counts: a few steps since is nothing (the control:
+        // well away, it's out of date). With no fix then (it used the saved place) the dot now being
+        // well away says nothing either: there is nothing to compare it with.
+        let then = Coordinate(latitude: 51.53, longitude: -0.12)
+        let steps = Coordinate(latitude: 51.5302, longitude: -0.12)   // about 20 m on
+        let away = Coordinate(latitude: 51.545, longitude: -0.12)     // about 1.7 km on
+        let moved = { (from: Coordinate?, here: Coordinate) in
+            StaleResults.reason(time: .leaveNow, lead: journey(leaves: thu(14, 20)), searchedAt: thu(14, 6), startsHere: true,
+                                searchedFrom: from, here: here, now: thu(14, 7))
+        }
+        #expect(moved(then, steps) == nil)
+        #expect(moved(then, away) == .moved)
+        #expect(moved(nil, away) == nil, "no fix then: nothing to compare")
     }
 
     @Test func aLeaveNowListGoesOldAfterTenMinutes() {
@@ -302,21 +379,16 @@ struct HonestTimesTests {
         #expect(!RouteOptions.hasPassed(.departAt(thu(14, 5)), now: thu(14, 6)))
     }
 
-    @Test func clockTicksSearchNothingAndOneTapSearchesOnce() async throws {
+    @Test func aTapOnTheBarSearchesOnce() async throws {
+        // (What the page's clock does is work the bar out with `reason`, which only reads what it's
+        // given: no search hangs off the clock.)
         let run = RouteSearchRun()
         var starts: [JourneyQuery] = []
         var query = trip()
         await run.run(query, resolve: { $0 }, start: { starts.append($0) })
-        let lead = journey(leaves: thu(14, 10))
-        // The page works the bar out on every tick and every move: nothing searches.
-        var reason: StaleResults.Reason?
-        for second in stride(from: 0, to: 30 * 60, by: 15) {
-            reason = StaleResults.reason(time: query.time, lead: lead, searchedAt: thu(14, 5), startsHere: true,
-                                         searchedFrom: .init(latitude: 51.5, longitude: -0.1),
-                                         here: .init(latitude: 51.5 + Double(second) / 1_000_000, longitude: -0.1),
-                                         now: thu(14, 5).addingTimeInterval(TimeInterval(second)))
-        }
         #expect(starts.count == 1)
+        let reason = StaleResults.reason(time: query.time, lead: journey(leaves: thu(14, 10)), searchedAt: thu(14, 5), startsHere: false,
+                                         searchedFrom: nil, here: nil, now: thu(14, 34))
         // A tap: the same trip again, once.
         let tapped = StaleResults.refreshed(query, for: try #require(reason))
         #expect(tapped.searchesAgain)
@@ -407,7 +479,7 @@ struct HonestTimesTests {
         let live = JourneySheet.liveTimes(route, now: now) { $0.id == ride.id ? board(for: ride, plannedLate: 0, later: false) : nil }
         let text = JourneySheet.shareText(route, live: live, destination: "B", now: now, calendar: calendar)
         #expect(!text.contains("Arriving"), "\(text)")
-        #expect(!text.contains(route.arrival.clock), "the planned arrival can't happen either")
+        #expect(!text.contains(clock(route.arrival)), "the planned arrival can't happen either")
     }
 
     @Test func anArrivalOffATrainTheWalkCantReachIsNotSent() {
@@ -421,7 +493,7 @@ struct HonestTimesTests {
         // A minute after setting off the walk still makes it: the arrival goes.
         let early = JourneySheet.liveTimes(route, now: thu(14, 5)) { $0.id == ride.id ? board(for: ride, plannedLate: 0) : nil }
         #expect(JourneySheet.shareText(route, live: early, destination: "B", now: thu(14, 5), calendar: calendar)
-                    .contains("Arriving about \(route.arrival.clock)"))
+                    .contains("Arriving about \(clock(route.arrival))"))
     }
 
     @Test func aTripForLaterSaysItsDayWhenShared() {
@@ -430,7 +502,7 @@ struct HonestTimesTests {
         let text = JourneySheet.shareText(route, live: live, destination: "B", now: now, calendar: calendar)
         #expect(!text.hasPrefix("On my way"), "\(text)")
         #expect(text.contains("tomorrow at 09:45"), "\(text)")
-        #expect(text.contains("Arriving about \(route.arrival.clock)"))
+        #expect(text.contains("Arriving about \(clock(route.arrival))"))
     }
 
     // MARK: The timeline's "Now"

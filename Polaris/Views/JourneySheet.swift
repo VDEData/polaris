@@ -214,13 +214,13 @@ struct JourneySheet: View {
         // An hour or more off: the time, with its day when it isn't today ("Leave tomorrow at 09:45").
         let at = RouteOptions.day(journey.departure, now: now, calendar: calendar).map { "Leave \($0) at " } ?? "Leave at "
         if journey.isWalkOnly {
-            if minutes >= 60 { return at + journey.departure.clock }
+            if minutes >= 60 { return at + RouteOptions.clock(journey.departure, calendar: calendar) }
             return minutes >= 1 ? "Leave in \(minutes) min" : "Leave when you're ready"
         }
-        if minutes >= 60 { return at + journey.departure.clock }
+        if minutes >= 60 { return at + RouteOptions.clock(journey.departure, calendar: calendar) }
         if minutes >= 1 { return "Leave in \(minutes) min" }
         if minutes >= -1 { return "Leave now" }
-        return "Was due to leave at \(journey.departure.clock)"
+        return "Was due to leave at \(RouteOptions.clock(journey.departure, calendar: calendar))"
     }
 
     private func leaveIsUrgent(_ now: Date) -> Bool {
@@ -265,14 +265,14 @@ struct JourneySheet: View {
             text = "On my way to \(destination), \(how)."
         } else {
             let day = RouteOptions.day(leaves, now: now, calendar: calendar).map { "\($0) at " } ?? "at "
-            text = "Going to \(destination), leaving \(day)\(leaves.clock), \(how)."
+            text = "Going to \(destination), leaving \(day)\(RouteOptions.clock(leaves, calendar: calendar)), \(how)."
         }
         let guessed = live?.steps.contains(where: \.isEstimate) ?? false
         if !guessed {
             // Its day where it isn't the day already said (an arrival after midnight).
             let said = soon ? now : leaves
             let day = calendar.isDate(timed.arrival, inSameDayAs: said) ? nil : RouteOptions.day(timed.arrival, now: now, calendar: calendar)
-            text += " Arriving about \(timed.arrival.clock)\(day.map { " \($0)" } ?? "")."
+            text += " Arriving about \(RouteOptions.clock(timed.arrival, calendar: calendar))\(day.map { " \($0)" } ?? "")."
         }
         return text
     }
