@@ -9,6 +9,8 @@ struct DepartureStrip: View {
     var reachable: Date?
     /// Ends with "All departures from …", for a strip that opens the board.
     var linksToBoard = true
+    /// The page above already says the planned train isn't running.
+    var notRunningShown = false
 
     var body: some View {
         switch state {
@@ -31,12 +33,15 @@ struct DepartureStrip: View {
     }
 
     private func content(_ board: DepartureBoard, now: Date) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let board = board.asOf(now)
+        return VStack(alignment: .leading, spacing: 6) {
             ViewThatFits(in: .horizontal) {
                 ticks(board, now: now, before: 2, after: 3)
                 ticks(board, now: now, before: 1, after: 3)
                 ticks(board, now: now, before: 1, after: 2)
                 ticks(board, now: now, before: 0, after: 1)
+                // At the largest text sizes two ticks are wider than the column: yours alone.
+                ticks(board, now: now, before: 0, after: 0)
             }
             if let line = verdict(board, now: now) {
                 Text(line.text)
@@ -62,15 +67,18 @@ struct DepartureStrip: View {
         let shown = board.departures[max(0, anchor - before)..<min(board.departures.count, anchor + after + 1)]
         return HStack(spacing: 4) {
             ForEach(shown) { departure in
+                // A planned train TfL says isn't running isn't yours to catch: no highlight.
                 Tick(departure: departure, caption: caption(departure, board: board, now: now),
-                     isPlanned: departure.id == board.plannedID, isGone: departure.expected < max(now, reachable ?? now))
+                     isPlanned: departure.id == board.plannedID && departure.notRunning == nil, isGone: departure.expected < max(now, reachable ?? now))
             }
         }
         .fixedSize(horizontal: true, vertical: false)
     }
 
     private func caption(_ departure: Departure, board: DepartureBoard, now: Date) -> String {
+        if departure.notRunning != nil { return "not running" }
         if departure.isCancelled { return "cancelled" }
+        if departure.reportedClosed != nil { return "may not run" }
         if departure.id == board.plannedID { return departure.expected < now ? "gone" : "yours" }
         if departure.expected < now { return "gone" }
         let difference = board.arrivalDifference(departure)
@@ -79,9 +87,19 @@ struct DepartureStrip: View {
     }
 
     /// The cost of missing it, or the reward for running.
-    private func verdict(_ board: DepartureBoard, now: Date) -> (text: String, warn: Bool)? {
+    func verdict(_ board: DepartureBoard, now: Date) -> (text: String, warn: Bool)? {
+        let board = board.asOf(now)
         guard let planned = board.planned else { return nil }
         let there = leg.toName.isEmpty ? "there" : leg.toName
+        // Struck through and captioned "not running"; the reason is said once, above when the page
+        // shows it, otherwise here.
+        if let reason = planned.notRunning {
+            return notRunningShown ? nil : ("Your \(planned.scheduled.clock) isn't running. \(reason)", true)
+        }
+        // TfL said so a while ago: worth checking, not certain.
+        if let checked = planned.reportedClosed {
+            return ("TfL said at \(checked.clock) that your \(planned.scheduled.clock) wasn't running. Check before you go.", true)
+        }
         if planned.isCancelled {
             if let next = board.nextAfterPlanned {
                 return ("Your \(planned.scheduled.clock) is cancelled. The next is \(next.expected.clock).", true)
@@ -150,7 +168,7 @@ struct BoardSheet: View {
                             note("Nothing in the timetable stops at \(leg.toName) from here around \(leg.departure.clock).")
                         } else {
                             TimelineView(.periodic(from: .now, by: 20)) { context in
-                                rows(board, now: context.date)
+                                rows(board.asOf(context.date), now: context.date)
                             }
                             .onAppear {
                                 if let id = board.plannedID { reader.scrollTo(id, anchor: .center) }
@@ -194,7 +212,7 @@ struct BoardSheet: View {
         VStack(spacing: 0) {
             ForEach(Array(board.departures.enumerated()), id: \.element.id) { index, departure in
                 if index > 0 { Divider().padding(.leading, 74) }
-                BoardRow(departure: departure, isPlanned: departure.id == board.plannedID, now: now,
+                BoardRow(departure: departure, isPlanned: departure.id == board.plannedID && departure.notRunning == nil, now: now,
                          difference: departure.id == board.plannedID ? nil : board.arrivalDifference(departure),
                          destination: leg.toName)
                     .id(departure.id)
@@ -334,7 +352,9 @@ private struct BoardRow: View {
     }
 
     private var status: String {
+        if departure.notRunning != nil { return "Not running" }
         if departure.isCancelled { return "Cancelled" }
+        if departure.reportedClosed != nil { return "May not run" }
         let minutes = Int(departure.expected.timeIntervalSince(now) / 60)
         if isGone { return "Gone" }
         if minutes < 1 { return "Now" }

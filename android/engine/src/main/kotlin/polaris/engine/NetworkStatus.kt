@@ -66,12 +66,15 @@ data class NetworkStatus(val lines: List<Line>, val stops: List<Stop>) {
             val lower = description.lowercase()
             if ("no service" in lower || "suspended" in lower) {
                 // A stretch of line: riding within it (two of its stations) won't work; touching
-                // one end of it may well, since the end station is usually still served.
+                // one end of it may well, since the end station is usually still served. A station
+                // inside it, not one of the ends the notice names, has no trains on the line at all.
                 val touched = calls.toSet().intersect(keys)
                 if (touched.isEmpty()) continue
+                val named = stretches(description).flatMap { it.from + it.to }
+                val inside = named.isNotEmpty() && ends.any { end -> end in keys && named.none { isCalled(it, setOf(end)) } }
                 found += ServiceNotice(
                     "Part closure on the $label", description,
-                    if (touched.size >= 2) ServiceNotice.Severity.closed else ServiceNotice.Severity.delays, ProviderID.tfl, leg.id,
+                    if (touched.size >= 2 || inside) ServiceNotice.Severity.closed else ServiceNotice.Severity.delays, ProviderID.tfl, leg.id,
                 )
             } else {
                 val stop = group.firstOrNull { it.key in ends } ?: continue
@@ -85,13 +88,21 @@ data class NetworkStatus(val lines: List<Line>, val stops: List<Stop>) {
             }
         }
 
-        // The line's own status. A part closure is better told by its stations above.
+        // The line's own status. A part closure is better told by its stations above. (TfL can give a
+        // line two statuses at once, "Minor delays" and "Part suspended": the first doesn't count.)
+        val toldByStations = found.isNotEmpty()
         if (lineKey != null) {
             for (line in lines) {
                 if (line.key != lineKey || !(line.periods.isEmpty() || line.periods.any { leg.departure in it })) continue
                 var severity = severity(line.severity) ?: continue
                 if (line.severity in setOf(3, 5, 11)) {
-                    if (found.isNotEmpty()) continue
+                    if (toldByStations) continue
+                    // No station listed it: TfL names the stretch only in words. Riding from one of
+                    // its ends to the other goes through it; anything else is only worth knowing.
+                    if (ridesThrough(line.reason, calls)) {
+                        found += ServiceNotice("Part closure on the $label", line.reason, ServiceNotice.Severity.closed, ProviderID.tfl, leg.id)
+                        continue
+                    }
                     severity = ServiceNotice.Severity.minor
                 }
                 val name = if (line.isNationalRail) line.name else "the ${line.name}"
@@ -106,7 +117,69 @@ data class NetworkStatus(val lines: List<Line>, val stops: List<Stop>) {
         return found.filter { seen.add(it.title + it.detail) }
     }
 
+    /** The closure that stops this ride running, if TfL reports one. */
+    fun closure(leg: Leg): ServiceNotice? = notices(leg).firstOrNull { it.severity == ServiceNotice.Severity.closed }
+
+    /** A stretch with no service, each end with its alternatives, lower case as written. */
+    data class Stretch(val from: List<String>, val to: List<String>)
+
     companion object {
+        /**
+         * The stretches a notice says have no service: "no service between Surrey Quays and
+         * Clapham Junction / Battersea Park" is (["surrey quays"], ["clapham junction", "battersea park"]).
+         * Only the "between" that follows "no service" or "suspended" closely counts: a notice also
+         * names where replacement buses run ("operates between Canada Water and Clapham Junction").
+         * "St." loses its full stop, which isn't the end of the name; "Heathrow (all terminals)" is
+         * "heathrow*", every station whose name starts so; any other bracket is an aside and goes.
+         */
+        fun stretches(text: String): List<Stretch> {
+            val lower = text.lowercase()
+                .replace(Regex("""\bst\.\s*"""), "st ")
+                .replace(Regex("""\s*\(all [^)]*\)"""), "*")
+                .replace(Regex("""\s*\([^)]*\)"""), "")
+            val stops = listOf(
+                ".", ",", ";", ":", " while", " until", " due", " because", " following", " after ", " on ", " from ",
+                " and ", " - ", " except", " to allow", " for ", " with ", " at ", " via ",
+            )
+            val found = mutableListOf<Stretch>()
+            var start = 0
+            while (true) {
+                val keyword = listOf("no service", "suspended")
+                    .mapNotNull { k -> lower.indexOf(k, start).takeIf { it >= 0 }?.let { it + k.length } }
+                    .minOrNull() ?: break
+                val near = lower.substring(keyword, minOf(lower.length, keyword + 40))
+                val between = near.indexOf("between ")
+                if (between < 0) {
+                    start = keyword
+                    continue
+                }
+                val after = keyword + between + "between ".length
+                val and = lower.indexOf(" and ", after)
+                if (and < 0) break
+                val tail = and + " and ".length
+                val end = stops.mapNotNull { s -> lower.indexOf(s, tail).takeIf { it >= 0 } }.minOrNull() ?: lower.length
+                fun names(part: String) = part.split("/").map { it.trim() }.filter { it.isNotEmpty() }
+                val from = names(lower.substring(after, and))
+                val to = names(lower.substring(tail, end))
+                if (from.isNotEmpty() && to.isNotEmpty()) found += Stretch(from, to)
+                start = end
+            }
+            return found
+        }
+
+        /** The ride calls at both ends of a stretch with no service, so it runs through it. */
+        fun ridesThrough(text: String, calls: List<String>): Boolean {
+            val keys = calls.map(::stationKey).toSet()
+            return stretches(text).any { stretch -> stretch.from.any { isCalled(it, keys) } && stretch.to.any { isCalled(it, keys) } }
+        }
+
+        /** One end of a stretch is among a ride's calls: "heathrow*" is any Heathrow station. */
+        fun isCalled(end: String, calls: Set<String>): Boolean {
+            if (!end.endsWith("*")) return stationKey(end) in calls
+            val start = stationKey(end.dropLast(1))
+            return start.isNotEmpty() && calls.any { it.startsWith(start) }
+        }
+
         const val modes = "tube,dlr,elizabeth-line,overground,tram,national-rail"
 
         /** Two requests: every line's status, and every station's disruptions. */

@@ -21,7 +21,11 @@ final class DepartureStore {
 
     static let freshFor: TimeInterval = 60
 
-    func board(_ leg: Leg) -> Loadable<DepartureBoard>? { boards[leg.id] }
+    /// The ride's board as it reads now (`DepartureBoard.asOf`).
+    func board(_ leg: Leg) -> Loadable<DepartureBoard>? {
+        if case .loaded(let board)? = boards[leg.id] { return .loaded(board.asOf(.now)) }
+        return boards[leg.id]
+    }
 
     func load(_ leg: Leg, force: Bool = false) async {
         guard leg.mode.isTransit, leg.start != nil else { return }
@@ -31,8 +35,17 @@ final class DepartureStore {
         if !force, let at = fetched[leg.id], Date.now.timeIntervalSince(at) < Self.freshFor { return }
         fetched[leg.id] = .now
         if boards[leg.id]?.value == nil { boards[leg.id] = .loading }
+        #if DEBUG
+        if Demo.disrupted {
+            let network = SearchModel.networkForBoards()
+            boards[leg.id] = (try? DepartureProvider.parseBoard(Demo.boardData(for: leg), for: leg, network: network?.status,
+                                                                checked: network?.checked)).map { .loaded($0) } ?? .failed("No board")
+            return
+        }
+        #endif
         do {
-            boards[leg.id] = .loaded(try await provider.board(for: leg))
+            let network = SearchModel.networkForBoards()
+            boards[leg.id] = .loaded(try await provider.board(for: leg, network: network?.status, checked: network?.checked))
         } catch {
             // Keep a board we already have rather than blanking it on a blip.
             if boards[leg.id]?.value == nil { boards[leg.id] = .failed(Self.describe(error)) }
@@ -49,7 +62,8 @@ final class DepartureStore {
         nearbyFetched = (.now, coordinate)
         if nearby?.value == nil { nearby = .loading }
         do {
-            nearby = .loaded(try await provider.nearby(coordinate))
+            let network = SearchModel.networkForBoards()
+            nearby = .loaded(try await provider.nearby(coordinate, network: network?.status, checked: network?.checked))
         } catch {
             if nearby?.value == nil { nearby = .failed(Self.describe(error)) }
             nearbyFetched = nil

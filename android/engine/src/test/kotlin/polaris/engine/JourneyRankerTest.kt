@@ -125,10 +125,13 @@ class JourneyRankerTest {
         assertEquals(listOf(at(5.0), at(10.0)), ranked.top[0].otherDepartures)
     }
 
-    @Test fun cardCreditsEverySourceThatFoundTheLines() {
+    /** A card shows its lead departure, so it credits that departure's sources, as the journey's page does. */
+    @Test fun cardCreditsTheSourcesOfTheDepartureItShows() {
         val google = journey(listOf("Northern", "DLR"), arrives = 29.0).copy(sources = listOf(SourceTag(ProviderID.google, "Fastest")))
         val transitous = journey(listOf("Northern", "DLR"), leaves = 8.0, arrives = 37.0).copy(sources = listOf(SourceTag(ProviderID.transitous, "Fastest")))
-        assertEquals(listOf(ProviderID.google, ProviderID.transitous), rank(listOf(google, transitous)).top.first().providers)
+        val card = rank(listOf(google, transitous)).top.first()
+        assertEquals(listOf(ProviderID.google), card.providers)
+        assertEquals(card.journey.providers, card.providers)
     }
 
     @Test fun farSlowerRoutesFoldAway() {

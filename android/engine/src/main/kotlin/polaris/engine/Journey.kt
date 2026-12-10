@@ -114,6 +114,14 @@ data class Journey(
     val isBlocked: Boolean get() = notices.any { it.severity == ServiceNotice.Severity.closed }
     val worstNotice: ServiceNotice? get() = notices.maxByOrNull { it.severity }
 
+    /** Why this journey can't run as planned: the first ride's closure, in the order you'd meet it. */
+    val notRunning: ServiceNotice?
+        get() = legs.firstNotNullOfOrNull { leg -> notices.firstOrNull { it.leg == leg.id && it.severity == ServiceNotice.Severity.closed } }
+            ?: notices.firstOrNull { it.severity == ServiceNotice.Severity.closed }
+
+    /** No ride at all: a walk the whole way. */
+    val isWalkOnly: Boolean get() = transitLegs.isEmpty()
+
     val duration: Double get() = arrival.seconds - departure.seconds
     val transitLegs: List<Leg> get() = legs.filter { it.mode.isTransit }
     val changes: Int get() = maxOf(0, transitLegs.size - 1)

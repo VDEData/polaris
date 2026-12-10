@@ -17,6 +17,12 @@ struct Departure: Codable, Identifiable, Hashable, Sendable {
     var platform: String?
     /// When it reaches the stop the journey gets off at, if it calls there.
     var arrivalThere: Date?
+    /// TfL's reason it can't run, when its way there crosses a stretch with no service: the
+    /// timetable still lists it. Such a departure is also `isCancelled`, so nothing counts on it.
+    var notRunning: String? = nil
+    /// When TfL's status that says it can't run was fetched (nil: just now). Once that's older than
+    /// a search would use, the board stops striking it and says when TfL said so (`asOf`).
+    var reportedClosed: Date? = nil
 
     var delay: TimeInterval { expected.timeIntervalSince(scheduled) }
     var isLate: Bool { delay >= 60 }
@@ -41,6 +47,20 @@ struct DepartureBoard: Hashable, Sendable {
     var alerts: [ServiceAlert] = []
 
     var planned: Departure? { departures.first { $0.id == plannedID } }
+
+    /// The board as it reads at `now`: a departure struck on TfL's word goes back to the timetable,
+    /// keeping when TfL said so, once that word is older than a search would use. A board left
+    /// open never shows old status as certain.
+    func asOf(_ now: Date) -> DepartureBoard {
+        var board = self
+        for i in board.departures.indices {
+            guard board.departures[i].notRunning != nil, let checked = board.departures[i].reportedClosed,
+                  !SearchModel.isFresh(checked: checked, now: now) else { continue }
+            board.departures[i].notRunning = nil
+            board.departures[i].isCancelled = false
+        }
+        return board
+    }
 
     private var running: [Departure] { departures.filter { !$0.isCancelled } }
 

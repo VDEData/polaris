@@ -8,7 +8,8 @@ import Foundation
 /// 3 minutes apart don't chain into one: 12:01, 12:04 and 12:07 on the same lines become 12:01
 /// (with 12:04 folded in) and 12:07, and the ranker's card then offers 12:07 as "Or leave at".
 /// A merged journey's times, legs and platforms are its leader's (the highest-priority source's
-/// earliest copy); its fare is the first one in merge order; its sources are all of them.
+/// earliest copy); its fare is the first one in merge order; its sources are all of them. A ride
+/// its source gave no stops for takes them from another copy of the same ride (`withStops`).
 /// The Android engine's `JourneyMerger` follows the same rule.
 enum JourneyMerger {
     /// Same lines boarding within this window of the leading copy are the same journey.
@@ -26,7 +27,36 @@ enum JourneyMerger {
                 merged.append(journey)
             }
         }
-        return merged
+        return merged.map { withStops($0, from: ordered) }
+    }
+
+    /// Rides with no calling points (Google gives none) take them from another copy of the same
+    /// ride, the same line between the same stations: the copies merged into it first, then the
+    /// same ride at another time that takes as long. Either way it must call as often as the ride
+    /// says it does (`stopCount`), since a line can have two ways between the same stations. TfL's
+    /// closures are checked against these stops, as a departure board checks its trains', so the
+    /// card says what the board will.
+    static func withStops(_ journey: Journey, from copies: [Journey]) -> Journey {
+        var journey = journey
+        let same = copies.filter { isSame(journey, $0) }.flatMap(\.legs)
+        let other = copies.flatMap(\.legs)
+        for i in journey.legs.indices where journey.legs[i].mode.isTransit && journey.legs[i].intermediateStops.isEmpty {
+            let leg = journey.legs[i]
+            let donor = same.first { fits($0, leg) } ?? other.first { fits($0, leg) && abs($0.duration - leg.duration) <= 120 }
+            if let donor { journey.legs[i].intermediateStops = donor.intermediateStops }
+        }
+        return journey
+    }
+
+    private static func fits(_ donor: Leg, _ leg: Leg) -> Bool {
+        !donor.intermediateStops.isEmpty && rideKey(donor) == rideKey(leg)
+            && (leg.stopCount == nil || leg.stopCount == donor.intermediateStops.count + 1)
+    }
+
+    /// The line and the stations at each end, as TfL's notices are matched.
+    static func rideKey(_ leg: Leg) -> String {
+        [leg.line.map(Journey.normalise) ?? leg.mode.rawValue, NetworkStatus.stationKey(leg.fromName),
+         NetworkStatus.stationKey(leg.toName)].joined(separator: "|")
     }
 
     /// The order copies are taken in, so the result doesn't depend on which source or deep-search

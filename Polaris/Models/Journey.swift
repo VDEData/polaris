@@ -132,6 +132,14 @@ struct Journey: Codable, Hashable, Sendable, Identifiable {
     /// A reported closure means this journey probably won't work as planned.
     var isBlocked: Bool { notices.contains { $0.severity == .closed } }
     var worstNotice: ServiceNotice? { notices.max { $0.severity < $1.severity } }
+    /// Why this journey can't run as planned: the first ride's closure, in the order you'd meet it.
+    /// Nil while every ride should run. Go, the departure you'd catch and the card all go by this.
+    var notRunning: ServiceNotice? {
+        for leg in legs { if let closed = notices.first(where: { $0.leg == leg.id && $0.severity == .closed }) { return closed } }
+        return notices.first { $0.severity == .closed }
+    }
+    /// All on foot: no wait, no fare and nothing to be delayed.
+    var isWalkOnly: Bool { transitLegs.isEmpty }
 
     var duration: TimeInterval { arrival.timeIntervalSince(departure) }
     var transitLegs: [Leg] { legs.filter(\.mode.isTransit) }
@@ -195,6 +203,41 @@ struct ServiceNotice: Codable, Hashable, Sendable {
     var severity: Severity
     var source: ProviderID
     var leg: UUID
+
+    /// The operator's words without the line or station they open with ("PICCADILLY LINE: "),
+    /// which the screen already shows: "No service between Rayners Lane and Uxbridge while we
+    /// fix a signal failure." The first sentence only when `firstSentence`.
+    func reason(firstSentence: Bool = false) -> String {
+        Self.reason(detail.isEmpty ? title : detail, firstSentence: firstSentence)
+    }
+
+    static func reason(_ text: String, firstSentence: Bool = false) -> String {
+        var text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        // "PICCADILLY LINE: …", "District Line: …", "BURNT OAK STATION: …", "Canary Wharf: …".
+        if let colon = text.firstIndex(of: ":"), text.distance(from: text.startIndex, to: colon) <= 40,
+           !text[..<colon].contains(where: { ".,;".contains($0) }) {
+            text = String(text[text.index(after: colon)...]).trimmingCharacters(in: .whitespaces)
+        }
+        if firstSentence {
+            // A full stop then a capital ends a sentence, unless it's an abbreviation ("St. Pancras").
+            var index = text.startIndex
+            while let stop = text[index...].firstIndex(of: ".") {
+                let next = text.index(after: stop)
+                let word = text[..<stop].split(separator: " ").last.map(String.init) ?? ""
+                if next == text.endIndex { break }
+                if text[next] == " ", let letter = text[next...].first(where: { $0 != " " }), letter.isUppercase,
+                   !["St", "Rd", "Ave"].contains(word) {
+                    text = String(text[..<stop])
+                    break
+                }
+                index = next
+            }
+            // One sentence, without its full stop, to sit after "Not running: ".
+            if text.hasSuffix("."), !["St.", "Rd.", "Ave."].contains(where: text.hasSuffix) { text.removeLast() }
+        }
+        guard let first = text.first else { return text }
+        return first.uppercased() + text.dropFirst()
+    }
 }
 
 /// Apple only estimates transit journeys (MapKit returns no route for `.transit`),
