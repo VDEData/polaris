@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import polaris.android.app.AppGraph
 import polaris.android.map.Recentre
+import polaris.android.settings.SettingsPage
 import polaris.engine.Coordinate
 import polaris.engine.JourneyQuery
 import polaris.engine.Place
@@ -28,6 +29,12 @@ import polaris.engine.TimeMode
  */
 class ShellViewModel(private val graph: AppGraph) : ViewModel() {
     val places: StateFlow<PlaceStore.Places> get() = graph.places.places
+
+    private val _settingsPage = MutableStateFlow<SettingsPage?>(null)
+    /** A page of Settings to open when it shows (Alerts with no server sends people to the Alerts server page). */
+    val settingsPage: StateFlow<SettingsPage?> = _settingsPage.asStateFlow()
+    fun askSettingsPage(page: SettingsPage) { _settingsPage.value = page }
+    fun settingsPageTaken() { _settingsPage.value = null }
 
     /** Something that waits on location. The screen asks Android when [ask] is true, then calls [permissionResult]. */
     sealed interface Need {

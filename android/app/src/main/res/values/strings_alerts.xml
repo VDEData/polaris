@@ -141,7 +141,7 @@
 
     <!-- Settings -->
     <string name="settings_alerts">Alerts for your lines</string>
-    <string name="settings_alerts_detail_none">Hear about closures and delays on the lines you take.</string>
+    <string name="settings_alerts_none">None yet</string>
     <plurals name="settings_alerts_count">
         <item quantity="one">%s line watched</item>
         <item quantity="other">%s lines watched</item>

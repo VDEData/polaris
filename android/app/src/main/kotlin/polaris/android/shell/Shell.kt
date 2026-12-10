@@ -3,6 +3,7 @@ package polaris.android.shell
 import polaris.android.settings.SettingsScreen
 import polaris.android.settings.LicencesScreen
 import polaris.android.settings.SetupScreen
+import polaris.android.settings.SettingsPage
 import polaris.android.journey.JourneyScreen
 import polaris.android.go.GoScreen
 import polaris.android.journey.BoardScreen
@@ -316,6 +317,7 @@ fun PolarisApp(
                     graph, shell, night, openSearch,
                     openLicences = { if (window.lastOrNull() == SettingsWindow) window.add(LicencesWindow) },
                     openAlerts = openAlerts,
+                    onTop = window.lastOrNull() == SettingsWindow,
                     onClose = { window.removeAll { it == SettingsWindow || it == LicencesWindow } },
                 )
             }
@@ -323,7 +325,9 @@ fun PolarisApp(
                 AlertsScreen(
                     graph, night, openEditor = openAlertEditor,
                     // Settings is under Alerts when it was opened from there; from Home, it opens in its place.
+                    // Either way it opens on the Alerts server page, the one thing Alerts sends people there for.
                     openSettings = {
+                        shell.askSettingsPage(SettingsPage.server)
                         window.removeAll { it == AlertsWindow }
                         if (window.none { it == SettingsWindow }) window.add(SettingsWindow)
                     },

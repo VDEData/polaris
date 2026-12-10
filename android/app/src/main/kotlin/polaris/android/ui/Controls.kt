@@ -222,13 +222,14 @@ fun <T> SegmentedChoice(choices: List<Pair<T, String>>, current: T, modifier: Mo
 
 /**
  * The top of a full page (Settings, Alerts, a picker, the licences): back, the title, and
- * whatever the page acts with at the far end. One style for every page's title.
+ * whatever the page acts with at the far end. One style for every page's title. A page shown
+ * beside its list has no back ([onBack] null): its title starts at the page's edge.
  */
 @Composable
 fun PageBar(
     title: String,
-    back: String,
-    onBack: () -> Unit,
+    back: String?,
+    onBack: (() -> Unit)?,
     modifier: Modifier = Modifier,
     @DrawableRes backIcon: Int = R.drawable.sym_arrow_back,
     /** A long title, set a size smaller so it takes fewer lines. */
@@ -238,7 +239,7 @@ fun PageBar(
     actions: @Composable RowScope.() -> Unit = {},
 ) {
     Row(modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = 4.dp, end = 4.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        IconButton(onClick = onBack) { Symbol(backIcon, back) }
+        if (onBack != null) IconButton(onClick = onBack) { Symbol(backIcon, back) } else Spacer(Modifier.width(Dimens.page - 4.dp))
         Text(
             title,
             Modifier.weight(1f).padding(end = 12.dp).semantics { heading() },

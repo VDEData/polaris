@@ -119,7 +119,9 @@ object Variant {
     /**
      * `--ez unreadableKey true`: a simulated store whose TfL key reads as saved but unreadable
      * (as the Keystore does when it is locked), for checking the draft and Replace states. A key
-     * written to it is kept in memory. Never in release builds; the real store is not touched.
+     * written to it is kept in memory. `--ez lostKey true`: the same kind of store, saying the
+     * Google key was lost for good, for checking the notice. Never in release builds; the real
+     * store is not touched.
      */
     fun secrets(intent: Intent?): polaris.engine.SecretStore? {
         // An alerts check: the made-up server, entered in a store kept in memory (none for `noServer`).
@@ -128,16 +130,22 @@ object Variant {
                 if (state != "noServer") write(polaris.engine.AlertServer.encodeRecord("https://alerts.example.com", "simulated"), polaris.engine.AlertServer.ACCOUNT)
             }
         }
-        if (intent?.getBooleanExtra("unreadableKey", false) != true) return null
+        val unreadable = intent?.getBooleanExtra("unreadableKey", false) == true
+        val lost = intent?.getBooleanExtra("lostKey", false) == true
+        if (!unreadable && !lost) return null
         return object : polaris.engine.SecretStore {
             private val memory = polaris.engine.InMemorySecretStore()
             private var replaced = false
+            // `--ez lostKey true`: the Google key reads as lost for good (the Keystore's key gone), until the notice is seen.
+            private var lostNotice = lost
             override fun read(account: String) =
-                if (account == polaris.engine.AppSettings.TFL && !replaced) polaris.engine.SecretRead.Unreadable else memory.read(account)
+                if (unreadable && account == polaris.engine.AppSettings.TFL && !replaced) polaris.engine.SecretRead.Unreadable else memory.read(account)
             override fun write(value: String, account: String): Boolean {
                 if (account == polaris.engine.AppSettings.TFL) replaced = true
                 return memory.write(value, account)
             }
+            override fun lostAccounts() = if (lostNotice) setOf(polaris.engine.AppSettings.GOOGLE) else emptySet()
+            override fun acknowledgeLost() { lostNotice = false }
         }
     }
 
