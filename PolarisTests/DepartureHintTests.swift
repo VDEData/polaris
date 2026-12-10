@@ -164,6 +164,64 @@ import Testing
         #expect(strip(leadIn: 6).canReach(planned, at: Self.sixPM))
     }
 
+    // MARK: Yours has gone, or can't be reached
+
+    /// Every train a hint names, besides yours, is one you can still get to after yours.
+    static func namesOnlyCatchable(_ text: String, on board: DepartureBoard, from soonest: Date) -> Bool {
+        let planned = board.planned!
+        return board.departures.filter { $0.id != planned.id && text.contains("the \($0.expected.clock)") }
+            .allSatisfy { $0.expected > planned.expected && $0.expected >= soonest && !$0.isCancelled }
+    }
+
+    @Test func aGoneTrainIsSaidToHaveGoneThenTheNext() throws {
+        let leg = DepartureTests.northernLeg()
+        let board = try DepartureTests.board(leg)
+        let planned = try #require(board.planned)
+        let now = planned.expected.addingTimeInterval(60)
+        let hint = try #require(DepartureStrip(leg: leg, state: .loaded(board)).verdict(board, now: now))
+        #expect(hint.text.hasPrefix("Your \(planned.expected.clock) has gone. The "), "\(hint.text)")
+        #expect(hint.text.contains("gets you there") && hint.text.contains("min later"), "\(hint.text)")
+        #expect(!hint.text.contains("Miss it") && !hint.text.contains("Make the"), "\(hint.text)")
+        #expect(Self.namesOnlyCatchable(hint.text, on: board, from: now), "\(hint.text)")
+        #expect(hint.warn)
+    }
+
+    @Test func aTrainYouCantGetToInTimeIsSaidSoThenTheNext() throws {
+        let leg = DepartureTests.northernLeg()
+        let board = try DepartureTests.board(leg)
+        let planned = try #require(board.planned)
+        // The walk there ends a minute after yours leaves.
+        let walk = planned.expected.timeIntervalSince(Self.sixPM) + 60
+        let strip = DepartureStrip(leg: leg, state: .loaded(board), reach: Reach(leadIn: walk))
+        let hint = try #require(strip.verdict(board, now: Self.sixPM))
+        #expect(hint.text.hasPrefix("You can't get to your \(planned.expected.clock) in time."), "\(hint.text)")
+        #expect(!hint.text.contains("Miss it") && !hint.text.contains("Make the"), "\(hint.text)")
+        #expect(Self.namesOnlyCatchable(hint.text, on: board, from: Self.sixPM.addingTimeInterval(walk)), "\(hint.text)")
+        #expect(hint.warn)
+    }
+
+    @Test func theNextAfterAGoneTrainIsUnnamedWhenTheStripLeavesItOut() throws {
+        let leg = DepartureTests.northernLeg()
+        let board = try DepartureTests.board(leg)
+        let planned = try #require(board.planned)
+        let now = planned.expected.addingTimeInterval(60)
+        let text = try #require(DepartureStrip(leg: leg, state: .loaded(board)).verdict(board, now: now, shown: [planned.id])?.text)
+        #expect(text.hasPrefix("Your \(planned.expected.clock) has gone. The next you can catch gets you there "), "\(text)")
+        for departure in board.departures where departure.id != planned.id {
+            #expect(!text.contains("the \(departure.expected.clock)"), "\(text)")
+        }
+    }
+
+    @Test func noTrainLeftToCatchSaysOnlyThatYoursHasGone() throws {
+        let leg = DepartureTests.northernLeg()
+        let board = try DepartureTests.board(leg)
+        let planned = try #require(board.planned)
+        let last = try #require(board.departures.last)
+        let now = last.expected.addingTimeInterval(60)
+        let text = DepartureStrip(leg: leg, state: .loaded(board)).verdict(board, now: now)?.text
+        #expect(text == "Your \(planned.expected.clock) has gone.")
+    }
+
     // MARK: Yours is the route's train
 
     @Test func yoursAtAnotherMinuteThanTheRouteIsTiedToIt() throws {

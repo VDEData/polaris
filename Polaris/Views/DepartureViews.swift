@@ -165,6 +165,19 @@ struct DepartureStrip: View {
             }
             return ("Your \(planned.scheduled.clock) is cancelled.", true)
         }
+        // Yours has left, or leaves before you can be at the stop: say so first, then the next
+        // you can catch. Missing it is no longer a choice, so nothing about missing it.
+        let earliest = soonest(now)
+        if planned.expected < earliest {
+            let lead = planned.expected < now ? "Your \(planned.expected.clock) has gone."
+                : "You can't get to your \(planned.expected.clock) in time."
+            guard let next = board.nextAfterPlanned(from: earliest), let cost = board.arrivalDifference(next) else {
+                return (lead, true)
+            }
+            let minutes = Int((cost / 60).rounded())
+            let which = isShown(next) ? "The \(train(next))" : "The next you can catch"
+            return ("\(lead) \(which) gets you there \(minutes < 1 ? "just as soon" : "\(minutes) min later").", true)
+        }
         var parts: [String] = []
         // The route says one time and the board shows yours at another (sources round, or the live
         // time moved): say they're the same train, unless being late already says why.
