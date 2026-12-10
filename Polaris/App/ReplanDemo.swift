@@ -8,8 +8,44 @@ import Foundation
 @MainActor
 enum ReplanDemo {
     static let scenario = Demo.replan ?? "offer"
-    /// The trip's clock: "06:27:00" is the moment the demo opens.
-    static let base = Date.now.addingTimeInterval(-(6 * 3600 + 27 * 60))
+    /// `-demoStage walk|wait|asked|stalled|missed|ride|change|jubilee|arrived|upcoming` (with `-demoReplan early`):
+    /// Go put straight into that state once it has started, for checking its screens.
+    static let stage: String? = {
+        let args = ProcessInfo.processInfo.arguments
+        guard let i = args.firstIndex(of: "-demoStage"), i + 1 < args.count else { return nil }
+        return args[i + 1]
+    }()
+    /// The trip's clock: "06:27:00" is the moment the demo opens, or the stage's moment
+    /// ("06:43:00" for a train that has just left). Set for later, the trip is tomorrow morning.
+    static let base: Date = {
+        if stage == "upcoming" { return Calendar.current.startOfDay(for: .now).addingTimeInterval(24 * 3600) }
+        let minutes: Double = switch stage {
+        case "walk": 6 * 60 + 30
+        case "wait": 6 * 60 + 38
+        case "asked", "stalled", "missed": 6 * 60 + 43
+        case "ride": 6 * 60 + 45
+        case "change": 6 * 60 + 50
+        case "jubilee": 6 * 60 + 56
+        case "arrived": 7 * 60 + 19
+        default: 6 * 60 + 27
+        }
+        return Date.now.addingTimeInterval(-minutes * 60)
+    }()
+
+    /// Puts the trip in `stage`'s state, after the demo's own start (which gets on the Bakerloo).
+    static func apply(to trip: LiveTrip) {
+        switch stage {
+        case "walk", "upcoming": trip.stage(leg: 0)
+        case "wait", "asked", "stalled": trip.stage(leg: 1)
+        case "missed": trip.stage(leg: 1, saidMissed: true)
+        case "ride": trip.stage(leg: 1, boarded: [1: at("06:41")])
+        case "change": trip.stage(leg: 2, boarded: [1: at("06:41")])
+        // On the Jubilee, with a countdown of ten minutes or more to getting off.
+        case "jubilee": trip.stage(leg: 3, boarded: [1: at("06:41"), 3: at("06:55")])
+        case "arrived": trip.stage(leg: 4, boarded: [1: at("06:41"), 3: at("06:55")], arrived: true)
+        default: break
+        }
+    }
     static func at(_ clock: String) -> Date {
         let p = clock.split(separator: ":").compactMap { Double($0) }
         return base.addingTimeInterval(p[0] * 3600 + p[1] * 60 + (p.count > 2 ? p[2] : 0))
@@ -29,6 +65,8 @@ enum ReplanDemo {
     static let destination = Place(name: scenario == "early" ? "One Canada Square" : "Crossharbour", coordinate: scenario == "early" ? canaryWharf : island)
     static let query = JourneyQuery(origin: Place(name: "Norfolk Square", coordinate: start), destination: destination, time: .leaveNow)
 
+    /// As a planner that walks you between platforms gives it (Transitous does; TfL gives an in-station
+    /// change no walk), so the change at Baker Street is "Change here".
     static let journey: Journey = {
         let walk = Leg(mode: .walk, fromName: "Norfolk Square", toName: "Paddington", departure: at("06:34"), arrival: at("06:39"),
                        distanceMeters: 300, path: [start, paddington])
@@ -41,7 +79,7 @@ enum ReplanDemo {
         if scenario == "early" {
             let last = Leg(mode: .walk, fromName: "Canary Wharf", toName: "One Canada Square", departure: at("07:15"), arrival: at("07:20"), path: [canaryWharf, canaryWharf])
             return Journey(departure: at("06:34"), arrival: at("07:20"), legs: [walk, bakerloo, change, jubilee, last],
-                           sources: [SourceTag(provider: .tfl, variant: "Fastest")])
+                           sources: [SourceTag(provider: .transitous, variant: "Fastest")])
         }
         let toStop = Leg(mode: .walk, fromName: "Canary Wharf", toName: "Canary Wharf Station", departure: at("07:15"), arrival: at("07:17"),
                          path: [canaryWharf, busStop])
@@ -50,7 +88,7 @@ enum ReplanDemo {
         let last = Leg(mode: .walk, fromName: "Crossharbour", toName: "Crossharbour", departure: at("07:30"), arrival: at("07:34"),
                        path: [crossharbour, island])
         return Journey(departure: at("06:34"), arrival: at("07:34"), legs: [walk, bakerloo, change, jubilee, toStop, bus, last],
-                       sources: [SourceTag(provider: .tfl, variant: "Fastest")])
+                       sources: [SourceTag(provider: .transitous, variant: "Fastest")])
     }()
 
     static func board(_ leg: Leg, at times: [String], run: Double, planned: String) -> DepartureBoard {
@@ -64,16 +102,24 @@ enum ReplanDemo {
 
     static let boards: [UUID: DepartureBoard] = {
         let legs = journey.legs
+        // Missed (`-demoStage missed`): a gap in the service after the 06:41, so the miss is late
+        // enough for Go to look for another way. Otherwise a Bakerloo every three or four minutes.
+        let bakerloo = stage == "missed"
+            ? ["06:22", "06:26", "06:30", "06:34", "06:37", "06:41", "06:53", "06:57"]
+            : ["06:22", "06:26", "06:30", "06:34", "06:37", "06:41", "06:44", "06:48", "06:52"]
         var boards = [
-            legs[1].id: board(legs[1], at: ["06:22", "06:26", "06:30", "06:34", "06:37", "06:41", "06:44", "06:48", "06:52"], run: 8, planned: "06:41"),
             legs[3].id: board(legs[3], at: ["06:35", "06:39", "06:43", "06:47", "06:51", "06:55", "06:59", "07:03", "07:07"], run: 20, planned: "06:55"),
         ]
+        // Stalled (`-demoStage stalled`): no Bakerloo board, as underground with no signal, so the
+        // next one is a guess.
+        if stage != "stalled" { boards[legs[1].id] = board(legs[1], at: bakerloo, run: 8, planned: "06:41") }
         if legs.count > 5 { boards[legs[5].id] = board(legs[5], at: ["07:00", "07:20", "07:40", "08:00"], run: 10, planned: "07:20") }
         return boards
     }()
 
     /// The planner's answer from Baker Street: the Jubilee then the DLR, or (for "wait")
-    /// only ways that don't beat the 277 by enough.
+    /// only ways that don't beat the 277 by enough. A miss at Paddington (`-demoStage missed`)
+    /// is answered from there.
     static var candidates: [Journey] {
         func way(_ rides: [Leg], start: String, end: String) -> Journey {
             Journey(departure: at(start), arrival: at(end), legs: rides, sources: [SourceTag(provider: .transitous, variant: "Fastest")])
@@ -87,6 +133,14 @@ enum ReplanDemo {
         let end = Leg(mode: .walk, fromName: "Crossharbour", toName: "Crossharbour", departure: at("07:10"), arrival: at("07:13"), path: [crossharbour, island])
         let slowDLR = Leg(mode: .dlr, line: "DLR", lineColor: RGB(hex: "00A4A7"), headsign: "Lewisham", fromName: "Heron Quays",
                           toName: "Crossharbour", departure: at("07:23"), arrival: at("07:28"), path: [heronQuays, crossharbour])
+        if stage == "missed", scenario == "early" {
+            // Missed at Paddington: the Elizabeth line from there beats the next Bakerloo.
+            let elizabeth = Leg(mode: .elizabeth, line: "Elizabeth", lineColor: RGB(hex: "6950A1"), headsign: "Abbey Wood", fromName: "Paddington",
+                                toName: "Canary Wharf", departure: at("06:47"), arrival: at("07:04"), path: [paddington, canaryWharf])
+            let last = Leg(mode: .walk, fromName: "Canary Wharf", toName: "One Canada Square", departure: at("07:04"), arrival: at("07:08"),
+                           path: [canaryWharf, canaryWharf])
+            return [way([elizabeth, last], start: "06:47", end: "07:08")]
+        }
         if scenario == "wait" {
             var late = end
             (late.departure, late.arrival) = (at("07:28"), at("07:31"))

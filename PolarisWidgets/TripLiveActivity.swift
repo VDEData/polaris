@@ -26,7 +26,7 @@ struct TripLiveActivity: Widget {
                 DynamicIslandExpandedRegion(.trailing) {
                     VStack(alignment: .trailing, spacing: 0) {
                         Text(state.countdownLabel).font(.caption2).foregroundStyle(.secondary)
-                        Countdown(to: state.countdownTo)
+                        Countdown(to: state.countdownTo, showsTime: state.showsTime)
                             .font(.title3.weight(.semibold))
                             .lineLimit(1)
                     }
@@ -64,7 +64,7 @@ struct TripLiveActivity: Widget {
             } compactLeading: {
                 StepIcon(state: state, size: 22)
             } compactTrailing: {
-                Countdown(to: state.countdownTo)
+                Countdown(to: state.countdownTo, showsTime: state.showsTime)
                     .font(.footnote.weight(.semibold))
                     .frame(maxWidth: 52)
             } minimal: {
@@ -73,6 +73,15 @@ struct TripLiveActivity: Widget {
             .keylineTint(Palette.gold)
         }
     }
+}
+
+extension TripActivityAttributes.ContentState {
+    /// The trip is over: Go sets this label only on arriving (`LiveTrip.activityState`).
+    var isArrived: Bool { countdownLabel == "Arrived" }
+
+    /// A time, not a timer: once arrived, and for a ride whose departure is a guess, where Go gives
+    /// the arrival beside the line ("Arrive" with a line is only ever that: `LiveTrip.noCountdown`).
+    var showsTime: Bool { isArrived || (countdownLabel == "Arrive" && lineName != nil) }
 }
 
 /// The app's star-atlas colours (`Theme`), by day and by night.
@@ -122,18 +131,25 @@ private struct LockScreenTrip: View {
                     Text(state.title).font(.headline).lineLimit(2)
                     Text(state.detail).font(.subheadline).foregroundStyle(Palette.ink.opacity(0.65)).lineLimit(2)
                 }
+                // The second line when it's needed, not "platform…" on one, and a little smaller
+                // before the second line is cut.
+                .minimumScaleFactor(0.85)
+                .fixedSize(horizontal: false, vertical: true)
                 .layoutPriority(1)
                 Spacer(minLength: 4)
                 // How long you have, and what it costs you if that isn't enough:
                 // together they say whether to run or there's time for a coffee.
                 VStack(alignment: .trailing, spacing: 0) {
                     Text(state.countdownLabel).font(.caption).foregroundStyle(Palette.ink.opacity(0.65))
-                    Countdown(to: state.countdownTo).font(.title3.weight(.semibold))
+                    Countdown(to: state.countdownTo, showsTime: state.showsTime, keepsWidth: true).font(.title3.weight(.semibold))
                     if !isStale, let cost = state.missCostText {
+                        // Whole: the words on the left wrap instead. Not the timer, which asks for any width.
                         Text("If missed").font(.caption).foregroundStyle(Palette.ink.opacity(0.65)).padding(.top, 3)
+                            .fixedSize()
                         Text(cost)
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(state.missIsCostly ? Palette.warning : Palette.ink)
+                            .fixedSize()
                     }
                 }
                 .lineLimit(1)
@@ -147,15 +163,23 @@ private struct LockScreenTrip: View {
                 HStack(spacing: 6) {
                     Text(isStale ? "Open Polaris to update" : "Step \(state.step) of \(state.stepCount)")
                     Spacer(minLength: 4)
-                    Text("\(destination) at \(state.arrival, format: .dateTime.hour().minute())")
+                    // A long name gives way; the time doesn't.
+                    HStack(spacing: 0) {
+                        Text(destination)
+                        Text(" at \(state.arrival, format: .dateTime.hour().minute())").fixedSize()
+                    }
                 }
                 .foregroundStyle(Palette.ink.opacity(0.65))
             }
             .lineLimit(1)
+            // A little smaller before a name is cut.
+            .minimumScaleFactor(0.85)
             .font(.footnote)
         }
         .foregroundStyle(Palette.ink)
         .padding(16)
+        // The Lock Screen gives a Live Activity a fixed height: past this the words are cut.
+        .dynamicTypeSize(...DynamicTypeSize.xxLarge)
     }
 }
 
@@ -176,12 +200,30 @@ private struct StepIcon: View {
     }
 }
 
-/// Counts down to a time, then holds at zero instead of counting up.
+/// Counts down to a time, then holds at zero instead of counting up. More than an hour off it
+/// says the time ("09:12"), as a timer would read "1:12:40"; once you've arrived, when.
+/// `keepsWidth`: takes the room of "00:00" whatever it shows, so a time or a timer of ten
+/// minutes or more is never cut ("12:…") by the words beside it, at any text size.
 private struct Countdown: View {
     var to: Date
+    var showsTime = false
+    var keepsWidth = false
 
     var body: some View {
-        if to > .now {
+        if keepsWidth {
+            Text(verbatim: "00:00").monospacedDigit().hidden().fixedSize()
+                .overlay(alignment: .trailing) { value }
+        } else {
+            value
+        }
+    }
+
+    @ViewBuilder private var value: some View {
+        let left = to.timeIntervalSinceNow
+        if showsTime || left > 60 * 60 {
+            Text(to, format: .dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits))
+                .monospacedDigit()
+        } else if left > 0 {
             Text(timerInterval: Date.now...to, countsDown: true)
                 .monospacedDigit()
                 .multilineTextAlignment(.trailing)

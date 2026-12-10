@@ -1,0 +1,940 @@
+{
+ "journeys": [
+  {
+   "startDateTime": "2026-12-10T10:03:00",
+   "duration": 17,
+   "arrivalDateTime": "2026-12-10T10:20:00",
+   "alternativeRoute": false,
+   "legs": [
+    {
+     "duration": 3,
+     "instruction": {
+      "summary": "Jubilee line to West Hampstead",
+      "detailed": "Jubilee line towards Stanmore",
+      "steps": []
+     },
+     "obstacles": [],
+     "departureTime": "2026-12-10T10:03:00",
+     "arrivalTime": "2026-12-10T10:06:00",
+     "departurePoint": {
+      "naptanId": "940GZZLUSWC",
+      "platformName": "",
+      "icsCode": "1000230",
+      "individualStopId": "9400ZZLUSWC1",
+      "commonName": "Swiss Cottage Underground Station",
+      "placeType": "StopPoint",
+      "additionalProperties": [],
+      "lat": 51.543600978549,
+      "lon": -0.175041507215
+     },
+     "arrivalPoint": {
+      "naptanId": "940GZZLUWHP",
+      "platformName": "",
+      "icsCode": "1000263",
+      "individualStopId": "9400ZZLUWHP2",
+      "commonName": "West Hampstead Underground Station",
+      "placeType": "StopPoint",
+      "additionalProperties": [],
+      "lat": 51.546743958299004,
+      "lon": -0.190434411335
+     },
+     "path": {
+      "lineString": "[[51.54358859542, -0.17506308750],[51.54391609542, -0.17539108750],[51.54453299542, -0.17590818750],[51.54477929542, -0.17616748750],[51.54498359542, -0.17648298750],[51.54517639542, -0.17684688750],[51.54561819542, -0.17778558750],[51.54596729542, -0.17842318750],[51.54640089542, -0.17907178750],[51.54661009542, -0.17939698750],[51.54697069543, -0.18005068750],[51.54704629543, -0.18021428750],[51.54708099543, -0.18030718750],[51.54714069543, -0.18045598750],[51.54718349543, -0.18059658750],[51.54721879543, -0.18072338750],[51.54727369543, -0.18091708750],[51.54733109543, -0.18117558750],[51.54737129543, -0.18136908750],[51.54739459543, -0.18149418750],[51.54743049543, -0.18173338750],[51.54744529543, -0.18187338750],[51.54744979543, -0.18193158750],[51.54745809543, -0.18212538750],[51.54745769543, -0.18240178750],[51.54743689543, -0.18288198750],[51.54742309543, -0.18305058750],[51.54739799543, -0.18328208750],[51.54733349543, -0.18383158750],[51.54729889543, -0.18410158750],[51.54712689543, -0.18556138750],[51.54705349543, -0.18626378750],[51.54698569543, -0.18703988750],[51.54693199543, -0.18774338750],[51.54683399543, -0.18888698750],[51.54679669542, -0.18935758750],[51.54676119542, -0.18982258750],[51.54672359542, -0.19043138750]]",
+      "stopPoints": [
+       {
+        "id": "940GZZLUFYR",
+        "name": "Finchley Road Underground Station",
+        "uri": "/StopPoint/940GZZLUFYR",
+        "type": "StopPoint",
+        "routeType": "Unknown",
+        "status": "Unknown"
+       },
+       {
+        "id": "940GZZLUWHP",
+        "name": "West Hampstead Underground Station",
+        "uri": "/StopPoint/940GZZLUWHP",
+        "type": "StopPoint",
+        "routeType": "Unknown",
+        "status": "Unknown"
+       }
+      ],
+      "elevation": []
+     },
+     "routeOptions": [
+      {
+       "name": "Jubilee",
+       "directions": [
+        "Stanmore Underground Station"
+       ],
+       "lineIdentifier": {
+        "id": "jubilee",
+        "name": "Jubilee",
+        "uri": "/Line/jubilee",
+        "type": "Line",
+        "crowding": {},
+        "routeType": "Unknown",
+        "status": "Unknown"
+       },
+       "direction": "Inbound"
+      }
+     ],
+     "mode": {
+      "id": "tube",
+      "name": "tube",
+      "type": "Mode",
+      "routeType": "Unknown",
+      "status": "Unknown",
+      "motType": "1",
+      "network": "tfl"
+     },
+     "disruptions": [],
+     "plannedWorks": [],
+     "distance": 42.0,
+     "isDisrupted": false,
+     "hasFixedLocations": true,
+     "scheduledDepartureTime": "2026-12-10T10:03:00",
+     "scheduledArrivalTime": "2026-12-10T10:06:00"
+    },
+    {
+     "duration": 7,
+     "instruction": {
+      "summary": "Walk to West Hampstead Overground Station",
+      "detailed": "Walk to West Hampstead Overground Station",
+      "steps": [
+       {
+        "description": " for 41 metres",
+        "turnDirection": "STRAIGHT",
+        "streetName": "",
+        "distance": 41,
+        "cumulativeDistance": 41,
+        "skyDirection": 85,
+        "skyDirectionDescription": "East",
+        "cumulativeTravelTime": 34,
+        "latitude": 51.546734971395004,
+        "longitude": -0.190434767894,
+        "pathAttribute": {},
+        "descriptionHeading": "Continue along ",
+        "trackType": "None",
+        "travelTime": 34
+       },
+       {
+        "description": "for 10 metres",
+        "turnDirection": "U_TURN",
+        "streetName": "",
+        "distance": 10,
+        "cumulativeDistance": 52,
+        "skyDirection": 85,
+        "skyDirectionDescription": "East",
+        "cumulativeTravelTime": 92,
+        "latitude": 51.546774475803005,
+        "longitude": -0.19066396124,
+        "pathAttribute": {},
+        "descriptionHeading": "Continue along ",
+        "trackType": "None",
+        "travelTime": 58
+       },
+       {
+        "description": "for 10 metres",
+        "turnDirection": "STRAIGHT",
+        "streetName": "",
+        "distance": 10,
+        "cumulativeDistance": 62,
+        "skyDirection": 85,
+        "skyDirectionDescription": "East",
+        "cumulativeTravelTime": 100,
+        "latitude": 51.546767711662,
+        "longitude": -0.19080845498899998,
+        "pathAttribute": {},
+        "descriptionHeading": "Continue along ",
+        "trackType": "None",
+        "travelTime": 8
+       },
+       {
+        "description": "for 10 metres",
+        "turnDirection": "STRAIGHT",
+        "streetName": "",
+        "distance": 10,
+        "cumulativeDistance": 72,
+        "skyDirection": 86,
+        "skyDirectionDescription": "East",
+        "cumulativeTravelTime": 109,
+        "latitude": 51.546761169591,
+        "longitude": -0.19096736242300003,
+        "pathAttribute": {},
+        "descriptionHeading": "Continue along ",
+        "trackType": "None",
+        "travelTime": 8
+       },
+       {
+        "description": "on to West End Lane, continue for 28 metres",
+        "turnDirection": "RIGHT",
+        "streetName": "West End Lane",
+        "distance": 28,
+        "cumulativeDistance": 101,
+        "skyDirection": 181,
+        "skyDirectionDescription": "South",
+        "cumulativeTravelTime": 132,
+        "latitude": 51.546754405075,
+        "longitude": -0.191111856094,
+        "pathAttribute": {},
+        "descriptionHeading": "Turn right",
+        "trackType": "None",
+        "travelTime": 23
+       },
+       {
+        "description": "on to Heritage Lane, continue for 6 metres",
+        "turnDirection": "SHARP_LEFT",
+        "streetName": "Heritage Lane",
+        "distance": 6,
+        "cumulativeDistance": 107,
+        "skyDirection": 70,
+        "skyDirectionDescription": "East",
+        "cumulativeTravelTime": 137,
+        "latitude": 51.547014803152,
+        "longitude": -0.191087105865,
+        "pathAttribute": {},
+        "descriptionHeading": "Take a sharp left",
+        "trackType": "None",
+        "travelTime": 5
+       },
+       {
+        "description": "on to West End Lane, continue for 38 metres",
+        "turnDirection": "SHARP_RIGHT",
+        "streetName": "West End Lane",
+        "distance": 38,
+        "cumulativeDistance": 146,
+        "skyDirection": 183,
+        "skyDirectionDescription": "South",
+        "cumulativeTravelTime": 169,
+        "latitude": 51.546998162710004,
+        "longitude": -0.19117430153,
+        "pathAttribute": {},
+        "descriptionHeading": "Take a sharp right",
+        "trackType": "None",
+        "travelTime": 31
+       },
+       {
+        "description": "for 45 metres",
+        "turnDirection": "LEFT",
+        "streetName": "",
+        "distance": 45,
+        "cumulativeDistance": 192,
+        "skyDirection": 80,
+        "skyDirectionDescription": "East",
+        "cumulativeTravelTime": 206,
+        "latitude": 51.547339442952,
+        "longitude": -0.191146343661,
+        "pathAttribute": {},
+        "descriptionHeading": "Turn left",
+        "trackType": "None",
+        "travelTime": 37
+       },
+       {
+        "description": "for 24 metres",
+        "turnDirection": "LEFT",
+        "streetName": "",
+        "distance": 24,
+        "cumulativeDistance": 216,
+        "skyDirection": 73,
+        "skyDirectionDescription": "East",
+        "cumulativeTravelTime": 226,
+        "latitude": 51.547268114922005,
+        "longitude": -0.191769348597,
+        "pathAttribute": {},
+        "descriptionHeading": "Turn left",
+        "trackType": "None",
+        "travelTime": 20
+       },
+       {
+        "description": "for 7 metres",
+        "turnDirection": "RIGHT",
+        "streetName": "",
+        "distance": 7,
+        "cumulativeDistance": 223,
+        "skyDirection": 251,
+        "skyDirectionDescription": "West",
+        "cumulativeTravelTime": 232,
+        "latitude": 51.547254583766,
+        "longitude": -0.19205833892899998,
+        "pathAttribute": {},
+        "descriptionHeading": "Turn right",
+        "trackType": "None",
+        "travelTime": 5
+       }
+      ]
+     },
+     "obstacles": [
+      {
+       "type": "STAIRS",
+       "incline": "UP",
+       "stopId": 1000263,
+       "position": "IDEST"
+      },
+      {
+       "type": "WALKWAY",
+       "incline": "LEVEL",
+       "stopId": 1000263,
+       "position": "IDEST"
+      },
+      {
+       "type": "WALKWAY",
+       "incline": "LEVEL",
+       "stopId": 1000263,
+       "position": "IDEST"
+      },
+      {
+       "type": "STAIRS",
+       "incline": "DOWN",
+       "stopId": 1000321,
+       "position": "IDEST"
+      }
+     ],
+     "departureTime": "2026-12-10T10:06:00",
+     "arrivalTime": "2026-12-10T10:13:00",
+     "departurePoint": {
+      "naptanId": "940GZZLUWHP",
+      "platformName": "",
+      "icsCode": "1000263",
+      "individualStopId": "9400ZZLUWHP2",
+      "commonName": "West Hampstead Underground Station",
+      "placeType": "StopPoint",
+      "additionalProperties": [],
+      "lat": 51.546743958299004,
+      "lon": -0.190434411335
+     },
+     "arrivalPoint": {
+      "naptanId": "910GWHMDSTD",
+      "platformName": "",
+      "icsCode": "1000321",
+      "individualStopId": "9100WHMDSTD1",
+      "commonName": "West Hampstead Rail Station",
+      "placeType": "StopPoint",
+      "additionalProperties": [],
+      "lat": 51.547253028914,
+      "lon": -0.191957441716
+     },
+     "path": {
+      "lineString": "[[51.54673769542, -0.19043158750],[51.54673146693, -0.19042486143],[51.54672588052, -0.19064045710],[51.54671470770, -0.19080215385],[51.54673705334, -0.19080215385],[51.54673705334, -0.19076622124],[51.54674822615, -0.19077520439],[51.54675381256, -0.19065842340],[51.54677615817, -0.19066740656],[51.54676498536, -0.19081113700],[51.54676498536, -0.19086503592],[51.54675939896, -0.19096385060],[51.54675939896, -0.19099080006],[51.54675381256, -0.19110758105],[51.54691023164, -0.19109859789],[51.54701637286, -0.19108961474],[51.54699402736, -0.19117944627],[51.54723424089, -0.19115249681],[51.54734038135, -0.19114351366],[51.54734038135, -0.19117046312],[51.54733479502, -0.19125131149],[51.54728451798, -0.19152978923],[51.54725099993, -0.19174538490],[51.54726775896, -0.19176335120],[51.54722865454, -0.19197894687],[51.54721748185, -0.19203284579],[51.54725658627, -0.19205979525],[51.54727334530, -0.19196098057],[51.54727309543, -0.19197348750]]",
+      "stopPoints": [
+       {
+        "name": "West Hampstead Overground Station",
+        "uri": "/StopPoint/",
+        "type": "StopPoint",
+        "routeType": "Unknown",
+        "status": "Unknown"
+       }
+      ],
+      "elevation": []
+     },
+     "routeOptions": [
+      {
+       "name": "",
+       "directions": [
+        ""
+       ],
+       "direction": ""
+      }
+     ],
+     "mode": {
+      "id": "walking",
+      "name": "walking",
+      "type": "Mode",
+      "routeType": "Unknown",
+      "status": "Unknown",
+      "motType": "99",
+      "network": ""
+     },
+     "disruptions": [],
+     "plannedWorks": [],
+     "distance": 223.0,
+     "isDisrupted": false,
+     "hasFixedLocations": true,
+     "scheduledDepartureTime": "2026-12-10T10:06:00",
+     "scheduledArrivalTime": "2026-12-10T10:13:00",
+     "interChangeDuration": "7",
+     "interChangePosition": "IDEST"
+    },
+    {
+     "duration": 6,
+     "instruction": {
+      "summary": "Mildmay line to Kensal Rise Rail Station",
+      "detailed": "Mildmay line towards Richmond",
+      "steps": []
+     },
+     "obstacles": [],
+     "departureTime": "2026-12-10T10:14:00",
+     "arrivalTime": "2026-12-10T10:20:00",
+     "departurePoint": {
+      "naptanId": "910GWHMDSTD",
+      "platformName": "",
+      "icsCode": "1000321",
+      "individualStopId": "9100WHMDSTD1",
+      "commonName": "West Hampstead Rail Station",
+      "placeType": "StopPoint",
+      "additionalProperties": [],
+      "lat": 51.547253028914,
+      "lon": -0.191957441716
+     },
+     "arrivalPoint": {
+      "naptanId": "910GKENR",
+      "platformName": "",
+      "icsCode": "1001161",
+      "individualStopId": "9100KENR1",
+      "commonName": "Kensal Rise Rail Station",
+      "placeType": "StopPoint",
+      "additionalProperties": [],
+      "lat": 51.534402805095,
+      "lon": -0.220179224099
+     },
+     "path": {
+      "lineString": "[[51.54729579543, -0.19196788750],[51.54722959543, -0.19228608750],[51.54712019543, -0.19282548750],[51.54702109543, -0.19339858750],[51.54663099542, -0.19600728750],[51.54650979542, -0.19669588750],[51.54640999542, -0.19718138750],[51.54621769542, -0.19826038751],[51.54617169542, -0.19850988751],[51.54602489542, -0.19919838751],[51.54591969542, -0.19962198751],[51.54581929542, -0.20001028751],[51.54572269542, -0.20037898751],[51.54559119542, -0.20086268751],[51.54548199542, -0.20124388751],[51.54539699542, -0.20151818751],[51.54522909542, -0.20202458751],[51.54511559542, -0.20234888751],[51.54505539542, -0.20250958751],[51.54502599542, -0.20258848751],[51.54484779542, -0.20308748751],[51.54472799542, -0.20337958751],[51.54455089542, -0.20382908751],[51.54434819542, -0.20429208751],[51.54416059542, -0.20473828751],[51.54400329542, -0.20504748751],[51.54392189542, -0.20521808751],[51.54378269542, -0.20547708751],[51.54366429542, -0.20571468751],[51.54356479542, -0.20589438751],[51.54340749542, -0.20619768751],[51.54326539542, -0.20644138751],[51.54297509542, -0.20693108751],[51.54261399542, -0.20751268751],[51.54245589542, -0.20778278751],[51.54210539542, -0.20831048751],[51.54177189542, -0.20877328751],[51.54142679542, -0.20922458751],[51.54114729542, -0.20956238751],[51.54092359542, -0.20982058751],[51.54073229542, -0.21005308751],[51.54007949542, -0.21080548751],[51.53966959542, -0.21126658751],[51.53914359542, -0.21193978752],[51.53857809542, -0.21270118752],[51.53809349542, -0.21337898752],[51.53745859542, -0.21430228752],[51.53712669542, -0.21481448752],[51.53686979542, -0.21520678752],[51.53652969542, -0.21576028752],[51.53625409542, -0.21622568752],[51.53599959542, -0.21666768752],[51.53582069542, -0.21698968752],[51.53564119542, -0.21732548752],[51.53545199542, -0.21768728752],[51.53520559542, -0.21822188752],[51.53498849542, -0.21877148752],[51.53484019542, -0.21911708752],[51.53470969542, -0.21943888752],[51.53452379542, -0.21993588752],[51.53443019542, -0.22020648752]]",
+      "stopPoints": [
+       {
+        "id": "910GBRBY",
+        "name": "Brondesbury Rail Station",
+        "uri": "/StopPoint/910GBRBY",
+        "type": "StopPoint",
+        "routeType": "Unknown",
+        "status": "Unknown"
+       },
+       {
+        "id": "910GBRBYPK",
+        "name": "Brondesbury Park Rail Station",
+        "uri": "/StopPoint/910GBRBYPK",
+        "type": "StopPoint",
+        "routeType": "Unknown",
+        "status": "Unknown"
+       },
+       {
+        "id": "910GKENR",
+        "name": "Kensal Rise Rail Station",
+        "uri": "/StopPoint/910GKENR",
+        "type": "StopPoint",
+        "routeType": "Unknown",
+        "status": "Unknown"
+       }
+      ],
+      "elevation": []
+     },
+     "routeOptions": [
+      {
+       "name": "Mildmay",
+       "directions": [
+        "Richmond Rail Station"
+       ],
+       "lineIdentifier": {
+        "id": "mildmay",
+        "name": "Mildmay",
+        "uri": "/Line/mildmay",
+        "type": "Line",
+        "crowding": {},
+        "routeType": "Unknown",
+        "status": "Unknown"
+       },
+       "direction": "Outbound"
+      }
+     ],
+     "mode": {
+      "id": "overground",
+      "name": "overground",
+      "type": "Mode",
+      "routeType": "Unknown",
+      "status": "Unknown",
+      "motType": "7",
+      "network": "nrc"
+     },
+     "disruptions": [],
+     "plannedWorks": [],
+     "distance": 21.0,
+     "isDisrupted": false,
+     "hasFixedLocations": true,
+     "scheduledDepartureTime": "2026-12-10T10:14:00",
+     "scheduledArrivalTime": "2026-12-10T10:20:00"
+    }
+   ],
+   "fare": {
+    "totalCost": 220,
+    "fares": [
+     {
+      "lowZone": 2,
+      "highZone": 2,
+      "cost": 220,
+      "chargeProfileName": "Normal",
+      "isHopperFare": false,
+      "chargeLevel": "Off Peak",
+      "peak": 230,
+      "offPeak": 220,
+      "taps": [
+       {
+        "atcoCode": "940GZZLUSWC",
+        "tapDetails": {
+         "modeType": "Rail",
+         "validationType": "None",
+         "hostDeviceType": "Gate",
+         "nationalLocationCode": 723,
+         "tapTimestamp": "2026-12-10T10:03:00+00:00"
+        }
+       },
+       {
+        "atcoCode": "940GZZLUWHP",
+        "tapDetails": {
+         "modeType": "Rail",
+         "validationType": "None",
+         "hostDeviceType": "Gate",
+         "nationalLocationCode": 758,
+         "tapTimestamp": "2026-12-10T10:06:00+00:00"
+        }
+       },
+       {
+        "atcoCode": "910GWHMDSTD",
+        "tapDetails": {
+         "modeType": "Rail",
+         "validationType": "None",
+         "hostDeviceType": "Gate",
+         "nationalLocationCode": 1421,
+         "tapTimestamp": "2026-12-10T10:14:00+00:00"
+        }
+       },
+       {
+        "atcoCode": "910GKENR",
+        "tapDetails": {
+         "modeType": "Rail",
+         "validationType": "None",
+         "hostDeviceType": "PVal",
+         "nationalLocationCode": 1448,
+         "tapTimestamp": "2026-12-10T10:20:00+00:00"
+        }
+       }
+      ]
+     }
+    ],
+    "caveats": [
+     {
+      "text": "<p>Fares between two stations may vary depending on the direction of travel, time of day and day of the week.</p><p>We charge higher fares at the busiest times of the day (usually between 06:30 and 09:30, and between 16:00 and 19:00, Monday to Friday).</p><p>When you pay as you go, you must touch your contactless or Oyster card on a yellow reader at the start and end of your journey.</p><p>Some journeys are charged via Zone 1 regardless of the route taken.</p><p>If your journey avoids Zone 1 and you see a pink card reader when changing trains, touch your contactless or Oyster card on it to pay the right fare.</p>",
+      "type": "allRailModes"
+     },
+     {
+      "text": "The price shown is a single adult pay as you go fare.",
+      "type": "generic"
+     }
+    ]
+   }
+  },
+  {
+   "startDateTime": "2026-12-10T10:04:00",
+   "duration": 10,
+   "arrivalDateTime": "2026-12-10T10:14:00",
+   "alternativeRoute": false,
+   "legs": [
+    {
+     "duration": 2,
+     "instruction": {
+      "summary": "DLR to Shadwell DLR",
+      "detailed": "DLR towards Bank DLR Station",
+      "steps": []
+     },
+     "obstacles": [],
+     "departureTime": "2026-12-10T10:04:00",
+     "arrivalTime": "2026-12-10T10:06:00",
+     "departurePoint": {
+      "naptanId": "940GZZDLLIM",
+      "platformName": "",
+      "icsCode": "1001180",
+      "individualStopId": "9400ZZDLLIM1",
+      "commonName": "Limehouse DLR Station",
+      "placeType": "StopPoint",
+      "additionalProperties": [],
+      "lat": 51.512334408958004,
+      "lon": -0.039638534610000005
+     },
+     "arrivalPoint": {
+      "naptanId": "940GZZDLSHA",
+      "platformName": "",
+      "icsCode": "1000202",
+      "individualStopId": "9400ZZDLSHA2",
+      "commonName": "Shadwell DLR Station",
+      "placeType": "StopPoint",
+      "additionalProperties": [],
+      "lat": 51.511705714731995,
+      "lon": -0.055893126217999994
+     },
+     "path": {
+      "lineString": "[[51.51234269540, -0.03963508746],[51.51235429540, -0.03996848746],[51.51234469540, -0.04022868746],[51.51233589540, -0.04032268746],[51.51232379540, -0.04042028746],[51.51225549540, -0.04085778746],[51.51223689540, -0.04098638746],[51.51222219540, -0.04110768746],[51.51221469540, -0.04124028746],[51.51220039540, -0.04164328746],[51.51219029540, -0.04183018746],[51.51217479540, -0.04224808746],[51.51217649540, -0.04236848746],[51.51218359540, -0.04250438746],[51.51220949540, -0.04283588746],[51.51221919540, -0.04317168746],[51.51220589540, -0.04364958746],[51.51216829540, -0.04444038746],[51.51215699540, -0.04487048746],[51.51213139540, -0.04528768746],[51.51212069540, -0.04558458746],[51.51211139540, -0.04587898746],[51.51210219540, -0.04628798746],[51.51209659540, -0.04666418746],[51.51209569540, -0.04696138746],[51.51208349540, -0.04733978746],[51.51205969540, -0.04788298746],[51.51202189540, -0.04898878746],[51.51200159540, -0.04943418746],[51.51198629540, -0.04983978746],[51.51196689540, -0.05017558746],[51.51192649540, -0.05108088746],[51.51190769540, -0.05160178746],[51.51188739540, -0.05203318746],[51.51187499540, -0.05235678746],[51.51186209540, -0.05300958746],[51.51185829540, -0.05334138746],[51.51184009540, -0.05368128746],[51.51183139540, -0.05389968746],[51.51181379540, -0.05412488746],[51.51176939540, -0.05452798746],[51.51174979540, -0.05471888746],[51.51173459540, -0.05495088746],[51.51170589540, -0.05534028746],[51.51167279540, -0.05588838746]]",
+      "stopPoints": [
+       {
+        "id": "940GZZDLSHA",
+        "name": "Shadwell DLR Station",
+        "uri": "/StopPoint/940GZZDLSHA",
+        "type": "StopPoint",
+        "routeType": "Unknown",
+        "status": "Unknown"
+       }
+      ],
+      "elevation": []
+     },
+     "routeOptions": [
+      {
+       "name": "DLR",
+       "directions": [
+        "Bank DLR Station"
+       ],
+       "lineIdentifier": {
+        "id": "dlr",
+        "name": "DLR",
+        "uri": "/Line/dlr",
+        "type": "Line",
+        "crowding": {},
+        "routeType": "Unknown",
+        "status": "Unknown"
+       },
+       "direction": "Inbound"
+      }
+     ],
+     "mode": {
+      "id": "dlr",
+      "name": "dlr",
+      "type": "Mode",
+      "routeType": "Unknown",
+      "status": "Unknown",
+      "motType": "2",
+      "network": "tfl"
+     },
+     "disruptions": [],
+     "plannedWorks": [],
+     "distance": 38.0,
+     "isDisrupted": false,
+     "hasFixedLocations": true,
+     "scheduledDepartureTime": "2026-12-10T10:04:00",
+     "scheduledArrivalTime": "2026-12-10T10:06:00"
+    },
+    {
+     "duration": 6,
+     "instruction": {
+      "summary": "Walk to Shadwell Rail Station",
+      "detailed": "Walk to Shadwell Rail Station",
+      "steps": [
+       {
+        "description": "Platform 2 for 40 metres",
+        "turnDirection": "STRAIGHT",
+        "streetName": "Platform 2",
+        "distance": 40,
+        "cumulativeDistance": 40,
+        "skyDirection": 85,
+        "skyDirectionDescription": "East",
+        "cumulativeTravelTime": 33,
+        "latitude": 51.5116877422,
+        "longitude": -0.055893891384,
+        "pathAttribute": {},
+        "descriptionHeading": "Continue along ",
+        "trackType": "None",
+        "travelTime": 33
+       },
+       {
+        "description": "for 4 metres",
+        "turnDirection": "SHARP_LEFT",
+        "streetName": "",
+        "distance": 4,
+        "cumulativeDistance": 45,
+        "skyDirection": 308,
+        "skyDirectionDescription": "NorthWest",
+        "cumulativeTravelTime": 136,
+        "latitude": 51.511687826165996,
+        "longitude": -0.056441532497,
+        "pathAttribute": {},
+        "descriptionHeading": "Take a sharp left",
+        "trackType": "None",
+        "travelTime": 3
+       },
+       {
+        "description": "on to Shadwell Place, continue for 28 metres",
+        "turnDirection": "RIGHT",
+        "streetName": "Shadwell Place",
+        "distance": 28,
+        "cumulativeDistance": 74,
+        "skyDirection": 85,
+        "skyDirectionDescription": "East",
+        "cumulativeTravelTime": 160,
+        "latitude": 51.511669137649996,
+        "longitude": -0.056399092833,
+        "pathAttribute": {},
+        "descriptionHeading": "Turn right",
+        "trackType": "None",
+        "travelTime": 23
+       },
+       {
+        "description": "on to Shadwell Gardens, continue for 6 metres",
+        "turnDirection": "LEFT",
+        "streetName": "Shadwell Gardens",
+        "distance": 6,
+        "cumulativeDistance": 80,
+        "skyDirection": 282,
+        "skyDirectionDescription": "West",
+        "cumulativeTravelTime": 165,
+        "latitude": 51.511472633013,
+        "longitude": -0.056479514799,
+        "pathAttribute": {},
+        "descriptionHeading": "Turn left",
+        "trackType": "None",
+        "travelTime": 5
+       },
+       {
+        "description": "on to enter Suspension Windrush, continue for 71 metres",
+        "turnDirection": "UNKNOWN",
+        "streetName": "enter Suspension Windrush",
+        "distance": 71,
+        "cumulativeDistance": 151,
+        "skyDirection": 180,
+        "skyDirectionDescription": "South",
+        "cumulativeTravelTime": 165,
+        "latitude": 51.511444958243,
+        "longitude": -0.056437457789,
+        "pathAttribute": {},
+        "descriptionHeading": "Continue along ",
+        "trackType": "None",
+        "travelTime": 0
+       }
+      ]
+     },
+     "obstacles": [
+      {
+       "type": "LIFT",
+       "incline": "DOWN",
+       "stopId": 1000202,
+       "position": "IDEST"
+      },
+      {
+       "type": "WALKWAY",
+       "incline": "LEVEL",
+       "stopId": 1000202,
+       "position": "IDEST"
+      },
+      {
+       "type": "LIFT",
+       "incline": "DOWN",
+       "stopId": 1000329,
+       "position": "IDEST"
+      },
+      {
+       "type": "STAIRS",
+       "incline": "DOWN",
+       "stopId": 1000329,
+       "position": "IDEST"
+      }
+     ],
+     "departureTime": "2026-12-10T10:06:00",
+     "arrivalTime": "2026-12-10T10:12:00",
+     "departurePoint": {
+      "naptanId": "940GZZDLSHA",
+      "platformName": "",
+      "icsCode": "1000202",
+      "individualStopId": "9400ZZDLSHA2",
+      "commonName": "Shadwell DLR Station",
+      "placeType": "StopPoint",
+      "additionalProperties": [],
+      "lat": 51.511705714731995,
+      "lon": -0.055893126217999994
+     },
+     "arrivalPoint": {
+      "naptanId": "910GSHADWEL",
+      "platformName": "",
+      "icsCode": "1000329",
+      "individualStopId": "9100SHADWEL2",
+      "commonName": "Shadwell Rail Station",
+      "placeType": "StopPoint",
+      "additionalProperties": [],
+      "lat": 51.511305950682996,
+      "lon": -0.05673160581
+     },
+     "path": {
+      "lineString": "[[51.51169120350, -0.05589316444],[51.51166884066, -0.05624350740],[51.51170238492, -0.05624350740],[51.51169120350, -0.05644113676],[51.51168561279, -0.05639622100],[51.51166884066, -0.05639622100],[51.51166884066, -0.05649503568],[51.51166324994, -0.05650401883],[51.51152348191, -0.05648605253],[51.51147316531, -0.05647706938],[51.51144521162, -0.05647706938],[51.51144521162, -0.05643215361],[51.51144589540, -0.05642668746],[51.51130078210, -0.05696241102],[51.51142420390, -0.05681304321],[51.51131259540, -0.05688848746]]",
+      "stopPoints": [
+       {
+        "name": "Shadwell Rail Station",
+        "uri": "/StopPoint/",
+        "type": "StopPoint",
+        "routeType": "Unknown",
+        "status": "Unknown"
+       }
+      ],
+      "elevation": []
+     },
+     "routeOptions": [
+      {
+       "name": "",
+       "directions": [
+        ""
+       ],
+       "direction": ""
+      }
+     ],
+     "mode": {
+      "id": "walking",
+      "name": "walking",
+      "type": "Mode",
+      "routeType": "Unknown",
+      "status": "Unknown",
+      "motType": "99",
+      "network": ""
+     },
+     "disruptions": [],
+     "plannedWorks": [],
+     "distance": 151.0,
+     "isDisrupted": false,
+     "hasFixedLocations": true,
+     "scheduledDepartureTime": "2026-12-10T10:06:00",
+     "scheduledArrivalTime": "2026-12-10T10:12:00",
+     "interChangeDuration": "6",
+     "interChangePosition": "IDEST"
+    },
+    {
+     "duration": 2,
+     "instruction": {
+      "summary": "Windrush line to Wapping Rail Station",
+      "detailed": "Windrush line towards Crystal Palace",
+      "steps": []
+     },
+     "obstacles": [],
+     "departureTime": "2026-12-10T10:12:00",
+     "arrivalTime": "2026-12-10T10:14:00",
+     "departurePoint": {
+      "naptanId": "910GSHADWEL",
+      "platformName": "",
+      "icsCode": "1000329",
+      "individualStopId": "9100SHADWEL2",
+      "commonName": "Shadwell Rail Station",
+      "placeType": "StopPoint",
+      "additionalProperties": [],
+      "lat": 51.511305950682996,
+      "lon": -0.05673160581
+     },
+     "arrivalPoint": {
+      "naptanId": "910GWAPPING",
+      "platformName": "",
+      "icsCode": "1000251",
+      "individualStopId": "9100WAPPING2",
+      "commonName": "Wapping Rail Station",
+      "placeType": "StopPoint",
+      "additionalProperties": [],
+      "lat": 51.504740876471,
+      "lon": -0.056160770136
+     },
+     "path": {
+      "lineString": "[[51.51130829540, -0.05688848746],[51.51097099540, -0.05688928746],[51.51059369540, -0.05689598746],[51.50992319540, -0.05687438746],[51.50570199540, -0.05652958747],[51.50546729540, -0.05647988747],[51.50519699540, -0.05639558747],[51.50490339540, -0.05624788747],[51.50474089540, -0.05616228747]]",
+      "stopPoints": [
+       {
+        "id": "910GWAPPING",
+        "name": "Wapping Rail Station",
+        "uri": "/StopPoint/910GWAPPING",
+        "type": "StopPoint",
+        "routeType": "Unknown",
+        "status": "Unknown"
+       }
+      ],
+      "elevation": []
+     },
+     "routeOptions": [
+      {
+       "name": "Windrush",
+       "directions": [
+        "Crystal Palace Rail Station"
+       ],
+       "lineIdentifier": {
+        "id": "windrush",
+        "name": "Windrush",
+        "uri": "/Line/windrush",
+        "type": "Line",
+        "crowding": {},
+        "routeType": "Unknown",
+        "status": "Unknown"
+       },
+       "direction": "Outbound"
+      }
+     ],
+     "mode": {
+      "id": "overground",
+      "name": "overground",
+      "type": "Mode",
+      "routeType": "Unknown",
+      "status": "Unknown",
+      "motType": "7",
+      "network": "nrc"
+     },
+     "disruptions": [],
+     "plannedWorks": [],
+     "distance": 19.0,
+     "isDisrupted": false,
+     "hasFixedLocations": true,
+     "scheduledDepartureTime": "2026-12-10T10:12:00",
+     "scheduledArrivalTime": "2026-12-10T10:14:00"
+    }
+   ],
+   "fare": {
+    "totalCost": 220,
+    "fares": [
+     {
+      "lowZone": 2,
+      "highZone": 2,
+      "cost": 220,
+      "chargeProfileName": "Normal",
+      "isHopperFare": false,
+      "chargeLevel": "Off Peak",
+      "peak": 230,
+      "offPeak": 220,
+      "taps": [
+       {
+        "atcoCode": "940GZZDLLIM",
+        "tapDetails": {
+         "modeType": "Rail",
+         "validationType": "None",
+         "hostDeviceType": "PVal",
+         "nationalLocationCode": 862,
+         "tapTimestamp": "2026-12-10T10:04:00+00:00"
+        }
+       },
+       {
+        "atcoCode": "940GZZDLSHA",
+        "tapDetails": {
+         "modeType": "Rail",
+         "validationType": "None",
+         "hostDeviceType": "PVal",
+         "nationalLocationCode": 860,
+         "tapTimestamp": "2026-12-10T10:06:00+00:00"
+        }
+       },
+       {
+        "atcoCode": "910GSHADWEL",
+        "tapDetails": {
+         "modeType": "Rail",
+         "validationType": "None",
+         "hostDeviceType": "Gate",
+         "nationalLocationCode": 1082,
+         "tapTimestamp": "2026-12-10T10:12:00+00:00"
+        }
+       },
+       {
+        "atcoCode": "910GWAPPING",
+        "tapDetails": {
+         "modeType": "Rail",
+         "validationType": "None",
+         "hostDeviceType": "Gate",
+         "nationalLocationCode": 1085,
+         "tapTimestamp": "2026-12-10T10:14:00+00:00"
+        }
+       }
+      ]
+     }
+    ],
+    "caveats": [
+     {
+      "text": "<p>Fares between two stations may vary depending on the direction of travel, time of day and day of the week.</p><p>We charge higher fares at the busiest times of the day (usually between 06:30 and 09:30, and between 16:00 and 19:00, Monday to Friday).</p><p>When you pay as you go, you must touch your contactless or Oyster card on a yellow reader at the start and end of your journey.</p><p>Some journeys are charged via Zone 1 regardless of the route taken.</p><p>If your journey avoids Zone 1 and you see a pink card reader when changing trains, touch your contactless or Oyster card on it to pay the right fare.</p>",
+      "type": "allRailModes"
+     },
+     {
+      "text": "The price shown is a single adult pay as you go fare.",
+      "type": "generic"
+     }
+    ]
+   }
+  }
+ ]
+}
