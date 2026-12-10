@@ -3,7 +3,6 @@ package polaris.engine
 import java.time.Instant
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertTrue
 
 /** A board's own line status, as Transitous relays TfL's, shows only on a ride it's about (Swift's `DepartureHintTests`). */
 class BoardAlertTest {
@@ -27,15 +26,16 @@ class BoardAlertTest {
         Leg(mode = LegMode.tube, line = "Central", fromName = from, toName = to, departure = sixPm,
             arrival = sixPm.plusSeconds(600), intermediateStops = via)
 
-    @Test fun aStatusForAnotherStretchIsntOnTheBoard() {
+    @Test fun aStatusForAStretchItCantPlaceStaysOnTheBoard() {
         val words = "Central Line: Severe delays between White City and Ealing Broadway while we fix a signal failure. GOOD SERVICE on the rest of the line."
-        val holborn = ride("Holborn", "Oxford Circus", listOf("Tottenham Court Road"))
-        val west = ride("White City", "Ealing Broadway", listOf("East Acton", "North Acton", "West Acton"))
-        // On the part TfL says is running well, the stretch's status isn't this ride's.
-        assertTrue(DepartureProvider.parseBoard(stopTimes(holborn, words), holborn).alerts.isEmpty())
-        assertEquals(1, DepartureProvider.parseBoard(stopTimes(west, words), west).alerts.size)
-        // Without the rest of the line described, it can't be placed: it stays.
-        val unplaced = "Central Line: Severe delays between White City and Ealing Broadway while we fix a signal failure."
-        assertEquals(1, DepartureProvider.parseBoard(stopTimes(holborn, unplaced), holborn).alerts.size)
+        // Through the stretch, and inside it without touching either end: without the line's station
+        // order the two can't be told from a ride elsewhere, so the alert stays on all three.
+        for (leg in listOf(
+            ride("White City", "Ealing Broadway", listOf("East Acton", "North Acton", "West Acton")),
+            ride("North Acton", "West Acton", emptyList()),
+            ride("Holborn", "Oxford Circus", listOf("Tottenham Court Road")),
+        )) {
+            assertEquals(1, DepartureProvider.parseBoard(stopTimes(leg, words), leg).alerts.size, leg.fromName)
+        }
     }
 }

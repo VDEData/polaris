@@ -131,10 +131,18 @@ struct DepartureStrip: View {
         return abs(difference) < 30 ? "same" : difference.signedMinutesText
     }
 
-    /// A train you can be at the stop for: one you can't is dimmed, though yours keeps its
-    /// highlight and says "yours" until it has left.
+    /// A train you can be at the stop for: one leaving after you get there, not the second you do.
+    /// One you can't is dimmed, though yours keeps its highlight and says "yours" until it has left.
     func canReach(_ departure: Departure, at now: Date) -> Bool {
-        departure.expected >= soonest(now)
+        departure.expected > soonest(now)
+    }
+
+    /// Another train against yours at the stop off: "7 min later", "2 min sooner", or within half
+    /// a minute "at the same time". Never "0 min" and never a minus sign.
+    static func compared(_ seconds: TimeInterval) -> String {
+        guard abs(seconds) >= 30 else { return "at the same time" }
+        let minutes = Int((abs(seconds) / 60).rounded())
+        return seconds > 0 ? "\(minutes) min later" : "\(minutes) min sooner"
     }
 
     /// When you can be at the stop at the soonest, as of `now`.
@@ -168,15 +176,14 @@ struct DepartureStrip: View {
         // Yours has left, or leaves before you can be at the stop: say so first, then the next
         // you can catch. Missing it is no longer a choice, so nothing about missing it.
         let earliest = soonest(now)
-        if planned.expected < earliest {
+        if !canReach(planned, at: now) {
             let lead = planned.expected < now ? "Your \(planned.expected.clock) has gone."
                 : "You can't get to your \(planned.expected.clock) in time."
             guard let next = board.nextAfterPlanned(from: earliest), let cost = board.arrivalDifference(next) else {
                 return (lead, true)
             }
-            let minutes = Int((cost / 60).rounded())
             let which = isShown(next) ? "The \(train(next))" : "The next you can catch"
-            return ("\(lead) \(which) gets you there \(minutes < 1 ? "just as soon" : "\(minutes) min later").", true)
+            return ("\(lead) \(which) gets you there \(Self.compared(cost)).", true)
         }
         var parts: [String] = []
         // The route says one time and the board shows yours at another (sources round, or the live
@@ -191,9 +198,17 @@ struct DepartureStrip: View {
             parts.append("Make the \(train(earlier)) and you reach \(there) \(Int((-gain / 60).rounded())) min sooner.")
         }
         if let next = board.nextAfterPlanned, let cost = board.arrivalDifference(next) {
-            let minutes = Int((cost / 60).rounded())
-            parts.append(isShown(next) ? "Miss it and the \(train(next)) gets you there \(minutes) min later."
-                : "Miss it and you reach \(there) \(minutes) min later.")
+            if abs(cost) < 30 {
+                parts.append(isShown(next) ? "Miss it and the \(train(next)) gets you there at the same time."
+                    : "Miss it and you still reach \(there) at the same time.")
+            } else if cost < 0 {
+                // Leaving after yours, it goes a quicker way: missing yours costs nothing.
+                parts.append(isShown(next) ? "The \(train(next)) leaves later but gets you there \(Self.compared(cost))."
+                    : "A later train gets you there \(Self.compared(cost)).")
+            } else {
+                parts.append(isShown(next) ? "Miss it and the \(train(next)) gets you there \(Self.compared(cost))."
+                    : "Miss it and you reach \(there) \(Self.compared(cost)).")
+            }
         }
         return parts.isEmpty ? nil : (parts.joined(separator: " "), planned.isLate)
     }

@@ -129,9 +129,9 @@ data class NetworkStatus(val lines: List<Line>, val stops: List<Stop>) {
             } else if (clause.sections.isNotEmpty()) {
                 val (placement, named) = placement(route, clause)
                 if (placement == Placement.none) {
-                    // Calling at none of what it names, the ride is on the rest of the line when TfL
-                    // says what the rest has. When it doesn't, it may be wholly inside: still told.
-                    if (clauses.any { it.isRest }) return null
+                    // Calling at none of what it names, the ride may be elsewhere or wholly inside:
+                    // without the line's station order the two look alike. So it is told, naming
+                    // the stretch; the worst status still goes first. Never milder, never left off.
                     section = clause.sections.joinToString(" and ") { it.text }
                 } else {
                     section = named

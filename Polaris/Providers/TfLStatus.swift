@@ -155,9 +155,9 @@ struct NetworkStatus: Sendable {
             } else if !clause.sections.isEmpty {
                 let (placement, named) = Self.placement(route, in: clause)
                 if placement == .none {
-                    // Calling at none of what it names, the ride is on the rest of the line when TfL
-                    // says what the rest has. When it doesn't, it may be wholly inside: still told.
-                    if clauses.contains(where: \.isRest) { return nil }
+                    // Calling at none of what it names, the ride may be elsewhere or wholly inside:
+                    // without the line's station order the two look alike. So it is told, naming
+                    // the stretch; the worst status still goes first. Never milder, never left off.
                     section = clause.sections.map(\.text).joined(separator: " and ")
                 } else {
                     section = named

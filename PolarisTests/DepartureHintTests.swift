@@ -28,9 +28,10 @@ import Testing
         #expect(DepartureStrip.lineLabel(met, for: leg) == "Metropolitan")
         #expect(DepartureStrip.lineLabel(planned, for: leg) == nil)
 
-        // The hints name the line of a train that isn't on yours.
+        // The hints name the line of a train that isn't on yours: the ones they're about, by id.
         let said = try #require(DepartureStrip(leg: leg, state: .loaded(board)).verdict(board, now: Self.sixPM)?.text)
-        let others = board.departures.filter { $0.line != "Circle" && said.contains("the \($0.expected.clock)") }
+        let named = [board.earlierThanPlanned(after: Self.sixPM), board.nextAfterPlanned].compactMap { $0 }
+        let others = named.filter { DepartureStrip.lineLabel($0, for: leg) != nil }
         #expect(!others.isEmpty, "\(said)")
         for departure in others {
             #expect(said.contains("the \(departure.expected.clock) \(departure.line) line"), "\(said)")
@@ -65,8 +66,67 @@ import Testing
         let board = try DepartureTests.board(leg)
         // The ride before gets in at 18:06, after the 18:05 has gone.
         let change = DepartureStrip(leg: leg, state: .loaded(board), reachable: Time.iso("2026-10-31T18:06:00Z")!)
-        let text = change.verdict(board, now: Self.sixPM)?.text ?? ""
+        let text = try #require(change.verdict(board, now: Self.sixPM)?.text)
         #expect(!text.contains("Make the"), "\(text)")
+    }
+
+    @Test func aTrainLeavingJustAsYouGetThereIsntOffered() throws {
+        let leg = DepartureTests.northernLeg()
+        let board = try DepartureTests.board(leg)
+        let earlier = try #require(board.departures.first { $0.expected.clock == "18:05" })
+        // At the stop the second it leaves: one boundary for the dimming and the hint, and it's out.
+        #expect(board.earlierThanPlanned(after: earlier.expected) == nil)
+        let strip = DepartureStrip(leg: leg, state: .loaded(board), reach: Reach(notBefore: earlier.expected))
+        #expect(!strip.canReach(earlier, at: Self.sixPM))
+        let text = try #require(strip.verdict(board, now: Self.sixPM)?.text)
+        #expect(!text.contains("Make the"), "\(text)")
+        // A second earlier, it's offered.
+        let sooner = DepartureStrip(leg: leg, state: .loaded(board), reach: Reach(notBefore: earlier.expected.addingTimeInterval(-1)))
+        #expect(sooner.canReach(earlier, at: Self.sixPM))
+        #expect(try #require(sooner.verdict(board, now: Self.sixPM)?.text).contains("Make the 18:05"))
+    }
+
+    // MARK: What missing it costs
+
+    /// The fixture's board with the train after yours getting in `seconds` after yours does.
+    static func boardWithNext(arriving seconds: TimeInterval) throws -> (Leg, DepartureBoard, Departure) {
+        let leg = DepartureTests.northernLeg()
+        var board = try DepartureTests.board(leg)
+        let planned = try #require(board.planned)
+        let next = try #require(board.nextAfterPlanned)
+        let mine = try #require(planned.arrivalThere)
+        let index = try #require(board.departures.firstIndex { $0.id == next.id })
+        board.departures[index].arrivalThere = mine.addingTimeInterval(seconds)
+        return (leg, board, board.departures[index])
+    }
+
+    @Test func missingItForATrainThatGetsThereAtTheSameTimeSaysSo() throws {
+        let (leg, board, next) = try Self.boardWithNext(arriving: 20)
+        #expect(board.nextAfterPlanned?.id == next.id)
+        let strip = DepartureStrip(leg: leg, state: .loaded(board))
+        let text = try #require(strip.verdict(board, now: Self.sixPM)?.text)
+        #expect(text.contains("Miss it and the \(next.expected.clock) gets you there at the same time."), "\(text)")
+        #expect(!text.contains("0 min"), "\(text)")
+        let yours = try #require(board.plannedID)
+        let alone = try #require(strip.verdict(board, now: Self.sixPM, shown: [yours])?.text)
+        #expect(alone.contains("Miss it and you still reach Bank at the same time."), "\(alone)")
+    }
+
+    @Test func aLaterTrainThatGetsThereSoonerIsNeverLater() throws {
+        let (leg, board, next) = try Self.boardWithNext(arriving: -120)
+        #expect(board.nextAfterPlanned?.id == next.id)
+        let strip = DepartureStrip(leg: leg, state: .loaded(board))
+        let text = try #require(strip.verdict(board, now: Self.sixPM)?.text)
+        #expect(text.contains("The \(next.expected.clock) leaves later but gets you there 2 min sooner."), "\(text)")
+        #expect(!text.contains("later.") && !text.contains("-"), "\(text)")
+        // After yours has gone, the same.
+        let left = try #require(board.planned).expected.addingTimeInterval(60)
+        let gone = try #require(strip.verdict(board, now: left)?.text)
+        #expect(gone.hasSuffix("The \(next.expected.clock) gets you there 2 min sooner."), "\(gone)")
+        let same = try Self.boardWithNext(arriving: 20)
+        let sameLeft = try #require(same.1.planned).expected.addingTimeInterval(60)
+        let sameGone = try #require(DepartureStrip(leg: leg, state: .loaded(same.1)).verdict(same.1, now: sameLeft)?.text)
+        #expect(sameGone.hasSuffix("The \(same.2.expected.clock) gets you there at the same time."), "\(sameGone)")
     }
 
     // MARK: When you can be there
@@ -265,24 +325,21 @@ import Testing
         return (try? JSONSerialization.data(withJSONObject: ["stopTimes": [time]])) ?? Data()
     }
 
-    @Test func aStatusForAnotherStretchIsntOnTheBoard() throws {
+    @Test func aStatusForAStretchItCantPlaceStaysOnTheBoard() throws {
         let words = "Central Line: Severe delays between White City and Ealing Broadway while we fix a signal failure. GOOD SERVICE on the rest of the line."
         let at = Self.sixPM
-        let holborn = Leg(mode: .tube, line: "Central", headsign: "West Ruislip", fromName: "Holborn", toName: "Oxford Circus",
-                          departure: at, arrival: at.addingTimeInterval(300), intermediateStops: ["Tottenham Court Road"])
-        let west = Leg(mode: .tube, line: "Central", headsign: "Ealing Broadway", fromName: "White City", toName: "Ealing Broadway",
-                       departure: at, arrival: at.addingTimeInterval(600), intermediateStops: ["East Acton", "North Acton", "West Acton"])
+        func leg(_ from: String, _ to: String, _ via: [String]) -> Leg {
+            Leg(mode: .tube, line: "Central", headsign: "", fromName: from, toName: to,
+                departure: at, arrival: at.addingTimeInterval(300), intermediateStops: via)
+        }
         func alerts(_ leg: Leg) throws -> [ServiceAlert] {
             try DepartureProvider.parseBoard(Self.stopTimes(for: leg, header: "Severe Delays", description: words), for: leg).alerts
         }
-        // On the part TfL says is running well, the stretch's status isn't this ride's.
-        let off = try alerts(holborn)
-        #expect(off.isEmpty, "\(off)")
-        #expect(try alerts(west).count == 1)
-        // Without the rest of the line described, it can't be placed: it stays.
-        let unplaced = "Central Line: Severe delays between White City and Ealing Broadway while we fix a signal failure."
-        #expect(try DepartureProvider.parseBoard(Self.stopTimes(for: holborn, header: "Severe Delays", description: unplaced),
-                                                 for: holborn).alerts.count == 1)
+        // Through the stretch, and inside it without touching either end: without the line's
+        // station order the two can't be told from a ride elsewhere, so the alert stays on all three.
+        #expect(try alerts(leg("White City", "Ealing Broadway", ["East Acton", "North Acton", "West Acton"])).count == 1)
+        #expect(try alerts(leg("North Acton", "West Acton", [])).count == 1)
+        #expect(try alerts(leg("Holborn", "Oxford Circus", ["Tottenham Court Road"])).count == 1)
     }
 
     // MARK: Said once

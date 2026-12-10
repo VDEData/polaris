@@ -177,24 +177,23 @@ class DepartureProvider(private val http: HTTP) {
                 // Anything that calls where the journey gets off is a way there; without the
                 // trip's stops to check, fall back to the same line.
                 val stops = time.nextStops
-                // Where it calls on the way to the stop off, to place TfL's words about stretches.
-                var route = listOf(leg.fromName) + leg.intermediateStops + leg.toName
                 if (!stops.isNullOrEmpty()) {
                     val thereIndex = stops.indexOfFirst { isAlighting(it, leg) }
                     if (thereIndex < 0) continue
                     val there = stops[thereIndex]
                     departure = departure.copy(arrivalThere = Time.iso(there.arrival) ?: Time.iso(there.scheduledArrival))
                     if (!(sameLine || departure.mode == leg.mode)) continue
-                    route = listOf(departure.stopName) + stops.subList(0, thereIndex).map { it.name } + there.name
                 } else if (!sameLine) {
                     continue
                 }
                 departures += departure
                 val line = leg.line
                 if (sameLine && line != null) {
+                    // A status for a named stretch stays, wherever the ride is on the line: without the
+                    // line's station order a ride inside the stretch looks like one elsewhere.
                     for (alert in time.place.alerts ?: emptyList()) {
                         val header = alert.headerText
-                        if (header.isNullOrEmpty() || !concerns(alert, line) || isElsewhere(alert, route)) continue
+                        if (header.isNullOrEmpty() || !concerns(alert, line)) continue
                         val item = ServiceAlert(header, alert.descriptionText)
                         if (item !in alerts) alerts += item
                     }
@@ -274,18 +273,6 @@ class DepartureProvider(private val http: HTTP) {
             val text = Journey.normalise("${alert.headerText ?: ""} ${alert.descriptionText ?: ""}")
             if (Journey.normalise(line) in text) return true
             return LineColors.namedLines.none { it in text }
-        }
-
-        /**
-         * TfL's status for named stretches of a line, none of which this ride reaches, where TfL says
-         * the rest of the line runs well: the ride is on the rest, so the stretches' status isn't its.
-         * Without the rest described a ride can't be placed (it may sit inside a stretch), so it stays.
-         */
-        internal fun isElsewhere(alert: Response.Alert, route: List<String>): Boolean {
-            val clauses = NetworkStatus.clauses(alert.descriptionText ?: "")
-            val stretches = clauses.filter { it.sections.isNotEmpty() }
-            if (stretches.isEmpty() || clauses.none { it.isRest && it.status == "good service" }) return false
-            return stretches.all { NetworkStatus.placement(route, it).placement == NetworkStatus.Placement.none }
         }
 
         private fun isAlighting(stop: Response.Place, leg: Leg): Boolean {
@@ -553,26 +540,33 @@ object Strip {
         return if (minutes == 0) Caption.Same else Caption.Minutes(minutes)
     }
 
-    fun verdict(board: DepartureBoard, now: Instant, reachable: Instant? = null): Verdict? {
+    fun verdict(board: DepartureBoard, now: Instant, reachable: Instant? = null, leadIn: Double = 0.0): Verdict? {
         val planned = board.planned ?: return null
         if (planned.isCancelled) return Verdict.Cancelled(planned.scheduled, board.nextAfterPlanned?.expected)
         val late = if (planned.isLate) (planned.delay / 60).toInt() else null
-        val after = if (reachable != null && reachable > now) reachable else now
+        // When you can be at the stop at the soonest (iOS's `Reach`): the later of now and
+        // [reachable], then [leadIn] seconds on foot, for a first ride the walk there.
+        val after = (if (reachable != null && reachable > now) reachable else now).plusMillis((leadIn * 1000).toLong())
         var earlier: Instant? = null
         var gain: Int? = null
         board.earlierThanPlanned(after)?.let { e ->
-            val g = board.arrivalMinutes(e)
-            if (g != null && g < 0) {
+            // Worth running for only when it gets there over half a minute sooner, counted as iOS counts it.
+            val g = board.arrivalDifference(e)
+            if (g != null && g < -30) {
                 earlier = e.expected
-                gain = -g
+                gain = signedMinutes(-g)
             }
         }
         var next: Instant? = null
         var cost: Int? = null
         board.nextAfterPlanned?.let { n ->
-            board.arrivalMinutes(n)?.let { c ->
-                next = n.expected
-                cost = c
+            // A cost only when the next gets there over half a minute later: never "0 min later", and
+            // never a later train that gets there sooner called a cost.
+            board.arrivalDifference(n)?.let { c ->
+                if (c >= 30) {
+                    next = n.expected
+                    cost = signedMinutes(c)
+                }
             }
         }
         if (late == null && earlier == null && next == null) return null

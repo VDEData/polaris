@@ -48,6 +48,30 @@ class SectionNoticeTest {
         },
     )
 
+    /** A Central status with one named stretch, and what TfL says of the rest of the line. */
+    private fun central(rest: String): NetworkStatus {
+        val words = "Central Line: Severe delays between White City and Ealing Broadway due to a signal failure. $rest"
+        val lines = mutableListOf(NetworkStatus.Line("Central", "central", 6, "Severe Delays", words, false, emptyList()))
+        if (rest.startsWith("MINOR")) lines += NetworkStatus.Line("Central", "central", 9, "Minor Delays", words, false, emptyList())
+        return NetworkStatus(lines, emptyList())
+    }
+
+    /** Inside White City to Ealing Broadway without calling at either end: it can't be placed, so the stretch is told. */
+    private val insideTheStretch get() = ride("Central", "North Acton", "West Acton")
+
+    @Test fun aRideTheStretchMayHoldKeepsItsStatusNamed() {
+        val notices = central("MINOR DELAYS on the rest of the line.").notices(insideTheStretch)
+        assertEquals(listOf("Severe delays on the Central"), notices.map { it.title })
+        assertEquals(ServiceNotice.Severity.delays, notices.first().severity)
+        assertEquals("White City to Ealing Broadway", notices.first().section)
+    }
+
+    @Test fun aRideTheStretchMayHoldKeepsItsStatusWhenTheRestRunsWell() {
+        val notices = central("GOOD SERVICE on the rest of the line.").notices(insideTheStretch)
+        assertEquals(listOf("Severe delays on the Central"), notices.map { it.title })
+        assertEquals("White City to Ealing Broadway", notices.first().section)
+    }
+
     @Test fun readsEachPartOfTheMessage() {
         val clauses = NetworkStatus.clauses(centralWords)
         val severe = clauses.first { it.status == "severe delays" }
@@ -78,15 +102,16 @@ class SectionNoticeTest {
         assertEquals(ServiceNotice.Severity.delays, notices.first().severity)
     }
 
-    @Test fun aRideOnTheRestOfTheLineGetsTheMinorStatusAlone() {
+    /** Victoria to Tower Hill calls at neither end: unplaceable without station order, so the severe status, named. */
+    @Test fun aRideThatCantBePlacedGetsTheWorstStatusWithItsStretch() {
         val east = ride(
             "District", "Victoria", "Tower Hill",
             listOf("St. James's Park", "Westminster", "Embankment", "Temple", "Blackfriars", "Mansion House", "Cannon Street", "Monument"), districtWeek,
         )
         val notices = week().notices(east)
-        assertEquals(listOf("Minor delays on the District"), notices.map { it.title })
-        assertEquals(ServiceNotice.Severity.minor, notices.first().severity)
-        assertNull(notices.first().section)
+        assertEquals(listOf("Severe delays on the District"), notices.map { it.title })
+        assertEquals(ServiceNotice.Severity.delays, notices.first().severity)
+        assertEquals("Earl's Court to Edgware Road", notices.first().section)
     }
 
     @Test fun theCriticsCentralRidesEachGetOneStatus() {
@@ -108,9 +133,10 @@ class SectionNoticeTest {
             ride("Central", "Liverpool Street", "Notting Hill Gate", listOf("Bank", "St. Paul's", "Chancery Lane", "Holborn")),
             ride("Central", "Holborn", "Liverpool Street", listOf("Chancery Lane", "St. Paul's", "Bank")),
         )) {
+            // Touching no end of either severe stretch, each can't be placed: the worst status once, named.
             val notices = central.notices(leg)
-            assertEquals(listOf("Minor delays on the Central"), notices.map { it.title }, leg.fromName)
-            assertTrue(notices.all { it.severity == ServiceNotice.Severity.minor })
+            assertEquals(listOf("Severe delays on the Central"), notices.map { it.title }, leg.fromName)
+            assertEquals("White City to Ealing Broadway / West Ruislip and Leytonstone to Epping / Hainault", notices.first().section, leg.fromName)
         }
         // Passing an end mid-ride rides part of the stretch; so does starting at one end.
         assertEquals(
@@ -123,9 +149,11 @@ class SectionNoticeTest {
         )
     }
 
-    @Test fun aMinorStretchElsewhereIsntOnThisRide() {
+    @Test fun aMinorStretchTheRideMayBeOnIsToldWithItsStretch() {
         val status = NetworkStatus.parse(Fixtures.bytes("tfl-line-status.json"), Fixtures.bytes("tfl-stop-disruptions.json"))
-        assertTrue(status.notices(ride("Jubilee", "London Bridge", "Canary Wharf", listOf("Bermondsey", "Canada Water"))).isEmpty())
+        val south = status.notices(ride("Jubilee", "London Bridge", "Canary Wharf", listOf("Bermondsey", "Canada Water")))
+        assertEquals(listOf("Minor delays on the Jubilee"), south.map { it.title })
+        assertEquals("Wembley Park to Stanmore", south.first().section)
         val north = status.notices(
             ride(
                 "Jubilee", "Baker Street", "Stanmore",
@@ -148,7 +176,11 @@ class SectionNoticeTest {
                 ride("Northern", "Euston", "Waterloo", listOf("Warren Street", "Goodge Street", "Tottenham Court Road", "Leicester Square", "Charing Cross", "Embankment")),
             ).size,
         )
-        assertTrue(status.notices(ride("Northern", "Euston", "Moorgate", listOf("King's Cross St. Pancras", "Angel", "Old Street"))).isEmpty())
+        // The Bank branch touches no end of it: it can't be placed, so it is told, the stretch named.
+        assertEquals(
+            listOf("Camden Town to Kennington"),
+            status.notices(ride("Northern", "Euston", "Moorgate", listOf("King's Cross St. Pancras", "Angel", "Old Street"))).map { it.section },
+        )
     }
 
     @Test fun aClosureTheStationsListIsntOnARideElsewhereOnTheLine() {

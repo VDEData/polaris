@@ -129,6 +129,62 @@ class DepartureTest {
         assertNull(later.earlier)
     }
 
+    @Test fun aTrainLeavingJustAsYouGetThereIsntOffered() {
+        val board = board()
+        val earlier = board.departures.first { it.expected == iso("2026-10-31T18:05:00Z") }
+        // At the stop the second it leaves: out, as iOS's canReach has it.
+        assertNull(board.earlierThanPlanned(earlier.expected))
+        assertNull(assertIs<Strip.Verdict.Plain>(Strip.verdict(board, iso("2026-10-31T18:00:00Z"), reachable = earlier.expected)).earlier)
+        // A second earlier, it's offered.
+        assertEquals(earlier.expected,
+            assertIs<Strip.Verdict.Plain>(Strip.verdict(board, iso("2026-10-31T18:00:00Z"), reachable = earlier.expected.minusSeconds(1))).earlier)
+    }
+
+    @Test fun theWalkToTheStopCountsAgainstAnEarlierTrain() {
+        val board = board()
+        val at = iso("2026-10-31T18:00:00Z")
+        // Three minutes away at six, the 18:05 can be made; six minutes away, it can't.
+        assertEquals(iso("2026-10-31T18:05:00Z"), assertIs<Strip.Verdict.Plain>(Strip.verdict(board, at, leadIn = 180.0)).earlier)
+        assertNull(assertIs<Strip.Verdict.Plain>(Strip.verdict(board, at, leadIn = 360.0)).earlier)
+        // A change and a walk: from when the ride before gets in.
+        assertNull(assertIs<Strip.Verdict.Plain>(Strip.verdict(board, at, reachable = iso("2026-10-31T18:03:00Z"), leadIn = 180.0)).earlier)
+    }
+
+    /** The fixture's board with one departure's arrival at Bank moved to [arrival]. */
+    private fun boardWith(board: DepartureBoard, id: String, arrival: Instant) =
+        board.copy(departures = board.departures.map { if (it.id == id) it.copy(arrivalThere = arrival) else it })
+
+    @Test fun runningIsWorthItOnlyForMoreThanHalfAMinuteRoundedAsOnIOS() {
+        val base = board()
+        val planned = base.planned!!
+        val mine = planned.arrivalThere!!
+        val earlier = base.earlierThanPlanned(iso("2026-10-31T18:00:00Z"))!!
+        val at = iso("2026-10-31T18:00:00Z")
+        // 20 s sooner: not worth running for.
+        assertNull(assertIs<Strip.Verdict.Plain>(Strip.verdict(boardWith(base, earlier.id, mine.minusSeconds(20)), at)).earlier)
+        // 100 s sooner is 2 min, as iOS rounds it, whatever the two clocks show.
+        val gain = assertIs<Strip.Verdict.Plain>(Strip.verdict(boardWith(base, earlier.id, mine.minusSeconds(100)), at))
+        assertEquals(earlier.expected, gain.earlier)
+        assertEquals(2, gain.gain)
+    }
+
+    @Test fun missingItCostsNothingWhenTheNextGetsThereAsSoon() {
+        val base = board()
+        val mine = base.planned!!.arrivalThere!!
+        val next = base.nextAfterPlanned!!
+        val at = iso("2026-10-31T18:00:00Z")
+        // Within half a minute of yours, or sooner: never "0 min later" or "-2 min later".
+        for (seconds in listOf(20L, 0L, -120L)) {
+            val board = boardWith(base, next.id, mine.plusSeconds(seconds))
+            assertEquals(next.id, board.nextAfterPlanned?.id)
+            val verdict = Strip.verdict(board, at) as? Strip.Verdict.Plain
+            assertNull(verdict?.cost, "$seconds s")
+            assertNull(verdict?.next, "$seconds s")
+        }
+        // 100 s later is 2 min, rounded as on iOS.
+        assertEquals(2, assertIs<Strip.Verdict.Plain>(Strip.verdict(boardWith(base, next.id, mine.plusSeconds(100)), at)).cost)
+    }
+
     @Test fun aCancelledTrainIsSaidFirst() {
         val board = board()
         val cancelled = board.copy(departures = board.departures.map { if (it.id == board.plannedId) it.copy(isCancelled = true) else it })

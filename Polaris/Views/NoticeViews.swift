@@ -15,9 +15,16 @@ enum Notices {
         if Demo.addsNotices, !ranked.top.isEmpty { all += Demo.notices }
         #endif
         let said = ranked.top.compactMap { $0.journey.notRunning ?? $0.journey.worstNotice }
-        return shown(all).filter { notice in
-            !said.contains { key($0) == key(notice) && $0.title == notice.title }
-        }
+        return shown(all, besides: said)
+    }
+
+    /// The banner's rows, leaving out what the cards on show already say.
+    /// A card's notice is said there, its stretch with it; another route's stretch of the same
+    /// message is not, so it keeps a row of its own.
+    static func shown(_ all: [ServiceNotice], besides said: [ServiceNotice]) -> [ServiceNotice] {
+        shown(all.filter { notice in
+            !said.contains { key($0) == key(notice) && $0.title == notice.title && $0.section == notice.section }
+        })
     }
 
     /// One row per message, worst first. TfL's words about a line or a closure reach every ride
@@ -136,6 +143,10 @@ struct NoticeList: View {
         return title
     }
 
+    /// Whether an opened row shows TfL's words whole without a tap: when it is the only notice, and
+    /// at the largest text sizes. Several at the default sizes keep three lines each, and a tap.
+    static func wordsInFull(count: Int, accessibilitySize: Bool) -> Bool { count == 1 || accessibilitySize }
+
     /// What the opened row says under its title: TfL's words, or that TfL said no more.
     static func words(_ notice: ServiceNotice) -> String {
         notice.detail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "TfL gave no more detail than this."
@@ -237,8 +248,10 @@ struct NoticeList: View {
 
     private func row(_ notice: ServiceNotice) -> some View {
         let key = Notices.key(notice)
-        let expanded = open.contains(key)
+        let full = Self.wordsInFull(count: notices.count, accessibilitySize: typeSize.isAccessibilitySize)
+        let expanded = full || open.contains(key)
         return Button {
+            guard !full else { return }
             withAnimation(.snappy) { if expanded { open.remove(key) } else { open.insert(key) } }
         } label: {
             Group {
@@ -273,7 +286,7 @@ struct NoticeList: View {
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .accessibilityHint(expanded ? "Shows less" : "Shows TfL's whole notice")
+        .accessibilityHint(full ? "" : expanded ? "Shows less" : "Shows TfL's whole notice")
     }
 }
 

@@ -2682,7 +2682,13 @@
               "to": "Canary Wharf"
             }
           ],
-          "notices": [],
+          "notices": [
+            {
+              "leg": 3,
+              "severity": "minor",
+              "title": "Minor delays on the Jubilee"
+            }
+          ],
           "signature": "rail:northern>rail:jubilee",
           "sources": [
             "tfl:Fastest"

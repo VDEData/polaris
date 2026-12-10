@@ -65,15 +65,17 @@ struct SectionNoticeTests {
         #expect(notices.first?.severity == .delays)
     }
 
-    @Test func aRideOnTheRestOfTheLineGetsTheMinorStatusAlone() throws {
+    @Test func aRideThatCantBePlacedGetsTheWorstStatusWithItsStretch() throws {
+        // Victoria to Tower Hill calls at neither Earl's Court nor Edgware Road. Without the line's
+        // station order that looks the same as a ride inside the stretch: the severe status, named.
         let status = try Self.week()
         let east = Self.ride("District", from: "Victoria", to: "Tower Hill",
                              via: ["St. James's Park", "Westminster", "Embankment", "Temple", "Blackfriars", "Mansion House",
                                    "Cannon Street", "Monument"], at: Self.districtWeek)
         let notices = status.notices(for: east)
-        #expect(notices.map(\.title) == ["Minor delays on the District"])
-        #expect(notices.first?.severity == .minor)
-        #expect(notices.first?.section == nil)
+        #expect(notices.map(\.title) == ["Severe delays on the District"])
+        #expect(notices.first?.severity == .delays)
+        #expect(notices.first?.section == "Earl's Court to Edgware Road")
     }
 
     @Test func theCriticsCentralRidesEachGetOneStatus() {
@@ -86,13 +88,15 @@ struct SectionNoticeTests {
         #expect(ealing.count == 1)
         #expect(ealing.first?.severity == .delays)
         #expect(ealing.first?.section == "Ealing Broadway to White City")
-        // Bond Street to Notting Hill Gate, Liverpool Street westward and Holborn eastward: the rest.
+        // Bond Street to Notting Hill Gate, Liverpool Street westward and Holborn eastward touch no end
+        // of either severe stretch. They can't be placed without station order, so each gets the
+        // worst status once, the stretches named, rather than a milder one that may not be theirs.
         for leg in [Self.ride("Central", from: "Bond Street", to: "Notting Hill Gate", via: ["Marble Arch", "Lancaster Gate", "Queensway"]),
                     Self.ride("Central", from: "Liverpool Street", to: "Notting Hill Gate", via: ["Bank", "St. Paul's", "Chancery Lane", "Holborn"]),
                     Self.ride("Central", from: "Holborn", to: "Liverpool Street", via: ["Chancery Lane", "St. Paul's", "Bank"])] {
             let notices = status.notices(for: leg)
-            #expect(notices.map(\.title) == ["Minor delays on the Central"], "\(leg.fromName)")
-            #expect(notices.allSatisfy { $0.severity == .minor })
+            #expect(notices.map(\.title) == ["Severe delays on the Central"], "\(leg.fromName)")
+            #expect(notices.first?.section == "White City to Ealing Broadway / West Ruislip and Leytonstone to Epping / Hainault", "\(leg.fromName)")
         }
         // Passing an end mid-ride rides part of the stretch; so does starting at one end.
         #expect(status.notices(for: Self.ride("Central", from: "Stratford", to: "Woodford", via: ["Leyton", "Leytonstone", "Snaresbrook",
@@ -101,17 +105,48 @@ struct SectionNoticeTests {
                                                                                                    "Northolt", "Greenford", "Perivale"])).first?.severity == .delays)
     }
 
-    @Test func aMinorStretchElsewhereIsntOnThisRide() throws {
+    @Test func aMinorStretchTheRideMayBeOnIsToldWithItsStretch() throws {
         // "Minor delays between Wembley Park and Stanmore … GOOD SERVICE on the rest of the line."
         let status = try DisruptionTests.status()
-        #expect(status.notices(for: Self.ride("Jubilee", from: "London Bridge", to: "Canary Wharf",
-                                              via: ["Bermondsey", "Canada Water"])).isEmpty)
+        let south = status.notices(for: Self.ride("Jubilee", from: "London Bridge", to: "Canary Wharf",
+                                                  via: ["Bermondsey", "Canada Water"]))
+        #expect(south.map(\.title) == ["Minor delays on the Jubilee"])
+        #expect(south.first?.section == "Wembley Park to Stanmore")
         let north = status.notices(for: Self.ride("Jubilee", from: "Baker Street", to: "Stanmore",
                                                   via: ["St. John's Wood", "Swiss Cottage", "Finchley Road", "West Hampstead", "Kilburn",
                                                         "Willesden Green", "Dollis Hill", "Neasden", "Wembley Park", "Kingsbury",
                                                         "Queensbury", "Canons Park"]))
         #expect(north.map(\.title) == ["Minor delays on the Jubilee"])
         #expect(north.first?.section == "Wembley Park to Stanmore")
+    }
+
+    /// A Central status with one named stretch, and what TfL says of the rest of the line.
+    static func central(rest: String) -> NetworkStatus {
+        let words = "Central Line: Severe delays between White City and Ealing Broadway due to a signal failure. \(rest)"
+        var lines: [NetworkStatus.Line] = [.init(name: "Central", key: "central", severity: 6, summary: "Severe Delays", reason: words,
+                                                 isNationalRail: false, periods: [])]
+        if rest.hasPrefix("MINOR") {
+            lines.append(.init(name: "Central", key: "central", severity: 9, summary: "Minor Delays", reason: words,
+                               isNationalRail: false, periods: []))
+        }
+        return NetworkStatus(lines: lines, stops: [])
+    }
+
+    /// North Acton to West Acton calls at neither end of White City to Ealing Broadway, yet sits
+    /// inside it. Without the line's station order a ride can't be placed, so the stretch is told.
+    static let insideTheStretch = ride("Central", from: "North Acton", to: "West Acton")
+
+    @Test func aRideTheStretchMayHoldKeepsItsStatusNamed() {
+        let notices = Self.central(rest: "MINOR DELAYS on the rest of the line.").notices(for: Self.insideTheStretch)
+        #expect(notices.map(\.title) == ["Severe delays on the Central"])
+        #expect(notices.first?.severity == .delays)
+        #expect(notices.first?.section == "White City to Ealing Broadway")
+    }
+
+    @Test func aRideTheStretchMayHoldKeepsItsStatusWhenTheRestRunsWell() {
+        let notices = Self.central(rest: "GOOD SERVICE on the rest of the line.").notices(for: Self.insideTheStretch)
+        #expect(notices.map(\.title) == ["Severe delays on the Central"])
+        #expect(notices.first?.section == "White City to Ealing Broadway")
     }
 
     @Test func aStretchNamedViaAStationCountsThatStation() {
@@ -121,8 +156,9 @@ struct SectionNoticeTests {
         // Euston to Waterloo goes by Charing Cross, inside the stretch.
         #expect(status.notices(for: Self.ride("Northern", from: "Euston", to: "Waterloo",
             via: ["Warren Street", "Goodge Street", "Tottenham Court Road", "Leicester Square", "Charing Cross", "Embankment"])).count == 1)
-        // The Bank branch doesn't.
-        #expect(status.notices(for: Self.ride("Northern", from: "Euston", to: "Moorgate", via: ["King's Cross St. Pancras", "Angel", "Old Street"])).isEmpty)
+        // The Bank branch touches no end of it: it can't be placed, so it is told, the stretch named.
+        let bank = status.notices(for: Self.ride("Northern", from: "Euston", to: "Moorgate", via: ["King's Cross St. Pancras", "Angel", "Old Street"]))
+        #expect(bank.map(\.section) == ["Camden Town to Kennington"])
     }
 
     // MARK: Closures
@@ -181,6 +217,27 @@ struct SectionNoticeTests {
         #expect(shown.first?.section == "West Ruislip to White City and Ealing Broadway to White City"
             || shown.first?.section == "Ealing Broadway to White City and West Ruislip to White City")
         #expect(shown.last?.title == "Minor delays on the Jubilee")
+    }
+
+    @Test func theOpenedBannerShowsTheWordsInFullForOneNoticeOrBigText() {
+        #expect(NoticeList.wordsInFull(count: 1, accessibilitySize: false))
+        #expect(NoticeList.wordsInFull(count: 3, accessibilitySize: true))
+        #expect(NoticeList.wordsInFull(count: 1, accessibilitySize: true))
+        // Several at the default sizes: three lines each, and a tap for the rest.
+        #expect(!NoticeList.wordsInFull(count: 3, accessibilitySize: false))
+    }
+
+    @Test func theBannerShowsAnotherStretchOfACardsMessage() {
+        let words = Self.centralWords
+        func severe(_ section: String) -> ServiceNotice {
+            ServiceNotice(title: "Severe delays on the Central", detail: words, severity: .delays, source: .tfl, leg: UUID(), section: section)
+        }
+        let card = severe("Ealing Broadway to White City")
+        let below = severe("Leytonstone to Epping")
+        let banner = Notices.shown([card, below], besides: [card])
+        #expect(banner.map(\.section) == ["Leytonstone to Epping"])
+        // The card's own stretch alone: nothing more to say.
+        #expect(Notices.shown([card, card], besides: [card]).isEmpty)
     }
 
     @Test func theBannerOpensToTheOperatorsWords() {
