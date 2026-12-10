@@ -23,6 +23,9 @@ struct ResultsSheet: View {
     @State private var editing: Edit?
     /// Pages under the top one stay alive; only the top one drives the map.
     @State private var isOnTop = false
+    /// Where you were (your last fix) when this list's search started: moving well away from a
+    /// start at your location since then puts the "times have moved on" bar up.
+    @State private var searchedFrom: Coordinate?
     #if DEBUG
     @State private var didDemo = false
     #endif
@@ -48,7 +51,11 @@ struct ResultsSheet: View {
     }
 
     init(query: JourneyQuery) {
-        _query = State(initialValue: query)
+        var trip = query
+        #if DEBUG
+        if TimesDemo.tomorrow, trip.time == .leaveNow { trip.time = .departAt(TimesDemo.tomorrowMorning) }
+        #endif
+        _query = State(initialValue: trip)
         opened = query
     }
 
@@ -56,26 +63,9 @@ struct ResultsSheet: View {
         let ranked = ranked
         let reference = reference(ranked)
         ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                VStack(alignment: .leading, spacing: 8) {
-                    if isTight { compactTripEditor } else { tripEditor }
-                    optionsRow
-                    // While routes fill in, or when a source failed, say so up here.
-                    if statusLeads && !model.alreadyThere { statusLine(ranked) }
-                }
-                if model.alreadyThere { alreadyThereState }
-                // The best route first, then what's reported on these lines folded into one row
-                // (it opens on a tap), then the rest: the best way is always in the first screenful.
-                if let lead = ranked.top.first { routeCard(lead, isLead: true) }
-                let notices = Notices.shown(for: ranked)
-                if !notices.isEmpty { NoticeList(notices: notices) }
-                ForEach(ranked.top.dropFirst()) { routeCard($0, isLead: false) }
-                appleHintIfQuicker(reference)
-                if !ranked.more.isEmpty { moreSection(ranked.more) }
-                if ranked.hidden > 0 { hiddenNote(ranked.hidden, all: ranked.top.isEmpty && ranked.more.isEmpty) }
-                if ranked.top.isEmpty && ranked.hidden == 0 && !isAsking && !model.alreadyThere { emptyState(noneRunning: !ranked.more.isEmpty) }
-                // Settled: how many and from whom, at the foot, with the sources behind it.
-                if !statusLeads && !model.alreadyThere { statusLine(ranked) }
+            // The clock ticks the list (routes gone grey, the bar), never a search.
+            TimelineView(.periodic(from: .now, by: 15)) { context in
+                list(ranked, reference: reference, now: context.date)
             }
             .padding(.horizontal, 16)
             .padding(.bottom, 30)
@@ -83,6 +73,8 @@ struct ResultsSheet: View {
         }
         .scrollIndicators(.hidden)
         .navigationTitle("Routes")
+        // The day, when the trip isn't today's: "Tomorrow, Fri 11 Dec".
+        .navigationSubtitle(query.time == .leaveNow ? "" : RouteOptions.dayHeading(query.time.date, now: .now) ?? "")
         .lowRestBar()
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -111,7 +103,11 @@ struct ResultsSheet: View {
                 if field == .origin { query.origin = place } else { query.destination = place }
             }
         }
-        .refreshable { await search(again: true) }
+        // Pulled: the same trip again, or for a time that has passed, the trip from now (its
+        // change is searched by the task below, once).
+        .refreshable {
+            if RouteOptions.hasPassed(query.time, now: .now) { query.time = .leaveNow } else { await search(again: true) }
+        }
         .task(id: query) { await search() }
         // A route opened with Options up (the panel stays beside the list on the open Duo): the
         // time chosen applies, as closing Options would.
@@ -154,8 +150,91 @@ struct ResultsSheet: View {
             }
             return resolved
         } start: { resolved in
+            searchedFrom = location.last
             model.search(resolved, settings: settings)
         }
+    }
+
+    private func list(_ ranked: JourneyRanker.Ranked, reference: Date?, now: Date) -> some View {
+        let stale = staleness(ranked, now: now)
+        return VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 8) {
+                if isTight { compactTripEditor } else { tripEditor }
+                optionsRow(now: now)
+                // Out of date: first under the options, above the best route.
+                if let stale { staleBar(stale, now: now) }
+                // While routes fill in, or when a source failed, say so up here.
+                if statusLeads && !model.alreadyThere { statusLine(ranked) }
+            }
+            if model.alreadyThere { alreadyThereState }
+            // The best route first, then what's reported on these lines folded into one row
+            // (it opens on a tap), then the rest: the best way is always in the first screenful.
+            if let lead = ranked.top.first { routeCard(lead, isLead: true, now: now) }
+            let notices = Notices.shown(for: ranked)
+            if !notices.isEmpty { NoticeList(notices: notices) }
+            ForEach(ranked.top.dropFirst()) { routeCard($0, isLead: false, now: now) }
+            appleHintIfQuicker(reference)
+            if !ranked.more.isEmpty { moreSection(ranked.more, now: now) }
+            if ranked.hidden > 0 { hiddenNote(ranked.hidden, all: ranked.top.isEmpty && ranked.more.isEmpty) }
+            if ranked.top.isEmpty && ranked.hidden == 0 && !isAsking && !model.alreadyThere { emptyState(noneRunning: !ranked.more.isEmpty) }
+            // Settled: how many and from whom, at the foot, with the sources behind it.
+            if !statusLeads && !model.alreadyThere { statusLine(ranked) }
+        }
+    }
+
+    /// Why the list is out of date, once its search is in: never while asking.
+    private func staleness(_ ranked: JourneyRanker.Ranked, now: Date) -> StaleResults.Reason? {
+        guard !isAsking, !model.alreadyThere else { return nil }
+        return StaleResults.reason(time: query.time, lead: ranked.top.first?.journey, searchedAt: model.searchedAt,
+                                   startsHere: query.origin.isCurrentLocation, searchedFrom: searchedFrom,
+                                   here: location.last, now: now)
+    }
+
+    /// A tap: one search, of the same trip or (its time passed) of the trip from now.
+    private func refresh(_ reason: StaleResults.Reason) {
+        let tapped = StaleResults.refreshed(query, for: reason)
+        if tapped.query != query {
+            query = tapped.query
+        } else if tapped.searchesAgain {
+            Task { await search(again: true) }
+        }
+    }
+
+    /// "Times have moved on", why, and the one button that searches again (the whole row takes
+    /// the tap too). Shaped as the options row is: words, then a bordered capsule.
+    private func staleBar(_ reason: StaleResults.Reason, now: Date) -> some View {
+        let detail = StaleResults.detail(reason, time: query.time, now: now)
+        return HStack(spacing: 12) {
+            Image(systemName: "clock.arrow.circlepath")
+                .font(.title3)
+                .foregroundStyle(Theme.tint)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Times have moved on").font(.subheadline.weight(.semibold))
+                Text(detail)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .accessibilityElement(children: .combine)
+            Spacer(minLength: 8)
+            Button { refresh(reason) } label: {
+                Text(reason == .timePassed ? "Leave now" : "Refresh")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(minHeight: 30)
+            }
+            .buttonStyle(.bordered)
+            .buttonBorderShape(.capsule)
+            .tint(Theme.tint)
+            .fixedSize()
+            .accessibilityHint(reason == .timePassed ? "Searches from now" : "Searches again")
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
+        .contentShape(.rect)
+        .onTapGesture { refresh(reason) }
+        .surface()
     }
 
     /// Asking: the trip changed and its search hasn't started, or sources are still answering.
@@ -305,8 +384,8 @@ struct ResultsSheet: View {
     /// The choices that shape the list, in a line, and the one button that changes them, as Maps
     /// keeps them behind Options. Side by side while they fit; the line above the button where
     /// they don't (large text).
-    private var optionsRow: some View {
-        let summary = RouteOptions.summary(time: query.time, sort: settings.sortOrder, filters: settings.routeFilter.activeCount)
+    private func optionsRow(now: Date) -> some View {
+        let summary = RouteOptions.summary(time: query.time, sort: settings.sortOrder, filters: settings.routeFilter.activeCount, now: now)
         return ViewThatFits(in: .horizontal) {
             HStack(spacing: 8) {
                 optionsSummary(summary).lineLimit(1)
@@ -416,10 +495,10 @@ struct ResultsSheet: View {
     // MARK: Routes
 
     /// One route in its own card, as Maps lists them; the whole card opens the journey.
-    private func routeCard(_ option: RouteOption, isLead: Bool) -> some View {
+    private func routeCard(_ option: RouteOption, isLead: Bool, now: Date) -> some View {
         NavigationLink(value: Page.journey(option.journey, query)) {
             VStack(alignment: .leading, spacing: 0) {
-                RouteRow(option: option, isLead: isLead)
+                RouteRow(option: option, isLead: isLead, now: now)
                 if isLead, showsLeadBoard, let ride = option.journey.transitLegs.first {
                     leadBoard(ride, notRunningShown: option.journey.notRunning != nil)
                 }
@@ -457,7 +536,7 @@ struct ResultsSheet: View {
         .buttonStyle(.plain)
     }
 
-    private func moreSection(_ more: [RouteOption]) -> some View {
+    private func moreSection(_ more: [RouteOption], now: Date) -> some View {
         VStack(spacing: 12) {
             Button {
                 withAnimation(.snappy) { showMore.toggle() }
@@ -473,7 +552,7 @@ struct ResultsSheet: View {
             .buttonStyle(.borderless)
             .tint(Theme.tint)
             if showMore {
-                ForEach(more) { routeCard($0, isLead: false) }
+                ForEach(more) { routeCard($0, isLead: false, now: now) }
             }
         }
     }
@@ -523,11 +602,17 @@ struct ResultsSheet: View {
 struct RouteRow: View {
     var option: RouteOption
     var isLead: Bool
+    /// The clock the card is read against: what's gone and what "leave" says.
+    var now: Date = .now
     @Environment(\.dynamicTypeSize) private var typeSize
 
     private var journey: Journey { option.journey }
     /// TfL says a ride on this route has no service: no delta, no boarding time, the reason instead.
     private var notRunning: ServiceNotice? { journey.notRunning }
+    /// Too late to set off on it: greyed, and it says when it was due instead of where to board.
+    private var isGone: Bool { notRunning == nil && StaleResults.isGone(journey, now: now) }
+    /// Later departures of the same route that haven't gone.
+    private var laterDepartures: [Date] { StaleResults.stillToCome(option.otherDepartures, now: now) }
     /// "+6 min, Central delays": how much later than the quickest, and why it's where it is.
     private var delta: String? { notRunning == nil ? option.note : nil }
 
@@ -596,7 +681,12 @@ struct RouteRow: View {
                 NoticeLabel(notice: notice)
             }
 
-            if notRunning == nil, let boarding {
+            if isGone {
+                Label(JourneySheet.leaveText(journey, now: now), systemImage: "clock.badge.xmark")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+            } else if notRunning == nil, let boarding {
                 Label(boarding, systemImage: "figure.walk.departure")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
@@ -625,14 +715,16 @@ struct RouteRow: View {
                 }
             }
 
-            if !option.otherDepartures.isEmpty {
-                Text("Or leave at \(option.otherDepartures.prefix(3).map(\.clock).formatted(.list(type: .or)))")
+            if !laterDepartures.isEmpty {
+                Text("Or leave at \(laterDepartures.prefix(3).map(\.clock).formatted(.list(type: .or)))")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 14)
+        // Gone: greyed as Go greys a step done, still there to open.
+        .opacity(isGone ? 0.45 : 1)
         .contentShape(.rect)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(spoken)
@@ -701,8 +793,11 @@ struct RouteRow: View {
         if let notRunning {
             return ["Not running", notRunning.reason(firstSentence: true), journey.duration.minutesText, lines, details].joined(separator: ", ")
         }
-        return [isLead ? "Best route" : nil, journey.worstNotice?.title, journey.duration.minutesText, option.spokenNote,
-                "leave \(journey.departure.clock), arrive \(journey.arrival.clock)", lines, boarding, details, journey.isRealtime ? "live times" : nil]
+        // When to set off, from the clock: "Leave in 3 min", "Was due to leave at 13:04".
+        let leave = JourneySheet.leaveText(journey, now: now)
+        return [isGone ? "Gone" : nil, isLead ? "Best route" : nil, journey.worstNotice?.title, journey.duration.minutesText, option.spokenNote,
+                "\(leave), arrive \(journey.arrival.clock)", lines, isGone ? nil : boarding, details,
+                journey.isRealtime ? "live times" : nil]
             .compactMap { $0 }.joined(separator: ", ")
     }
 }

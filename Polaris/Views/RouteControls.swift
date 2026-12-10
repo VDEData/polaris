@@ -4,19 +4,84 @@ import SwiftUI
 /// button: the time always, then the sort and the filters only when they aren't the usual.
 enum RouteOptions {
     /// "Leave now", "Arrive by 10:31 · Fastest first · 2 filters".
-    static func summary(time: TimeMode, sort: SortOrder, filters: Int) -> String {
-        var parts = [timeLabel(time)]
+    static func summary(time: TimeMode, sort: SortOrder, filters: Int, now: Date = .now, calendar: Calendar = .current) -> String {
+        var parts = [timeLabel(time, now: now, calendar: calendar)]
         if sort != .best { parts.append("\(sort.label) first") }
         if filters > 0 { parts.append(filters == 1 ? "1 filter" : "\(filters) filters") }
         return parts.joined(separator: " · ")
     }
 
-    static func timeLabel(_ time: TimeMode) -> String {
+    /// "Depart 18:00", "Arrive by 09:00 tomorrow", "Depart 09:00 Sat 12 Dec": the day whenever it
+    /// isn't today.
+    static func timeLabel(_ time: TimeMode, now: Date = .now, calendar: Calendar = .current) -> String {
+        let words: String, date: Date
         switch time {
-        case .leaveNow: "Leave now"
-        case .departAt(let date): "Depart \(date.clock)"
-        case .arriveBy(let date): "Arrive by \(date.clock)"
+        case .leaveNow: return "Leave now"
+        case .departAt(let at): (words, date) = ("Depart", at)
+        case .arriveBy(let at): (words, date) = ("Arrive by", at)
         }
+        return [words, date.clock, day(date, now: now, calendar: calendar)].compactMap { $0 }.joined(separator: " ")
+    }
+
+    /// A depart-at time gone by less than this runs as set: it's as good as leaving now, and the
+    /// routes already gone show greyed. An arrival time that has passed never runs.
+    static let departGrace: TimeInterval = 10 * 60
+
+    /// The earliest the time can be set to: the start of today, so an hour earlier today is never
+    /// refused (a refused hour kept its minutes: 09:00 typed at 14:08 became 14:00). No earlier day.
+    static func earliest(now: Date, calendar: Calendar = .current) -> Date {
+        calendar.startOfDay(for: now)
+    }
+
+    /// The trip's own time has gone by: a departure more than `departGrace` ago, an arrival at or
+    /// before now.
+    static func hasPassed(_ time: TimeMode, now: Date) -> Bool {
+        switch time {
+        case .leaveNow: false
+        case .departAt(let date): date < now.addingTimeInterval(-departGrace)
+        case .arriveBy(let date): date <= now
+        }
+    }
+
+    /// The time as Options applies it: one that has passed today moves to the same time tomorrow
+    /// (`passedNote` says so while it's set, and every label then says "tomorrow").
+    static func settled(_ time: TimeMode, now: Date, calendar: Calendar = .current) -> TimeMode {
+        var time = time
+        for _ in 0..<7 where hasPassed(time, now: now) {
+            guard let later = calendar.date(byAdding: .day, value: 1, to: time.date) else { break }
+            time = RouteOptions.TimeKind(time).time(at: later)
+        }
+        return time
+    }
+
+    /// "09:00 has passed today, so this plans for tomorrow, Fri 11 Dec": said under the time while
+    /// it's set to one that will move. Nil while it won't.
+    static func passedNote(_ time: TimeMode, now: Date, calendar: Calendar = .current) -> String? {
+        let settled = settled(time, now: now, calendar: calendar)
+        guard settled != time, let day = day(settled.date, now: now, calendar: calendar) else { return nil }
+        let date = calendar.isDate(settled.date, inSameDayAs: calendar.date(byAdding: .day, value: 1, to: now) ?? now)
+            ? ", \(dateWords(settled.date))" : ""
+        return "\(time.date.clock) has passed today, so this plans for \(day)\(date)"
+    }
+
+    /// The day a time is on when it isn't today: "tomorrow", "Sat 12 Dec".
+    static func day(_ date: Date, now: Date, calendar: Calendar = .current) -> String? {
+        if calendar.isDate(date, inSameDayAs: now) { return nil }
+        if let tomorrow = calendar.date(byAdding: .day, value: 1, to: now), calendar.isDate(date, inSameDayAs: tomorrow) {
+            return "tomorrow"
+        }
+        return dateWords(date)
+    }
+
+    /// The day in full for a heading, when it isn't today: "Tomorrow, Fri 11 Dec", "Sat 12 Dec".
+    static func dayHeading(_ date: Date, now: Date, calendar: Calendar = .current) -> String? {
+        guard let day = day(date, now: now, calendar: calendar) else { return nil }
+        return day == "tomorrow" ? "Tomorrow, \(dateWords(date))" : day
+    }
+
+    /// "Sat 12 Dec".
+    static func dateWords(_ date: Date) -> String {
+        date.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated))
     }
 
     /// The three ways to set the time, as the segmented control offers them.
@@ -64,17 +129,31 @@ final class RouteOptionsModel {
         time == .leaveNow && settings.sortOrder == .best && settings.routeFilter.activeCount == 0
     }
 
+    /// The trip's time when Options opened: left as it was, it applies as it was, even if it has
+    /// passed since (the routes page says so), rather than moving to tomorrow unasked.
+    private var opened: TimeMode = .leaveNow
+
     /// Options opens on the trip's time. Asked again while it's up (its button stays tappable
-    /// beside the panel on the open Duo), it keeps what's on the wheel.
+    /// beside the panel on the open Duo), it keeps what's set.
     func show(current: TimeMode) {
         guard !isShowing else { return }
         time = current
+        opened = current
         isShowing = true
     }
 
-    /// Switching to Depart at or Arrive by keeps a time already on the wheel, or starts from now.
+    /// Switching to Depart at or Arrive by keeps a time already set. From Leave now, Depart at
+    /// starts now and Arrive by an hour ahead, on the next five minutes: an arrival now has
+    /// already passed.
     func pick(_ kind: RouteOptions.TimeKind, now: Date = .now) {
-        time = kind.time(at: time == .leaveNow ? now : time.date)
+        guard time == .leaveNow else {
+            time = kind.time(at: time.date)
+            return
+        }
+        let start = kind == .arrive
+            ? Date(timeIntervalSinceReferenceDate: (now.addingTimeInterval(3600).timeIntervalSinceReferenceDate / 300).rounded(.up) * 300)
+            : now
+        time = kind.time(at: start)
     }
 
     /// The wheel moved: the same kind, at the new time. Leave now has no wheel.
@@ -91,14 +170,16 @@ final class RouteOptionsModel {
     }
 
     /// Options closed (Done, swiped down, the panel closed) or a route opened over it: the time
-    /// applies to the trip if it changed, once. When the routes page itself has gone (Back), it
+    /// applies to the trip if it changed, once; set to one that has passed today, it applies as
+    /// tomorrow's (`RouteOptions.settled`). When the routes page itself has gone (Back), it
     /// doesn't: nothing is searched for a page no one will see. True when the trip changed.
     @discardableResult
-    func dismissed(pageStays: Bool, applyingTo query: inout JourneyQuery) -> Bool {
+    func dismissed(pageStays: Bool, applyingTo query: inout JourneyQuery, now: Date = .now) -> Bool {
         guard isShowing else { return false }
         isShowing = false
-        guard pageStays, time != query.time else { return false }
-        query.time = time
+        let applied = time == opened ? time : RouteOptions.settled(time, now: now)
+        guard pageStays, applied != query.time else { return false }
+        query.time = applied
         return true
     }
 }
@@ -126,12 +207,18 @@ struct RouteOptionsSheet: View {
                     .modifier(SegmentedUnlessLarge())
                     .labelsHidden()
                     if model.kind != .now {
+                        // The day and the time as buttons, as the alert editor's times are: a
+                        // wheel here turned under a swipe meant for the sheet (Thu 10 Dec became
+                        // Sat 26 Dec). From the start of today, so no hour today is refused.
                         DatePicker(model.kind == .depart ? "Depart at" : "Arrive by",
                                    selection: Binding { model.time.date } set: { model.setDate($0) },
-                                   in: Date.now.addingTimeInterval(-3600)...)
-                            .datePickerStyle(.wheel)
-                            .labelsHidden()
-                            .frame(maxWidth: .infinity)
+                                   in: RouteOptions.earliest(now: .now)...)
+                            .datePickerStyle(.compact)
+                        if let note = RouteOptions.passedNote(model.time, now: .now) {
+                            Label(note, systemImage: "calendar.badge.clock")
+                                .font(.footnote)
+                                .foregroundStyle(Theme.ink)
+                        }
                     }
                     Picker("Sort by", selection: $settings.sortOrder) {
                         ForEach(SortOrder.allCases) { Text($0.label).tag($0) }
