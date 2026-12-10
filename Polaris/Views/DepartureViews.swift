@@ -5,8 +5,12 @@ import SwiftUI
 struct DepartureStrip: View {
     var leg: Leg
     var state: Loadable<DepartureBoard>?
-    /// When you can be at this stop at the soonest: after the ride before, for a change.
+    /// When you can be at this stop at the soonest: after the ride before, for a change. With a
+    /// lead-in, the time it can't be before (`Reach.notBefore`).
     var reachable: Date?
+    /// Time on foot still to come before the stop, for a first ride: the walk there. Added to
+    /// the later of now and `reachable` against the strip's own clock, so it moves with the minutes.
+    var leadIn: TimeInterval = 0
     /// Ends with "All departures from …", for a strip that opens the board.
     var linksToBoard = true
     /// The page above already says the planned train isn't running.
@@ -100,7 +104,7 @@ struct DepartureStrip: View {
                     // A planned train TfL says isn't running isn't yours to catch: no highlight.
                     Tick(departure: departure, caption: caption(departure, board: board, now: now),
                          isPlanned: departure.id == board.plannedID && departure.notRunning == nil,
-                         isGone: departure.expected < max(now, reachable ?? now),
+                         isGone: departure.expected < soonest(now),
                          line: mixed ? Self.lineLabel(departure, for: leg) ?? "" : nil)
                 }
             }
@@ -125,6 +129,11 @@ struct DepartureStrip: View {
         let difference = board.arrivalDifference(departure)
             ?? departure.expected.timeIntervalSince(leg.departure)
         return abs(difference) < 30 ? "same" : difference.signedMinutesText
+    }
+
+    /// When you can be at the stop at the soonest, as of `now`.
+    private func soonest(_ now: Date) -> Date {
+        Reach(notBefore: reachable, leadIn: leadIn).earliest(at: now)
     }
 
     /// The cost of missing it, or the reward for running.
@@ -158,7 +167,7 @@ struct DepartureStrip: View {
             parts.append("Your \(routeTime) shows here as \(planned.expected.clock).")
         }
         if planned.isLate { parts.append("Running \(Int(planned.delay / 60)) min late.") }
-        if let earlier = board.earlierThanPlanned(after: max(now, reachable ?? now)), isShown(earlier),
+        if let earlier = board.earlierThanPlanned(after: soonest(now)), isShown(earlier),
            let gain = board.arrivalDifference(earlier), gain < -30 {
             parts.append("Make the \(train(earlier)) and you reach \(there) \(Int((-gain / 60).rounded())) min sooner.")
         }
@@ -168,6 +177,14 @@ struct DepartureStrip: View {
                 : "Miss it and you reach \(there) \(minutes) min later.")
         }
         return parts.isEmpty ? nil : (parts.joined(separator: " "), planned.isLate)
+    }
+}
+
+extension DepartureStrip {
+    /// A strip that knows when you can be at the stop (`Reach.forRide`).
+    init(leg: Leg, state: Loadable<DepartureBoard>?, reach: Reach, linksToBoard: Bool = true, notRunningShown: Bool = false) {
+        self.init(leg: leg, state: state, reachable: reach.notBefore, leadIn: reach.leadIn,
+                  linksToBoard: linksToBoard, notRunningShown: notRunningShown)
     }
 }
 

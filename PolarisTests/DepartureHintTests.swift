@@ -69,6 +69,86 @@ import Testing
         #expect(!text.contains("Make the"), "\(text)")
     }
 
+    // MARK: When you can be there
+
+    static func at(_ clock: String) -> Date { Time.iso("2026-10-31T\(clock):00Z")! }
+
+    /// Walk 18:00 to 18:04, the Northern 18:05 to 18:14, walk 18:14 to 18:17, the Circle 18:20.
+    static func twoRides() -> Journey {
+        func walk(_ from: String, _ to: String) -> Leg {
+            Leg(mode: .walk, fromName: "", toName: "", departure: at(from), arrival: at(to))
+        }
+        func ride(_ line: String, _ from: String, _ to: String) -> Leg {
+            Leg(mode: .tube, line: line, fromName: "", toName: "", departure: at(from), arrival: at(to))
+        }
+        let legs = [walk("18:00", "18:04"), ride("Northern", "18:05", "18:14"), walk("18:14", "18:17"), ride("Circle", "18:20", "18:27")]
+        return Journey(departure: at("18:00"), arrival: at("18:27"), legs: legs, sources: [SourceTag(provider: .tfl, variant: "Fastest")])
+    }
+
+    @Test func aChangeIsReachedOnceTheRideBeforeIsInAndTheWalkDone() {
+        let journey = Self.twoRides()
+        let reach = Reach.forRide(3, of: journey, leaving: .leaveNow)
+        #expect(reach == Reach(notBefore: Self.at("18:17"), leadIn: 0))
+        #expect(reach.earliest(at: Self.at("18:10")) == Self.at("18:17"))
+        // Already there: now.
+        #expect(reach.earliest(at: Self.at("18:19")) == Self.at("18:19"))
+        // A leave time doesn't move a change.
+        #expect(Reach.forRide(3, of: journey, leaving: .departAt(Self.at("18:30"))) == reach)
+    }
+
+    @Test func aFirstRideIsReachedAWalkFromNowAndMovesWithTheClock() {
+        let journey = Self.twoRides()
+        let reach = Reach.forRide(1, of: journey, leaving: .leaveNow)
+        #expect(reach == Reach(notBefore: nil, leadIn: 4 * 60))
+        #expect(reach.earliest(at: Self.at("17:58")) == Self.at("18:02"))
+        #expect(reach.earliest(at: Self.at("18:03")) == Self.at("18:07"))
+        // Arriving by a time says nothing about when you set off.
+        #expect(Reach.forRide(1, of: journey, leaving: .arriveBy(Self.at("19:00"))) == reach)
+    }
+
+    @Test func aFirstRideWithALeaveTimeIsReachedAWalkFromThen() {
+        let journey = Self.twoRides()
+        let reach = Reach.forRide(1, of: journey, leaving: .departAt(Self.at("18:30")))
+        #expect(reach == Reach(notBefore: Self.at("18:30"), leadIn: 4 * 60))
+        #expect(reach.earliest(at: Self.at("18:00")) == Self.at("18:34"))
+        // The leave time has passed: a walk from now.
+        #expect(reach.earliest(at: Self.at("18:40")) == Self.at("18:44"))
+    }
+
+    @Test func underWayAFirstRideIsReachedWhenTheWalkThereEnds() {
+        // During Go the journey's times are the trip's as it's going, and the walk may be half done.
+        let journey = Self.twoRides()
+        let reach = Reach.forRide(1, of: journey, leaving: .leaveNow, underWay: true)
+        #expect(reach == Reach(notBefore: Self.at("18:04"), leadIn: 0))
+        #expect(reach.earliest(at: Self.at("18:02")) == Self.at("18:04"))
+        // A change is the same either way.
+        #expect(Reach.forRide(3, of: journey, leaving: .leaveNow, underWay: true) == Reach.forRide(3, of: journey, leaving: .leaveNow))
+    }
+
+    @Test func aRideCanBeNamedByItsLeg() {
+        let journey = Self.twoRides()
+        for index in journey.legs.indices {
+            #expect(Reach.forRide(journey.legs[index], of: journey, leaving: .leaveNow) == Reach.forRide(index, of: journey, leaving: .leaveNow))
+        }
+        // A ride not in the journey: no walk known.
+        let stray = Leg(mode: .bus, line: "25", fromName: "", toName: "", departure: Self.at("18:30"), arrival: Self.at("18:40"))
+        #expect(Reach.forRide(stray, of: journey, leaving: .departAt(Self.at("18:30"))) == Reach(notBefore: Self.at("18:30")))
+    }
+
+    @Test func makeTheEarlierOneOnlyIfTheWalkThereLeavesTimeForIt() throws {
+        let leg = DepartureTests.northernLeg()
+        let board = try DepartureTests.board(leg)
+        func says(leadIn minutes: Double, at now: Date) -> String {
+            DepartureStrip(leg: leg, state: .loaded(board), reach: Reach(leadIn: minutes * 60)).verdict(board, now: now)?.text ?? ""
+        }
+        // Standing at the stop, and three minutes away at six: the 18:05 can be made.
+        #expect(says(leadIn: 0, at: Self.sixPM).contains("Make the 18:05"))
+        #expect(says(leadIn: 3, at: Self.sixPM).contains("Make the 18:05"))
+        // Six minutes away at six, or three minutes away at 18:03: it can't.
+        #expect(!says(leadIn: 6, at: Self.sixPM).contains("Make the"))
+        #expect(!says(leadIn: 3, at: Self.at("18:03")).contains("Make the"))
+    }
+
     // MARK: Yours is the route's train
 
     @Test func yoursAtAnotherMinuteThanTheRouteIsTiedToIt() throws {
