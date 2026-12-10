@@ -177,14 +177,17 @@ final class RouteOptionsModel {
 
     /// Options closed (Done, swiped down, the panel closed) or a route opened over it: the time
     /// applies to the trip if it changed, once; set to one that has passed today, it applies as
-    /// tomorrow's (`RouteOptions.settled`). When the routes page itself has gone (Back), it
-    /// doesn't: nothing is searched for a page no one will see. True when the trip changed.
+    /// tomorrow's (`RouteOptions.settled`). A time left as it opened touches nothing, so a bar tap
+    /// or a pull while the panel was up (wide open) keeps the trip it set. When the routes page
+    /// itself has gone (Back), nothing applies: nothing is searched for a page no one will see.
+    /// True when the trip changed.
     @discardableResult
     func dismissed(pageStays: Bool, applyingTo query: inout JourneyQuery, now: Date = .now) -> Bool {
         guard isShowing else { return false }
         isShowing = false
-        let applied = time == opened ? time : RouteOptions.settled(time, now: now)
-        guard pageStays, applied != query.time else { return false }
+        guard pageStays, time != opened else { return false }
+        let applied = RouteOptions.settled(time, now: now)
+        guard applied != query.time else { return false }
         query.time = applied
         return true
     }

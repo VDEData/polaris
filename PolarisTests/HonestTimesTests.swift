@@ -96,6 +96,25 @@ struct HonestTimesTests {
         #expect(query.time == .departAt(thu(14, 0)))
     }
 
+    @Test func closingOptionsKeepsATapOnTheBar() {
+        // Wide open, the Options panel stays up beside the list. Its time (14:00, passed) is left
+        // alone while the bar is tapped, which plans the trip from now; then the panel closes.
+        let model = RouteOptionsModel(settings: settings())
+        var query = trip(.departAt(thu(14, 0)))
+        model.show(current: query.time)
+        query = StaleResults.refreshed(query, for: .timePassed).query
+        #expect(query.time == .leaveNow)
+        #expect(!model.dismissed(pageStays: true, applyingTo: &query, now: thu(14, 30)), "nothing more to search")
+        #expect(query.time == .leaveNow, "the passed time isn't written back over the tap")
+        // A pull to refresh does the same; a time changed in Options still applies over it.
+        model.show(current: query.time)
+        model.pick(.depart, now: thu(14, 30))
+        model.setDate(thu(16, 0))
+        query.time = .leaveNow
+        #expect(model.dismissed(pageStays: true, applyingTo: &query, now: thu(14, 31)))
+        #expect(query.time == .departAt(thu(16, 0)))
+    }
+
     @Test func optionsLineSaysTheDayWhenItIsntToday() {
         #expect(RouteOptions.summary(time: .arriveBy(thu(9, 0, plusDays: 1)), sort: .best, filters: 0, now: now, calendar: calendar)
                 == "Arrive by 09:00 tomorrow")
