@@ -113,8 +113,10 @@ struct DepartureProvider: Sendable {
             }
             departures.append(departure)
             if sameLine, let line = leg.line {
+                let route = [departure.stopName] + via + [toName]
                 for alert in time.place.alerts ?? [] {
-                    guard let header = alert.headerText, !header.isEmpty, concerns(alert, line: line) else { continue }
+                    guard let header = alert.headerText, !header.isEmpty, concerns(alert, line: line),
+                          !isElsewhere(alert, on: route) else { continue }
                     let item = ServiceAlert(header: header, detail: alert.descriptionText)
                     if !alerts.contains(item) { alerts.append(item) }
                 }
@@ -211,6 +213,16 @@ struct DepartureProvider: Sendable {
         let text = Journey.normalise("\(alert.headerText ?? "") \(alert.descriptionText ?? "")")
         if text.contains(Journey.normalise(line)) { return true }
         return !LineColors.namedLines.contains { text.contains($0) }
+    }
+
+    /// TfL's status for named stretches of a line, none of which this ride reaches, where TfL says
+    /// the rest of the line runs well: the ride is on the rest, so the stretches' status isn't its.
+    /// Without the rest described a ride can't be placed (it may sit inside a stretch), so it stays.
+    static func isElsewhere(_ alert: Response.Alert, on route: [String]) -> Bool {
+        let clauses = NetworkStatus.clauses(alert.descriptionText ?? "")
+        let stretches = clauses.filter { !$0.sections.isEmpty }
+        guard !stretches.isEmpty, clauses.contains(where: { $0.isRest && $0.status == "good service" }) else { return false }
+        return stretches.allSatisfy { NetworkStatus.placement(route, in: $0).placement == .none }
     }
 
     private static func isAlighting(_ stop: Response.Place, for leg: Leg) -> Bool {

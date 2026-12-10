@@ -6,28 +6,82 @@ import SwiftUI
 
 /// Which notices the results page shows.
 enum Notices {
-    /// Everything reported about the lines and stations these routes use, worst first.
+    /// Everything reported about the lines and stations these routes use, worst first, each message
+    /// once. The banner sits among the route cards, each of which says its own worst notice, so
+    /// what a card on show already says isn't said again; what only routes further down meet stays.
     static func shown(for ranked: JourneyRanker.Ranked) -> [ServiceNotice] {
-        var seen = Set<String>()
         var all = (ranked.top + ranked.more).flatMap(\.journey.notices)
         #if DEBUG
         if Demo.addsNotices, !ranked.top.isEmpty { all += Demo.notices }
         #endif
-        return all
-            .filter { seen.insert($0.title + $0.detail).inserted }
-            .sorted { $0.severity != $1.severity ? $0.severity > $1.severity : $0.title < $1.title }
+        let said = ranked.top.compactMap { $0.journey.notRunning ?? $0.journey.worstNotice }
+        return shown(all).filter { notice in
+            !said.contains { key($0) == key(notice) && $0.title == notice.title }
+        }
+    }
+
+    /// One row per message, worst first. TfL's words about a line or a closure reach every ride
+    /// that meets it, each told the part it meets; the row is the worst of them, naming each part.
+    static func shown(_ notices: [ServiceNotice]) -> [ServiceNotice] {
+        var groups: [String: [ServiceNotice]] = [:]
+        var order: [String] = []
+        for notice in notices {
+            let key = key(notice)
+            if groups[key] == nil { order.append(key) }
+            groups[key, default: []].append(notice)
+        }
+        return order.compactMap { key -> ServiceNotice? in
+            guard let group = groups[key], var worst = group.max(by: { $0.severity < $1.severity }) else { return nil }
+            var sections: [String] = []
+            for notice in group where notice.severity == worst.severity && notice.title == worst.title {
+                if let section = notice.section, !sections.contains(section) { sections.append(section) }
+            }
+            worst.section = sections.isEmpty ? nil : sections.joined(separator: " and ")
+            if group.contains(where: { $0.isClosure == true }) { worst.isClosure = true }
+            return worst
+        }
+        .sorted { $0.severity != $1.severity ? $0.severity > $1.severity : $0.title < $1.title }
+    }
+
+    /// Which message a notice tells: TfL's words without the line they open with, or its title.
+    static func key(_ notice: ServiceNotice) -> String {
+        notice.detail.isEmpty ? notice.title : ServiceNotice.reason(notice.detail).lowercased()
+    }
+}
+
+/// How a notice looks: a warning, or only worth knowing. A closure or suspension is always a
+/// warning, even where it only touches the ride.
+enum NoticeStyle {
+    static func warns(_ notice: ServiceNotice) -> Bool { notice.severity != .minor || notice.isClosure == true }
+    static func symbol(_ notice: ServiceNotice) -> String { warns(notice) ? "exclamationmark.triangle.fill" : "info.circle" }
+    static func color(_ notice: ServiceNotice) -> AnyShapeStyle { warns(notice) ? AnyShapeStyle(Theme.warning) : AnyShapeStyle(.secondary) }
+
+    /// On a ride, whose line is beside it: "Severe delays, Ealing Broadway to White City".
+    static func onRide(_ notice: ServiceNotice) -> String {
+        guard let section = notice.section else { return notice.title }
+        let status = notice.title.range(of: " on ").map { String(notice.title[..<$0.lowerBound]) } ?? notice.title
+        return "\(status), \(section)"
+    }
+
+    /// On a route card, which may ride several lines: "Severe delays on the Central, Ealing Broadway
+    /// to White City".
+    static func onCard(_ notice: ServiceNotice) -> String {
+        notice.section.map { "\(notice.title), \($0)" } ?? notice.title
     }
 }
 
 /// A route card's line for its worst notice.
 struct NoticeLabel: View {
     var notice: ServiceNotice
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        Label(notice.title, systemImage: notice.severity == .minor ? "info.circle" : "exclamationmark.triangle.fill")
+        Label(NoticeStyle.onCard(notice), systemImage: NoticeStyle.symbol(notice))
             .font(.footnote.weight(notice.severity == .closed ? .semibold : .regular))
-            .foregroundStyle(notice.severity == .minor ? AnyShapeStyle(.secondary) : AnyShapeStyle(Theme.warning))
-            .lineLimit(2)
+            .foregroundStyle(NoticeStyle.color(notice))
+            // Whole at the largest sizes, where three lines hold only the start of it.
+            .lineLimit(typeSize.isAccessibilitySize ? nil : 3)
+            .fixedSize(horizontal: false, vertical: typeSize.isAccessibilitySize)
     }
 }
 
@@ -36,21 +90,26 @@ struct LegNotices: View {
     var notices: [ServiceNotice]
 
     var body: some View {
-        ForEach(notices, id: \.title) { notice in
-            AlertLine(alert: ServiceAlert(header: notice.title, detail: notice.detail.isEmpty ? nil : notice.detail),
-                      minor: notice.severity == .minor)
+        ForEach(notices, id: \.self) { notice in
+            AlertLine(alert: ServiceAlert(header: NoticeStyle.onRide(notice), detail: notice.detail.isEmpty ? nil : notice.detail),
+                      minor: !NoticeStyle.warns(notice))
         }
     }
 }
 
 /// What TfL reports wrong on the lines and stations these routes use: one row, the worst
-/// notice's headline (in the warning colour for a closure or delays) and how many more, until it
-/// is tapped; then each notice, whose operator's words open on a tap. A closure says where the
-/// routes through it went.
+/// notice's short headline (in the warning colour for a closure or delays) and how many more,
+/// until it is tapped; then each notice with the part of the line it covers and TfL's words,
+/// which open in full on a tap. A closure says where the routes through it went.
 struct NoticeList: View {
     var notices: [ServiceNotice]
     @State private var open: Set<String> = []
+    @Environment(\.dynamicTypeSize) private var typeSize
+    #if DEBUG
+    @State private var showAll = Demo.opensNotices
+    #else
     @State private var showAll = false
+    #endif
 
     var body: some View {
         if !showAll, let worst = notices.first {
@@ -60,14 +119,37 @@ struct NoticeList: View {
         }
     }
 
+    /// The folded row's words, short enough to read at the largest text size: "Central delays",
+    /// "Piccadilly part closed", "Burnt Oak closed". The opened list has the whole title.
+    static func headline(_ notice: ServiceNotice) -> String {
+        let title = notice.title
+        if let on = title.range(of: " on the ") ?? title.range(of: " on ") {
+            let status = title[..<on.lowerBound].lowercased()
+            let line = String(title[on.upperBound...])
+            if notice.isClosure == true || status.contains("closure") || status.contains("suspended") { return "\(line) part closed" }
+            if status.contains("delays") { return "\(line) delays" }
+            return "\(line): \(status)"
+        }
+        if title.hasSuffix(" station closed") { return "\(title.dropLast(" station closed".count)) closed" }
+        if let part = title.range(of: " part closed") { return "\(title[..<part.lowerBound]) part closed" }
+        if notice.severity == .closed, let colon = title.range(of: ": ") { return "\(title[..<colon.lowerBound]) closed" }
+        return title
+    }
+
+    /// What the opened row says under its title: TfL's words, or that TfL said no more.
+    static func words(_ notice: ServiceNotice) -> String {
+        notice.detail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "TfL gave no more detail than this."
+            : notice.reason()
+    }
+
     private var list: some View {
         VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(notices.enumerated()), id: \.element.title) { index, notice in
+            ForEach(Array(notices.enumerated()), id: \.element) { index, notice in
                 if index > 0 { Divider().padding(.leading, 40) }
                 row(notice)
             }
             Divider().padding(.leading, 40)
-            Button("Show fewer") { withAnimation(.snappy) { showAll = false } }
+            Button("Hide notices") { withAnimation(.snappy) { showAll = false } }
                 .font(.footnote.weight(.semibold))
                 .padding(.leading, 40)
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
@@ -78,22 +160,25 @@ struct NoticeList: View {
 
     private func summary(_ worst: ServiceNotice) -> some View {
         Button { withAnimation(.snappy) { showAll = true } } label: {
-            HStack(spacing: 12) {
-                icon(worst)
-                Text(worst.title)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(worst.severity == .minor ? AnyShapeStyle(.primary) : AnyShapeStyle(Theme.warning))
-                    .lineLimit(2)
-                Spacer(minLength: 8)
-                if notices.count > 1 {
-                    Text("+\(notices.count - 1)")
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2)
-                        .background(Theme.ink.opacity(0.07), in: .capsule)
+            Group {
+                if typeSize.isAccessibilitySize {
+                    // At the largest sizes the headline gets the whole width under the icon and
+                    // the badge, so a line's name is never split or cut.
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            icon(worst)
+                            Spacer(minLength: 8)
+                            more(worst)
+                        }
+                        headline(worst).fixedSize(horizontal: false, vertical: true)
+                    }
                 } else {
-                    SourceBadge(provider: worst.source)
+                    HStack(spacing: 12) {
+                        icon(worst)
+                        headline(worst).lineLimit(2)
+                        Spacer(minLength: 8)
+                        more(worst)
+                    }
                 }
             }
             .padding(.horizontal, 12)
@@ -102,39 +187,84 @@ struct NoticeList: View {
         }
         .buttonStyle(.plain)
         .surface()
-        .accessibilityLabel(notices.count > 1 ? "\(worst.title), and \(notices.count - 1) more reported" : worst.title)
-        .accessibilityHint("Shows the notices")
+        .accessibilityLabel(notices.count > 1 ? "\(NoticeStyle.onCard(worst)), and \(notices.count - 1) more reported"
+            : NoticeStyle.onCard(worst))
+        .accessibilityHint("Shows TfL's notices")
+    }
+
+    private func headline(_ worst: ServiceNotice) -> some View {
+        Text(Self.headline(worst))
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(NoticeStyle.warns(worst) ? AnyShapeStyle(Theme.warning) : AnyShapeStyle(.primary))
+    }
+
+    /// How many more notices there are, or whose notice it is when it's the only one.
+    @ViewBuilder private func more(_ worst: ServiceNotice) -> some View {
+        if notices.count > 1 {
+            Text("+\(notices.count - 1)")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2)
+                .background(Theme.ink.opacity(0.07), in: .capsule)
+        } else {
+            SourceBadge(provider: worst.source)
+        }
     }
 
     private func icon(_ notice: ServiceNotice) -> some View {
-        Image(systemName: notice.severity == .minor ? "info.circle" : "exclamationmark.triangle.fill")
-            .foregroundStyle(notice.severity == .minor ? AnyShapeStyle(.secondary) : AnyShapeStyle(Theme.warning))
-            .frame(width: 16)
+        Image(systemName: NoticeStyle.symbol(notice))
+            .foregroundStyle(NoticeStyle.color(notice))
+            .frame(minWidth: 16)
+    }
+
+    /// What an opened row says under its title: the part of the line, where the routes
+    /// through a closure went, and TfL's words.
+    @ViewBuilder private func about(_ notice: ServiceNotice, expanded: Bool) -> some View {
+        if let section = notice.section {
+            Text(section).font(.footnote.weight(.medium))
+        }
+        if notice.severity == .closed {
+            Text("Routes through it are listed last").font(.footnote).foregroundStyle(Theme.warning)
+        }
+        Text(Self.words(notice))
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+            .lineLimit(expanded ? nil : 3)
+            .multilineTextAlignment(.leading)
+            .fixedSize(horizontal: false, vertical: true)
     }
 
     private func row(_ notice: ServiceNotice) -> some View {
-        let key = notice.title + notice.detail
+        let key = Notices.key(notice)
         let expanded = open.contains(key)
         return Button {
             withAnimation(.snappy) { if expanded { open.remove(key) } else { open.insert(key) } }
         } label: {
-            HStack(alignment: .firstTextBaseline, spacing: 12) {
-                icon(notice)
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(alignment: .firstTextBaseline) {
+            Group {
+                if typeSize.isAccessibilitySize {
+                    // At the largest sizes the words get the whole width under the icon and the badge.
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            icon(notice)
+                            Spacer(minLength: 8)
+                            SourceBadge(provider: notice.source)
+                        }
                         Text(notice.title).font(.subheadline.weight(.semibold))
-                        Spacer(minLength: 8)
-                        SourceBadge(provider: notice.source)
+                            .fixedSize(horizontal: false, vertical: true)
+                        about(notice, expanded: expanded)
                     }
-                    if notice.severity == .closed {
-                        Text("Routes through it are listed last").font(.footnote).foregroundStyle(Theme.warning)
-                    }
-                    if !notice.detail.isEmpty, expanded {
-                        Text(notice.detail)
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(expanded ? nil : 2)
-                            .multilineTextAlignment(.leading)
+                } else {
+                    HStack(alignment: .firstTextBaseline, spacing: 12) {
+                        icon(notice)
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(alignment: .firstTextBaseline) {
+                                Text(notice.title).font(.subheadline.weight(.semibold))
+                                Spacer(minLength: 8)
+                                SourceBadge(provider: notice.source)
+                            }
+                            about(notice, expanded: expanded)
+                        }
                     }
                 }
             }
@@ -143,7 +273,7 @@ struct NoticeList: View {
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .accessibilityHint(expanded ? "Shows less" : "Shows TfL's full notice")
+        .accessibilityHint(expanded ? "Shows less" : "Shows TfL's whole notice")
     }
 }
 

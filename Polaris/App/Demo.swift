@@ -18,6 +18,8 @@ enum Demo {
     static let heading: Double? = ProcessInfo.processInfo.arguments.contains("-demoHeading") ? 50 : nil
     /// `-demoNotices` adds two more TfL notices to every search, for the busiest routes page.
     static let addsNotices = ProcessInfo.processInfo.arguments.contains("-demoNotices")
+    /// `-demoNoticesOpen` starts the results page's notices opened, for shooting them without a tap.
+    static let opensNotices = ProcessInfo.processInfo.arguments.contains("-demoNoticesOpen")
     /// `-demoFares` gives every route without one a fare, for shooting a route's header with a
     /// fare and a delta on a narrow screen.
     static let addsFares = ProcessInfo.processInfo.arguments.contains("-demoFares")
@@ -68,13 +70,17 @@ enum Demo {
 
     static let branch = ["Hillingdon", "Ickenham", "Ruislip", "Ruislip Manor", "Eastcote"]
 
+    static let centralWords = "Central Line: Severe delays between West Ruislip and White City due to an earlier signal failure at North Acton. MINOR DELAYS on the rest of the line. Tickets are being accepted on London Buses."
+
     static var disruptedNetwork: NetworkStatus {
         NetworkStatus(lines: [
             .init(name: "Piccadilly", key: "piccadilly", severity: 3, summary: "Part Suspended",
                   reason: "Piccadilly Line: No service between Rayners Lane and Uxbridge while we fix a signal failure. Use the Metropolitan line. GOOD SERVICE on the rest of the line.",
                   isNationalRail: false, periods: []),
-            .init(name: "Central", key: "central", severity: 6, summary: "Severe Delays",
-                  reason: "Central Line: Severe delays due to an earlier signal failure at Queensway. Tickets are being accepted on London Buses.",
+            // TfL's two statuses for one message: severe on a named stretch, minor on the rest.
+            .init(name: "Central", key: "central", severity: 6, summary: "Severe Delays", reason: centralWords,
+                  isNationalRail: false, periods: []),
+            .init(name: "Central", key: "central", severity: 9, summary: "Minor Delays", reason: centralWords,
                   isNationalRail: false, periods: []),
         ], stops: (["Uxbridge"] + branch).map { name in
             // TfL lists the notice against every station on the stretch, which the Metropolitan shares.
@@ -167,7 +173,8 @@ enum Demo {
     }
 
     /// A Transitous stop-times answer for a ride's stop: its line every few minutes either side of
-    /// it, and at Uxbridge the Metropolitan too, each calling on the way to where the ride gets off.
+    /// it, and at Uxbridge the other line too (the Metropolitan and the Piccadilly share the branch
+    /// and both reach King's Cross), each calling on the way to where the ride gets off.
     static func boardData(for leg: Leg) -> Data {
         let modes: [LegMode: String] = [.bus: "BUS", .tube: "SUBWAY"]
         var times: [[String: Any]] = []
@@ -196,6 +203,10 @@ enum Demo {
         if leg.fromName == Stop.uxbridge.name, leg.line == "Piccadilly" {
             add(line: "Metropolitan", hex: "9B0058", headsign: "Aldgate", offsets: [-12, -1, 10, 20],
                 minutes: leg.duration / 60 - 18, via: branch + ["Rayners Lane", "Harrow-on-the-Hill", "Baker Street"])
+        }
+        if leg.fromName == Stop.uxbridge.name, leg.line == "Metropolitan", leg.toName == Stop.kingsCross.name {
+            add(line: "Piccadilly", hex: "0019A8", headsign: "Cockfosters", offsets: [-5, 2, 11],
+                minutes: leg.duration / 60 + 19, via: branch + ["Rayners Lane", "Acton Town", "Holborn", "Russell Square"])
         }
         times.sort { (($0["place"] as? [String: Any])?["departure"] as? String ?? "") < (($1["place"] as? [String: Any])?["departure"] as? String ?? "") }
         return (try? JSONSerialization.data(withJSONObject: ["stopTimes": times])) ?? Data()
