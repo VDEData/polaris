@@ -39,11 +39,16 @@ struct ResultsSheet: View {
     /// the trip takes one row, so the best route is in view.
     private var isTight: Bool { router.sheetIsShallow && !typeSize.isAccessibilitySize }
 
-    private var ranked: JourneyRanker.Ranked {
+    /// The routes the list is ranked from, and a card's later departures are found among.
+    private var journeys: [Journey] {
         var journeys = model.journeys
         #if DEBUG
         if Demo.addsFares { journeys = journeys.map { var journey = $0; journey.fare = journey.fare ?? "£3.10"; return journey } }
         #endif
+        return journeys
+    }
+
+    private var ranked: JourneyRanker.Ranked {
         // The route that led this trip's last search a few minutes ago keeps the lead while it's
         // still about as good, so the top pick doesn't swap on a small change.
         return JourneyRanker.rank(journeys, arriveBy: query.time.isArriveBy, sort: settings.sortOrder, filter: settings.routeFilter,
@@ -202,7 +207,9 @@ struct ResultsSheet: View {
     /// Why the list is out of date, once its search is in: never while asking.
     private func staleness(_ ranked: JourneyRanker.Ranked, now: Date) -> StaleResults.Reason? {
         guard !isAsking, !model.alreadyThere else { return nil }
-        return StaleResults.reason(time: query.time, lead: ranked.top.first?.journey, searchedAt: model.searchedAt,
+        // The best card as it leads now: its next departure once its own has gone (`StaleResults.leading`).
+        let lead = ranked.top.first.map { StaleResults.leading($0, in: journeys, now: now).journey }
+        return StaleResults.reason(time: query.time, lead: lead, searchedAt: model.searchedAt,
                                    startsHere: query.origin.isCurrentLocation, searchedFrom: searchedFrom,
                                    here: location.last, now: now)
     }
@@ -502,11 +509,22 @@ struct ResultsSheet: View {
     /// The best route only: one board as it is shown, kept a minute (`DepartureStore`).
     private var showsLeadBoard: Bool { router.foldY != nil && !router.inTablePose && router.detent == .large }
 
-    private func leadBoard(_ ride: Leg, reach: Reach, notRunningShown: Bool) -> some View {
-        DepartureStrip(leg: ride, state: departures.board(ride), reach: reach, linksToBoard: false, notRunningShown: notRunningShown)
+    /// - Parameter first: the card's own first ride, whose board a card leading with a later
+    ///   departure borrows, pointed at its train, until it has one of its own: the clock moving the
+    ///   card on fetches nothing.
+    private func leadBoard(_ ride: Leg, first: Leg, reach: Reach, notRunningShown: Bool) -> some View {
+        DepartureStrip(leg: ride, state: leadBoardState(ride, first: first), reach: reach, linksToBoard: false,
+                       notRunningShown: notRunningShown)
             .padding(.horizontal, 16)
             .padding(.bottom, 14)
             .task { await departures.load(ride) }
+    }
+
+    private func leadBoardState(_ ride: Leg, first: Leg) -> Loadable<DepartureBoard>? {
+        if let own = departures.board(ride) { return own }
+        guard ride.id != first.id, let borrowed = departures.board(first) else { return nil }
+        if case .loaded(let board) = borrowed { return .loaded(StaleResults.board(board, pointedAt: ride)) }
+        return borrowed
     }
 
     /// The quickest on the list, which Apple's estimate has to beat to be worth a line.
@@ -521,12 +539,16 @@ struct ResultsSheet: View {
         // The trip these routes were searched for, which the trip above can run ahead of while a
         // new search waits to start (`RouteSearchRun.listed`).
         let listed = run.listed(query)
-        return NavigationLink(value: Page.journey(option.journey, listed)) {
+        // Its own departure gone, the card leads with the next it folds in that can still be
+        // caught. Worked out here, inside the row, so the row keeps its place on the list.
+        let shown = StaleResults.leading(option, in: journeys, now: now)
+        return NavigationLink(value: Page.journey(shown.journey, listed)) {
             VStack(alignment: .leading, spacing: 0) {
-                RouteRow(option: option, isLead: isLead, now: now)
-                if isLead, showsLeadBoard, let ride = option.journey.transitLegs.first {
-                    leadBoard(ride, reach: Reach.forRide(ride, of: option.journey, leaving: listed.time),
-                              notRunningShown: option.journey.notRunning != nil)
+                RouteRow(option: shown, isLead: isLead, now: now)
+                if isLead, showsLeadBoard, let ride = shown.journey.transitLegs.first,
+                   let first = option.journey.transitLegs.first {
+                    leadBoard(ride, first: first, reach: Reach.forRide(ride, of: shown.journey, leaving: listed.time),
+                              notRunningShown: shown.journey.notRunning != nil)
                 }
             }
             .surface()

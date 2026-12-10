@@ -108,7 +108,7 @@ final class SearchModel {
         #if DEBUG
         if Demo.disrupted {
             let stale = TimesDemo.takeStale()
-            found = TimesDemo.retimed(Demo.disruptedJourneys(query), for: query, stale: stale)
+            found = TimesDemo.folding(TimesDemo.retimed(Demo.disruptedJourneys(query), for: query, stale: stale))
             if stale { searchedAt = Date.now.addingTimeInterval(-9 * 60) }
             network = Demo.disruptedNetwork
             statuses = [.google: .off("Turned off"), .tfl: .done(found.filter { $0.providers.contains(.tfl) }.count),

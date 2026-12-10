@@ -34,6 +34,42 @@ enum StaleResults {
         times.filter { now <= $0.addingTimeInterval(grace) }
     }
 
+    /// The departure a card leads with at `now`: its own while it can still be caught, then the
+    /// next of the same route folded into it (`otherDepartures`) that can, and once none can, the
+    /// last of them, greyed. `journeys` are the ones the list was ranked from. A later one has its
+    /// own arrival, so the "+N min" worked out against the first is dropped; the reasons, about
+    /// the lines, stay. The card, its journey page, its board and the bar all go by this.
+    static func leading(_ option: RouteOption, in journeys: [Journey], now: Date) -> RouteOption {
+        guard isGone(option.journey, now: now) else { return option }
+        let signature = option.journey.routeSignature
+        let later = option.otherDepartures.filter { $0 > option.journey.departure }.sorted().compactMap { time in
+            journeys.first { $0.departure == time && $0.routeSignature == signature }
+        }
+        guard let next = later.first(where: { !isGone($0, now: now) }) ?? later.last else { return option }
+        var promoted = option
+        promoted.journey = next
+        promoted.otherDepartures = option.otherDepartures.filter { $0 > next.departure }
+        promoted.providers = next.providers
+        promoted.minutesLater = 0
+        return promoted
+    }
+
+    /// A board loaded for a card's first ride, pointed at another departure of that ride: the
+    /// train a card leads with once its own has gone, matched as the board matched the first (the
+    /// same line, within 150 s). Nothing is fetched for it; a train past what the board holds
+    /// leaves it with none marked.
+    static func board(_ board: DepartureBoard, pointedAt leg: Leg) -> DepartureBoard {
+        let line = leg.line.map(Journey.normalise)
+        let match = board.departures
+            .filter { line == nil || Journey.normalise($0.line) == line }
+            .map { ($0, min(abs($0.scheduled.timeIntervalSince(leg.departure)), abs($0.expected.timeIntervalSince(leg.departure)))) }
+            .filter { $0.1 <= 150 }
+            .min { $0.1 < $1.1 }?.0
+        var pointed = board
+        pointed.plannedID = match?.id
+        return pointed
+    }
+
     /// Why the list is out of date, or nil while it still holds. Never true just after a search:
     /// a best route already gone when found, or no fix at the time, would bring the bar back after
     /// its own tap.
@@ -95,6 +131,34 @@ enum TimesDemo {
     /// set to 09:00 today, as if typed in the afternoon, so the sheet says it plans for tomorrow.
     static let options = ProcessInfo.processInfo.arguments.contains("-demoOptions")
     static let typedNine = ProcessInfo.processInfo.arguments.contains("-demoTypedNine")
+    /// `-demoFolded`: each canned route also leaves 12 and 20 minutes later, so the list folds
+    /// them into its card ("Or leave at"). With `-demoStale` a card's first has gone, and it
+    /// leads with the next.
+    static let folded = ProcessInfo.processInfo.arguments.contains("-demoFolded")
+
+    /// The canned routes with their later departures, with `folded`.
+    static func folding(_ journeys: [Journey]) -> [Journey] {
+        guard folded else { return journeys }
+        return journeys + [12.0, 20.0].flatMap { minutes in
+            journeys.map { journey in
+                var later = shifted(journey, by: minutes * 60)
+                later.id = UUID()
+                for index in later.legs.indices { later.legs[index].id = UUID() }
+                return later
+            }
+        }
+    }
+
+    private static func shifted(_ journey: Journey, by shift: TimeInterval) -> Journey {
+        var journey = journey
+        journey.departure += shift
+        journey.arrival += shift
+        for index in journey.legs.indices {
+            journey.legs[index].departure += shift
+            journey.legs[index].arrival += shift
+        }
+        return journey
+    }
 
     static var nineToday: Date {
         Calendar.current.date(bySettingHour: 9, minute: 0, second: 0, of: .now) ?? .now
@@ -115,16 +179,7 @@ enum TimesDemo {
                 : query.time.date.timeIntervalSince(first) + 3 * 60
         }
         guard shift != 0 else { return journeys }
-        return journeys.map { journey in
-            var journey = journey
-            journey.departure += shift
-            journey.arrival += shift
-            for index in journey.legs.indices {
-                journey.legs[index].departure += shift
-                journey.legs[index].arrival += shift
-            }
-            return journey
-        }
+        return journeys.map { shifted($0, by: shift) }
     }
 }
 #endif

@@ -162,6 +162,59 @@ struct HonestTimesTests {
         #expect(StaleResults.stillToCome(times, now: thu(14, 30)).isEmpty)
     }
 
+    /// The card for the Jubilee leaving 14:00, with the same route at 14:12 and 14:20 folded in,
+    /// and the journeys it was folded from (plus a Central route leaving at 14:12 too).
+    private func foldedCard() -> (option: RouteOption, journeys: [Journey]) {
+        let lead = journey(leaves: thu(14, 0)), at12 = journey(leaves: thu(14, 12)), at20 = journey(leaves: thu(14, 20))
+        let other = journey(leaves: thu(14, 12), ride: 15, line: "Central")
+        let option = RouteOption(journey: lead, otherDepartures: [at12.departure, at20.departure], providers: [.tfl],
+                                 minutesLater: 4, reasons: [])
+        return (option, [other, lead, at20, at12])
+    }
+
+    @Test func aCardLeadsWithTheNextDepartureItsRouteCanStillCatch() {
+        let (option, journeys) = foldedCard()
+        #expect(StaleResults.leading(option, in: journeys, now: thu(13, 59)) == option, "its own departure while it holds")
+        let next = StaleResults.leading(option, in: journeys, now: thu(14, 3))
+        #expect(next.journey.departure == thu(14, 12))
+        #expect(next.journey.routeSignature == option.journey.routeSignature, "not the Central leaving then")
+        #expect(next.otherDepartures == [thu(14, 20)], "Or leave at: the one after")
+        #expect(next.minutesLater == 0, "+4 min was against the 14:00's arrival")
+        #expect(!StaleResults.isGone(next.journey, now: thu(14, 3)), "not greyed")
+        // All gone: greyed, saying the last one it could have caught.
+        let last = StaleResults.leading(option, in: journeys, now: thu(14, 25))
+        #expect(last.journey.departure == thu(14, 20))
+        #expect(StaleResults.isGone(last.journey, now: thu(14, 25)))
+    }
+
+    @Test func theBarFollowsTheLeadCardsDepartures() {
+        let (option, journeys) = foldedCard()
+        let reason = { (now: Date) in
+            StaleResults.reason(time: .leaveNow, lead: StaleResults.leading(option, in: journeys, now: now).journey,
+                                searchedAt: thu(13, 58), startsHere: false, searchedFrom: nil, here: nil, now: now)
+        }
+        #expect(reason(thu(14, 3)) == nil, "the 14:12 can still be caught")
+        #expect(reason(thu(14, 25)) == .leadGone(at: thu(14, 20)))
+    }
+
+    @Test func aPromotedCardsBoardIsTheOneLoadedPointedAtItsTrain() {
+        let (option, journeys) = foldedCard()
+        let ride = option.journey.legs[1]
+        func departure(_ id: String, at time: Date) -> Departure {
+            Departure(id: id, line: "Jubilee", mode: .tube, headsign: "Stratford", stopName: "Station",
+                      stopCoordinate: .init(latitude: 51.5, longitude: -0.1), scheduled: time, expected: time,
+                      isRealtime: true, isCancelled: false)
+        }
+        let loaded = DepartureBoard(stopName: "Station", departures: [departure("a", at: ride.departure),
+                                                                     departure("b", at: ride.departure.addingTimeInterval(12 * 60))],
+                                    plannedID: "a")
+        let promoted = StaleResults.leading(option, in: journeys, now: thu(14, 3)).journey.legs[1]
+        #expect(StaleResults.board(loaded, pointedAt: promoted).plannedID == "b")
+        #expect(StaleResults.board(loaded, pointedAt: ride).plannedID == "a")
+        let beyond = journeys[2].legs[1]   // the 14:20's train, past what the board holds
+        #expect(StaleResults.board(loaded, pointedAt: beyond).plannedID == nil)
+    }
+
     @Test func theBarShowsOnceTheBestRouteHasLeftSinceTheSearch() {
         let lead = journey(leaves: thu(14, 10))
         let reason = { (now: Date) in
