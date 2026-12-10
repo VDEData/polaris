@@ -191,7 +191,7 @@ final class RouteOptionsModel {
 }
 
 /// Everything that shapes the list, in one sheet as Maps' Options: when (leave now, depart at or
-/// arrive by, with the wheel for the time), the order, and rules that take routes off the list.
+/// arrive by, with buttons for the day and the time), the order, and rules that take routes off the list.
 /// The order and rules apply as they change; the time applies when Options closes; Reset puts
 /// all three back.
 struct RouteOptionsSheet: View {
@@ -216,10 +216,14 @@ struct RouteOptionsSheet: View {
                         // The day and the time as buttons, as the alert editor's times are: a
                         // wheel here turned under a swipe meant for the sheet (Thu 10 Dec became
                         // Sat 26 Dec). From the start of today, so no hour today is refused.
-                        DatePicker(model.kind == .depart ? "Depart at" : "Arrive by",
-                                   selection: Binding { model.time.date } set: { model.setDate($0) },
-                                   in: RouteOptions.earliest(now: .now)...)
-                            .datePickerStyle(.compact)
+                        let title = model.kind == .depart ? "Depart at" : "Arrive by"
+                        let date = Binding { model.time.date } set: { model.setDate($0) }
+                        if router.isPane {
+                            InlineDayAndTime(title: title, date: date, earliest: RouteOptions.earliest(now: .now))
+                        } else {
+                            DatePicker(title, selection: date, in: RouteOptions.earliest(now: .now)...)
+                                .datePickerStyle(.compact)
+                        }
                         if let note = model.rollNote() {
                             Label(note, systemImage: "calendar.badge.clock")
                                 .font(.footnote)
@@ -285,6 +289,68 @@ struct RouteOptionsSheet: View {
                 }
             }
         }
+    }
+}
+
+/// The day and the time as buttons that open their picker in the list, as Calendar's event
+/// editor does. For Options as a panel on the open Duo's map half: that half sits under the
+/// list's own sheet, so a compact picker there can't open its popover (UIKit refuses, "already
+/// presenting") and its buttons only turned blue. The calendar and the wheel show only after a
+/// tap, so a swipe through the list doesn't turn them by chance.
+private struct InlineDayAndTime: View {
+    let title: String
+    @Binding var date: Date
+    let earliest: Date
+    @State private var open: Part?
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private enum Part { case day, time }
+
+    var body: some View {
+        let stacked = typeSize.isAccessibilitySize
+        let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(spacing: 0))
+        layout {
+            Text(title).fixedSize(horizontal: !stacked, vertical: false)
+            if !stacked { Spacer(minLength: 8) }
+            // First call on the row's width, so the two sit side by side whenever they fit.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 6) { buttons }
+                VStack(alignment: .leading, spacing: 8) { buttons }
+            }
+            .layoutPriority(1)
+        }
+        if open == .day {
+            DatePicker(title, selection: $date, in: earliest..., displayedComponents: .date)
+                .datePickerStyle(.graphical)
+                .labelsHidden()
+        } else if open == .time {
+            DatePicker(title, selection: $date, in: earliest..., displayedComponents: .hourAndMinute)
+                .datePickerStyle(.wheel)
+                .labelsHidden()
+                .frame(maxWidth: .infinity)
+        }
+    }
+
+    @ViewBuilder private var buttons: some View {
+        // "Fri 11 Dec", as the routes header says it.
+        button(date.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated)), part: .day, spoken: "Day")
+        button(date.clock, part: .time, spoken: "Time")
+    }
+
+    private func button(_ text: String, part: Part, spoken: String) -> some View {
+        Button {
+            withAnimation(.snappy) { open = open == part ? nil : part }
+        } label: {
+            Text(text)
+                .monospacedDigit()
+                .foregroundStyle(open == part ? Theme.tint : .primary)
+                .padding(.horizontal, 11)
+                .padding(.vertical, 7)
+                .background(Color(.tertiarySystemFill), in: .capsule)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(spoken), \(text)")
+        .accessibilityHint(open == part ? "Hides the picker" : "Shows the picker")
     }
 }
 
