@@ -36,6 +36,7 @@ import polaris.engine.Coordinate
 import polaris.engine.LiveBusStore
 import polaris.engine.distance
 import java.time.Instant
+import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -238,7 +239,16 @@ internal object PolarisBusLayers {
                     PropertyFactory.textField(Expression.get("eta")),
                     PropertyFactory.textFont(arrayOf("Noto Sans Bold")),
                     PropertyFactory.textSize(10.5f),
-                    PropertyFactory.textOffset(arrayOf(0f, 1.85f)),
+                    PropertyFactory.textAnchor(Property.TEXT_ANCHOR_TOP),
+                    PropertyFactory.textOffset(
+                        Expression.switchCase(
+                            Expression.eq(Expression.get("etaTier"), Expression.literal(2)),
+                            Expression.literal(arrayOf(0f, 2.65f)),
+                            Expression.eq(Expression.get("etaTier"), Expression.literal(1)),
+                            Expression.literal(arrayOf(0f, 2.05f)),
+                            Expression.literal(arrayOf(0f, 1.45f)),
+                        ),
+                    ),
                     PropertyFactory.textColor(if (colors.isNight) Color.WHITE else PolarisColors.Navy.toArgb()),
                     PropertyFactory.textHaloColor(if (colors.isNight) PolarisColors.Navy.toArgb() else Color.WHITE),
                     PropertyFactory.textHaloWidth(2.2f),
@@ -377,6 +387,7 @@ internal object PolarisBusLayers {
                     put("hasHeading", heading != null)
                     put("heading", heading ?: 0.0)
                     put("eta", etaLabel)
+                    put("etaTier", etaClearanceTier(heading))
                     put("priority", priority)
                 },
             )
@@ -479,6 +490,20 @@ internal object PolarisBusLayers {
             val p = feature.geometry() as? Point ?: return@minByOrNull Float.MAX_VALUE
             val screen = map.projection.toScreenLocation(LatLng(p.latitude(), p.longitude()))
             hypot((screen.x - tapPt.x).toDouble(), (screen.y - tapPt.y).toDouble()).toFloat()
+        }
+    }
+
+    /**
+     * Vertical clearance tier for the native GPU ETA label so it sits cleanly below the pill and
+     * never overlaps a downward-pointing heading chevron (which extends 25.5 dp below center at 180°).
+     */
+    internal fun etaClearanceTier(heading: Double?): Int {
+        heading ?: return 0
+        val downDp = -cos(Math.toRadians(((heading % 360.0) + 360.0) % 360.0)) * 25.5
+        return when {
+            downDp >= 21.0 -> 2
+            downDp >= 12.0 -> 1
+            else -> 0
         }
     }
 

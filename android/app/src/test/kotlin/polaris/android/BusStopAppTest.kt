@@ -91,4 +91,15 @@ class BusStopAppTest {
         }
         assertTrue(tracker.size <= 32, "cache size must stay bounded, was ${tracker.size}")
     }
+
+    @Test fun etaClearanceTierClearsSouthboundHeadingChevron() {
+        assertEquals(0, PolarisBusLayers.etaClearanceTier(null))
+        assertEquals(0, PolarisBusLayers.etaClearanceTier(0.0))
+        assertEquals(0, PolarisBusLayers.etaClearanceTier(90.0))
+        assertEquals(0, PolarisBusLayers.etaClearanceTier(270.0))
+        assertEquals(1, PolarisBusLayers.etaClearanceTier(135.0))
+        assertEquals(1, PolarisBusLayers.etaClearanceTier(225.0))
+        assertEquals(2, PolarisBusLayers.etaClearanceTier(180.0))
+        assertEquals(2, PolarisBusLayers.etaClearanceTier(-175.0))
+    }
 }
