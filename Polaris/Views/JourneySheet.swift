@@ -643,7 +643,12 @@ private struct LegRow: View {
         // During Go the guide above says this, for the ride that matters.
         if state != .done, router.trip == nil, let watch = BusWatch(leg: leg) {
             if buses.watch == watch {
-                LiveBusSummary(watch: watch)
+                LiveBusSummary(watch: watch) {
+                    if let next = buses.approaching.first, let start = leg.start {
+                        scene.frame([start, next.bus.coordinate], margin: 350)
+                        router.settle(.medium)
+                    }
+                }
             } else {
                 Button {
                     scene.focus(leg)

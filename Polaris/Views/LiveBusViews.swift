@@ -1,81 +1,195 @@
 import MapKit
 import SwiftUI
 
-/// A bus on the map, in its line's colour, with a chevron the way it's going and,
-/// for one still to reach your stop, how soon it's there.
+/// A live moving bus on the map: route pill in its line's colour, directional nose pointing along
+/// the road it's travelling on, subtle live halo, and ETA at your stop underneath.
 struct BusMarker: View {
-    var bus: TfLBuses.Bus
-    var color: RGB?
+    var bus: BusRenderState.Bus
     var label: String?
     var isYours: Bool
+    var isSelected: Bool
+    /// Limits continuous pulse animations to stop browsing (or the rider's/selected bus) so Go
+    /// mode and long bus lines don't animate 20–40 markers simultaneously.
+    var allowAmbientPulse: Bool = false
     /// Passed in: map annotations don't inherit the environment.
     var scene: MapScene
+    var onTap: () -> Void
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var pulse = false
+
+    private var shouldPulse: Bool {
+        !bus.waiting && !reduceMotion && (isYours || isSelected || allowAmbientPulse)
+    }
+
+    private var badgeWidth: CGFloat {
+        // Scales cleanly with line number length ("9", "380", "SL11").
+        let chars = bus.lineName.count
+        return chars <= 2 ? 42 : chars == 3 ? 48 : 54
+    }
+
+    private let badgeHeight: CGFloat = 24
 
     var body: some View {
-        let fill = Theme.line(color)
-        VStack(spacing: 1) {
-            ZStack {
-                if let heading = bus.heading {
-                    Image(systemName: "arrowtriangle.up.fill")
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(fill)
-                        .shadow(color: .white, radius: 0.5)
-                        .offset(y: -18)
-                        .rotationEffect(.degrees(heading - scene.cameraHeading))
+        let fill = Theme.line(bus.color)
+        let onFill: Color = (bus.color?.luminance ?? 0) < 0.6 ? .white : .black
+        let highlighted = isYours || isSelected
+        let rx = badgeWidth / 2 + 6
+        let ry = badgeHeight / 2 + 6
+
+        Button(action: onTap) {
+            VStack(spacing: 2) {
+                ZStack {
+                    if shouldPulse {
+                        Capsule()
+                            .fill(fill.opacity(pulse ? 0.0 : 0.28))
+                            .frame(width: badgeWidth + (pulse ? 14 : 4), height: badgeHeight + (pulse ? 14 : 4))
+                    }
+                    if let heading = bus.heading {
+                        let relative = heading - scene.cameraHeading
+                        let rad = relative * .pi / 180
+                        Image(systemName: "arrowtriangle.up.fill")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(fill)
+                            .shadow(color: .white, radius: 0.75)
+                            .rotationEffect(.degrees(relative))
+                            .offset(x: sin(rad) * rx, y: -cos(rad) * ry)
+                    }
+                    HStack(spacing: 3) {
+                        Image(systemName: "bus.fill")
+                            .font(.system(size: 10, weight: .bold))
+                        if !bus.lineName.isEmpty {
+                            Text(bus.lineName)
+                                .font(.system(size: 11, weight: .heavy, design: .rounded))
+                                .monospacedDigit()
+                                .lineLimit(1)
+                        }
+                    }
+                    .foregroundStyle(onFill)
+                    .frame(width: badgeWidth, height: badgeHeight)
+                    .background(fill, in: .capsule)
+                    .overlay(Capsule().strokeBorder(highlighted ? Theme.tint : .white, lineWidth: highlighted ? 2.5 : 1.5))
+                    .shadow(color: .black.opacity(0.28), radius: 2.5, y: 1)
                 }
-                Image(systemName: "bus.fill")
-                    .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle((color?.luminance ?? 0) < 0.6 ? Color.white : Color.black)
-                    .frame(width: 24, height: 24)
-                    .background(fill, in: .circle)
-                    .overlay(Circle().strokeBorder(isYours ? Theme.tint : .white, lineWidth: isYours ? 3 : 1.5))
-                    .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
+                .frame(width: badgeWidth + 18, height: badgeHeight + 18)
+
+                // Constant height slot underneath the badge so ETA appearing/disappearing never shifts
+                // the vehicle marker relative to the road polyline.
+                ZStack {
+                    Text("Due")
+                        .font(.caption2.weight(.bold))
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .fixedSize()
+                        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1.5)
+                        .hidden()
+                    if let label {
+                        Text(label)
+                            .font(.caption2.weight(.bold))
+                            .monospacedDigit()
+                            .lineLimit(1)
+                            .fixedSize()
+                            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                            .foregroundStyle(Theme.ink)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1.5)
+                            .background(Theme.surface, in: .capsule)
+                            .overlay(Capsule().strokeBorder(highlighted ? Theme.tint : Theme.hairline, lineWidth: highlighted ? 1 : 0.5))
+                            .shadow(color: .black.opacity(0.12), radius: 1.5, y: 0.5)
+                    }
+                }
+                .offset(y: -5)
             }
-            .frame(width: 44, height: 44)
-            if let label {
-                Text(label)
-                    .font(.caption2.weight(.bold))
-                    .monospacedDigit()
-                    .foregroundStyle(Theme.ink)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 1)
-                    .background(Theme.surface, in: .capsule)
-                    .overlay(Capsule().strokeBorder(Theme.hairline, lineWidth: 0.5))
-                    .offset(y: -8)
+            .fixedSize()
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .onAppear {
+            guard shouldPulse else { return }
+            withAnimation(.easeOut(duration: 2.2).repeatForever(autoreverses: false)) {
+                pulse = true
             }
         }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(isYours ? "Your bus" : label.map { "Bus, at your stop in \($0)" } ?? "Bus")
+        .onChange(of: shouldPulse) { _, active in
+            if active {
+                pulse = false
+                withAnimation(.easeOut(duration: 2.2).repeatForever(autoreverses: false)) {
+                    pulse = true
+                }
+            } else {
+                pulse = false
+            }
+        }
+        .accessibilityLabel(accessibilityText)
+        .accessibilityHint("Focuses this bus on the map")
+    }
+
+    private var accessibilityText: String {
+        var parts = [isYours ? "Your \(bus.lineName) bus" : "Bus \(bus.lineName)"]
+        if !bus.destination.isEmpty { parts.append("to \(bus.destination)") }
+        if let label { parts.append(label == "Due" ? "due now" : "in \(label)") }
+        return parts.joined(separator: ", ")
     }
 }
 
-/// The live buses on a map: the route faint underneath, then each bus.
-struct LiveBusLayer: MapContent {
-    var store: LiveBusStore
-    var watch: BusWatch
-    var yours: String?
-    var drawsRoute: Bool
-    var scene: MapScene
+/// Static bus route corridors on the map. Split from moving markers so sub-second motion ticks
+/// never rebuild polyline coordinate arrays.
+struct LiveBusRoutesLayer: MapContent {
+    var render: BusRenderState
 
     var body: some MapContent {
-        if store.watch == watch, let route = store.route {
-            if drawsRoute {
-                MapPolyline(coordinates: route.path.map(\.clLocation))
-                    .stroke(Theme.line(watch.color).opacity(0.4), style: StrokeStyle(lineWidth: 4, lineCap: .round, lineJoin: .round))
-            }
-            let due = Dictionary(store.approaching.map { ($0.bus.id, $0) }, uniquingKeysWith: { a, _ in a })
-            ForEach(store.drawn) { bus in
-                Annotation("", coordinate: bus.coordinate.clLocation) {
-                    BusMarker(bus: bus, color: watch.color, label: due[bus.id].map { Self.label($0, now: store.now) },
-                              isYours: bus.id == yours, scene: scene)
+        ForEach(render.polylines) { overlay in
+            if overlay.coordinates.count > 1 {
+                if overlay.dashed {
+                    MapPolyline(coordinates: overlay.coordinates.map(\.clLocation))
+                        .stroke(Theme.line(overlay.color).opacity(0.45),
+                                style: StrokeStyle(lineWidth: 3.5, lineCap: .round, lineJoin: .round, dash: [6, 6]))
+                } else {
+                    MapPolyline(coordinates: overlay.coordinates.map(\.clLocation))
+                        .stroke(Theme.line(overlay.color).opacity(0.4),
+                                style: StrokeStyle(lineWidth: 4.5, lineCap: .round, lineJoin: .round))
                 }
-                .annotationTitles(.hidden)
             }
+        }
+    }
+}
+
+/// Moving live bus annotations on the map. Reads only `BusRenderState.buses` and `labelNow` so
+/// motion updates stay isolated from static route corridors and sheets.
+struct LiveBusMarkersLayer: MapContent {
+    var render: BusRenderState
+    var yours: String?
+    var selected: String?
+    var allowAmbientPulse: Bool = false
+    var scene: MapScene
+    var onSelectBus: (BusRenderState.Bus) -> Void
+
+    var body: some MapContent {
+        let pulseBuses = allowAmbientPulse && render.buses.count <= 6
+        ForEach(render.buses) { bus in
+            Annotation("", coordinate: bus.coordinate.clLocation, anchor: .center) {
+                BusMarker(
+                    bus: bus,
+                    label: bus.dueAtStop.map { Self.label(due: $0, now: render.labelNow) },
+                    isYours: bus.id == yours,
+                    isSelected: bus.id == selected,
+                    allowAmbientPulse: pulseBuses,
+                    scene: scene,
+                    onTap: { onSelectBus(bus) }
+                )
+            }
+            .annotationTitles(.hidden)
         }
     }
 
     static func label(_ approach: LiveBusStore.Approach, now: Date) -> String {
-        let minutes = Int(approach.due.timeIntervalSince(now) / 60)
+        label(due: approach.due, now: now)
+    }
+
+    static func label(due: Date, now: Date) -> String {
+        let minutes = Int(due.timeIntervalSince(now) / 60)
         return minutes < 1 ? "Due" : "\(minutes) min"
     }
 }
@@ -83,6 +197,7 @@ struct LiveBusLayer: MapContent {
 /// The next buses to your stop, in a line: "3 min, 2 stops away · then 9, 15 min".
 struct LiveBusSummary: View {
     var watch: BusWatch
+    var onTap: (() -> Void)? = nil
 
     @Environment(LiveBusStore.self) private var store
 
@@ -90,7 +205,23 @@ struct LiveBusSummary: View {
         if store.watch == watch {
             let approaching = store.approaching
             Group {
-                if let first = approaching.first {
+                if let onTap, !approaching.isEmpty {
+                    Button(action: onTap) { card(approaching) }
+                        .buttonStyle(.plain)
+                        .accessibilityHint("Shows the next bus on the map")
+                } else {
+                    card(approaching)
+                }
+            }
+            // The buses glide on the map; words just change.
+            .transaction { $0.animation = nil }
+        }
+    }
+
+    @ViewBuilder private func card(_ approaching: [LiveBusStore.Approach]) -> some View {
+        Group {
+            if let first = approaching.first {
+                HStack(spacing: 8) {
                     Label {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Next bus \(Self.when(first, now: store.now))").font(.subheadline.weight(.semibold))
@@ -101,24 +232,31 @@ struct LiveBusSummary: View {
                     } icon: {
                         LiveDot()
                     }
-                } else if let problem = store.problem {
-                    Label(problem, systemImage: "antenna.radiowaves.left.and.right.slash")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                } else if store.updatedAt != nil {
-                    Label("No buses on the way to this stop right now", systemImage: "bus")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                } else {
-                    ProgressView().controlSize(.mini).accessibilityLabel("Finding the buses")
+                    Spacer(minLength: 0)
+                    if onTap != nil {
+                        Image(systemName: "scope")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Theme.tint)
+                    }
+                }
+            } else if let problem = store.problem {
+                Label(problem, systemImage: "antenna.radiowaves.left.and.right.slash")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else if store.updatedAt != nil {
+                Label("No buses on the way to this stop right now", systemImage: "bus")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.mini)
+                    Text("Finding the buses").font(.caption).foregroundStyle(.secondary)
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(12)
-            .surface()
-            // The buses glide on the map; words just change.
-            .transaction { $0.animation = nil }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .surface()
     }
 
     static func when(_ approach: LiveBusStore.Approach, now: Date) -> String {
@@ -134,11 +272,559 @@ struct LiveBusSummary: View {
     }
 
     static func stopsAway(_ approach: LiveBusStore.Approach) -> String {
-        if approach.bus.waiting { return approach.stopsAway == 0 ? "Starts here" : "Starts from \(approach.near)" }
-        switch approach.stopsAway {
+        stopsAway(stopsAway: approach.stopsAway, near: approach.near, waiting: approach.bus.waiting)
+    }
+
+    static func stopsAway(stopsAway: Int, near: String?, waiting: Bool) -> String {
+        let place = near ?? ""
+        if waiting { return stopsAway == 0 || place.isEmpty ? "Starts here" : "Starts from \(place)" }
+        switch stopsAway {
         case 0: return "Your stop is next"
-        case 1: return "1 stop away, at \(approach.near)"
-        default: return "\(approach.stopsAway) stops away, at \(approach.near)"
+        case 1: return place.isEmpty ? "1 stop away" : "1 stop away, at \(place)"
+        default: return place.isEmpty ? "\(stopsAway) stops away" : "\(stopsAway) stops away, at \(place)"
+        }
+    }
+}
+
+/// A bus stop pressed on the map: every live bus coming to this stop across all its routes, with
+/// live moving buses on the map above and one-tap route filtering (like Citymapper).
+struct StopSheet: View {
+    let stop: BusStop
+    var initialLine: String? = nil
+
+    @Environment(MapScene.self) private var scene
+    @Environment(Router.self) private var router
+    @Environment(LiveBusStore.self) private var store
+    @Environment(BusStopStore.self) private var busStops
+    @Environment(DepartureStore.self) private var departures
+    @Environment(LocationService.self) private var location
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    @State private var selectedLineID: String?
+    @State private var framedBusesForKey: String?
+
+    init(stop: BusStop, initialLine: String? = nil) {
+        self.stop = stop
+        self.initialLine = initialLine
+        _selectedLineID = State(initialValue: initialLine)
+    }
+
+    private var busRed: RGB? { LineColors.color(line: nil, mode: .bus) }
+
+    /// Lines to offer in the filter strip: TfL's stop lines merged with any currently arriving lines.
+    private var filterLines: [(id: String, name: String)] {
+        var seen = Set<String>()
+        var items: [(id: String, name: String)] = []
+        for name in stop.lines {
+            guard let id = TfLBuses.lineID(name), seen.insert(id).inserted else { continue }
+            items.append((id, name))
+        }
+        for arrival in store.stopArrivals {
+            if seen.insert(arrival.lineID).inserted {
+                items.append((arrival.lineID, arrival.lineName))
+            }
+        }
+        return items.sorted { TfLBusStops.naturalLineSort($0.name, $1.name) }
+    }
+
+    private var frameKey: String { "\(stop.id)|\(selectedLineID ?? "all")" }
+    private var isCompactLayout: Bool { router.sheetIsShallow && !typeSize.isAccessibilitySize }
+    private var alternatives: BusStopStore.StopAlternatives { busStops.nearbyAlternatives(for: stop) }
+
+    /// Native subtitle shown only at the 88 pt low rest so the rider still sees the stop name and
+    /// next bus while watching buses move across the full map.
+    private var lowRestSubtitle: String {
+        if let selected = store.selectedBus, let due = selected.dueAtStop {
+            return "\(selected.lineName) · \(LiveBusMarkersLayer.label(due: due, now: store.now))"
+        }
+        if store.stopWatch?.stop.id == stop.id, let next = store.stopApproaches.first {
+            return "\(next.arrival.lineName) · \(LiveBusMarkersLayer.label(due: next.arrival.expected, now: store.now))"
+        }
+        return stop.subtitleDirectionText ?? ""
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: isCompactLayout ? 8 : 14) {
+                header
+                if stop.isTfL, filterLines.count > 1 {
+                    routeFilterBar
+                }
+                if let selectedBus = store.selectedBus {
+                    selectedBusBanner(selectedBus)
+                }
+                if stop.isTfL {
+                    liveArrivals
+                } else {
+                    nearbyFallbackList
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 30)
+        }
+        .scrollIndicators(.hidden)
+        .navigationTitle(router.detent == Router.low ? stop.name : stop.barTitle)
+        .navigationSubtitle(router.detent == Router.low ? lowRestSubtitle : "")
+        .lowRestBar()
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if !router.columnHoldsOneButton, router.detent != Router.low, !alternatives.nearby.isEmpty {
+                ToolbarItem(placement: .topBarTrailing) {
+                    if let opposite = alternatives.opposite {
+                        Button {
+                            switchToStop(opposite)
+                        } label: {
+                            Label("Opposite stop", systemImage: "arrow.triangle.swap")
+                        }
+                        .accessibilityLabel(oppositeAccessibilityLabel(opposite))
+                        .accessibilityHint("Switches to the bus stop across the road")
+                    } else {
+                        Menu {
+                            ForEach(alternatives.nearby) { candidate in
+                                Button {
+                                    switchToStop(candidate)
+                                } label: {
+                                    Text(alternativeMenuTitle(candidate))
+                                    if let detail = alternativeMenuDetail(candidate) {
+                                        Text(detail)
+                                    }
+                                }
+                            }
+                        } label: {
+                            Label("Nearby stops", systemImage: "arrow.triangle.swap")
+                        }
+                        .accessibilityHint("Switches to another stand at this stop")
+                    }
+                }
+            }
+        }
+        .onAppear {
+            openStop()
+        }
+        .onChange(of: stop.id) { _, _ in
+            selectedLineID = initialLine
+            framedBusesForKey = nil
+            openStop()
+        }
+        // Frame once live buses arrive for this (stop, filter) key, reading only `stopFraming`
+        // so motion ticks on `store.render` never redraw this sheet.
+        .onChange(of: store.stopFraming, initial: true) { _, framing in
+            guard let framing, framing.key == frameKey, framedBusesForKey != frameKey else { return }
+            framedBusesForKey = frameKey
+            scene.frame(framing.targets, margin: 1_500)
+        }
+    }
+
+    private func openStop() {
+        let alreadyAtBusStop: Bool = if case .busStop = scene.content { true } else { false }
+        scene.showBusStop(stop, selectedLine: selectedLineID)
+        // Settle to half height on phone/cover/tall and full pane wide open (`wide: nil`), while
+        // preserving the rider's current rest when switching directly to the opposite stop.
+        if !alreadyAtBusStop {
+            router.settle(.medium)
+        }
+    }
+
+    private func switchToStop(_ target: BusStop) {
+        busStops.register(target)
+        let preservedLine: String? = selectedLineID.flatMap { id in
+            target.lines.contains { TfLBuses.lineID($0) == id } ? id : nil
+        }
+        store.selectedVehicleID = nil
+        if case .busStop = router.path.last {
+            router.path[router.path.count - 1] = .busStop(target, initialLine: preservedLine)
+        } else {
+            router.path.append(.busStop(target, initialLine: preservedLine))
+        }
+    }
+
+    private func oppositeAccessibilityLabel(_ target: BusStop) -> String {
+        var parts = ["Opposite stop"]
+        if let letter = target.letter { parts.append("Stop \(letter)") }
+        if let dir = target.subtitleDirectionText { parts.append(dir) }
+        return parts.joined(separator: ", ")
+    }
+
+    private func alternativeMenuTitle(_ candidate: BusStop) -> String {
+        let distance = Int((candidate.coordinate.distance(to: stop.coordinate) / 5).rounded()) * 5
+        let distText = distance > 0 ? "\(distance)\u{00A0}m" : "nearby"
+        if let letter = candidate.letter {
+            return "Stop \(letter) · \(distText)"
+        }
+        if let dir = candidate.subtitleDirectionText {
+            return "\(dir) · \(distText)"
+        }
+        return "\(candidate.name) · \(distText)"
+    }
+
+    private func alternativeMenuDetail(_ candidate: BusStop) -> String? {
+        guard candidate.letter != nil else { return nil }
+        return candidate.subtitleDirectionText
+    }
+
+    private func selectLine(_ lineID: String?) {
+        let next = (selectedLineID == lineID) ? nil : lineID
+        selectedLineID = next
+        store.selectedVehicleID = nil
+        framedBusesForKey = nil
+        scene.selectBusStopLine(next)
+    }
+
+    // MARK: Subviews
+
+    @ViewBuilder private var header: some View {
+        if isCompactLayout, let subtitle = subtitleText {
+            // On shallow sheets (Duo cover and open tall), place name and direction on one line
+            // whenever they fit so more live departures appear above the fold.
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(stop.name)
+                        .font(.title3.weight(.bold))
+                        .lineLimit(1)
+                    Text(subtitle)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(stop.name)
+                        .font(.title3.weight(.bold))
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(subtitle)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(.horizontal, 4)
+            .padding(.top, 2)
+        } else {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(stop.name)
+                    .font(.title3.weight(.bold))
+                    .fixedSize(horizontal: false, vertical: true)
+                if let subtitle = subtitleText {
+                    Text(subtitle)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(.horizontal, 4)
+            .padding(.top, 4)
+        }
+    }
+
+    private var subtitleText: String? {
+        var parts: [String] = []
+        if let direction = stop.subtitleDirectionText {
+            parts.append(direction)
+        } else if let towards = store.stopArrivals.first?.towards, !towards.isEmpty {
+            parts.append("Towards \(towards)")
+        }
+        if let here = location.last {
+            let metres = stop.coordinate.distance(to: here)
+            if metres < 10_000 {
+                parts.append(metres < 1_000
+                    ? "\(Int((metres / 10).rounded()) * 10)\u{00A0}m away"
+                    : String(format: "%.1f\u{00A0}km away", metres / 1_000))
+            }
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    private var routeFilterBar: some View {
+        let activeLineIDs = Set(store.stopArrivals.map(\.lineID))
+        return ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    filterChip(title: "All", isSelected: selectedLineID == nil, hasLive: !activeLineIDs.isEmpty) {
+                        selectLine(nil)
+                    }
+                    .id("all")
+                    ForEach(filterLines, id: \.id) { item in
+                        filterChip(title: item.name, isSelected: selectedLineID == item.id, hasLive: activeLineIDs.contains(item.id), isBus: true) {
+                            selectLine(item.id)
+                        }
+                        .id(item.id)
+                    }
+                }
+                .padding(.horizontal, 2)
+            }
+            .onAppear {
+                if let selectedLineID {
+                    proxy.scrollTo(selectedLineID, anchor: .center)
+                }
+            }
+            .onChange(of: selectedLineID) { _, next in
+                withAnimation(.snappy(duration: 0.2)) {
+                    proxy.scrollTo(next ?? "all", anchor: .center)
+                }
+            }
+        }
+    }
+
+    private func filterChip(title: String, isSelected: Bool, hasLive: Bool, isBus: Bool = false, action: @escaping () -> Void) -> some View {
+        let fill = isSelected ? (isBus ? Theme.line(busRed) : Theme.tint) : Color.clear
+        return Button(action: action) {
+            HStack(spacing: 4) {
+                if isSelected {
+                    Image(systemName: "checkmark").imageScale(.small)
+                } else if isBus {
+                    Image(systemName: "bus.fill").imageScale(.small)
+                }
+                Text(title).lineLimit(1)
+            }
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(isSelected ? Color.white : (hasLive ? Theme.ink : .secondary))
+            .padding(.horizontal, 12)
+            .frame(minHeight: 36)
+            .background(isSelected ? AnyShapeStyle(fill) : AnyShapeStyle(.fill.tertiary), in: .capsule)
+            .overlay {
+                if !isSelected {
+                    Capsule().strokeBorder(Theme.hairline.opacity(0.6), lineWidth: 0.5)
+                }
+            }
+            .padding(.vertical, 4)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .accessibilityValue(isBus ? (hasLive ? "Live buses approaching" : "No buses due right now") : "")
+    }
+
+    @ViewBuilder private func selectedBusBanner(_ bus: BusRenderState.Bus) -> some View {
+        let clearButton = Button("Clear selection", systemImage: "xmark.circle.fill") {
+            store.selectedVehicleID = nil
+        }
+        .labelStyle(.iconOnly)
+        .foregroundStyle(.secondary)
+        .frame(minWidth: 44, minHeight: 44)
+        .contentShape(.rect)
+        .buttonStyle(.plain)
+
+        Group {
+            if typeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 8) {
+                        LinePill(mode: .bus, line: bus.lineName, color: bus.color ?? busRed, compact: true)
+                        Spacer(minLength: 4)
+                        if let due = bus.dueAtStop {
+                            Text(LiveBusMarkersLayer.label(due: due, now: store.now))
+                                .font(.body.weight(.bold))
+                                .monospacedDigit()
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                                .foregroundStyle(Theme.tint)
+                        }
+                        clearButton
+                    }
+                    Text(bus.destination.isEmpty ? "Bus \(bus.lineName)" : "to \(bus.destination)")
+                        .font(.subheadline.weight(.semibold))
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let away = bus.stopsAway {
+                        Text(LiveBusSummary.stopsAway(stopsAway: away, near: bus.nearStop, waiting: bus.waiting))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            } else {
+                HStack(spacing: 8) {
+                    LinePill(mode: .bus, line: bus.lineName, color: bus.color ?? busRed, compact: true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(bus.destination.isEmpty ? "Bus \(bus.lineName)" : "to \(bus.destination)")
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(1)
+                        if let away = bus.stopsAway {
+                            Text(LiveBusSummary.stopsAway(stopsAway: away, near: bus.nearStop, waiting: bus.waiting))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(2)
+                        }
+                    }
+                    Spacer(minLength: 4)
+                    if let due = bus.dueAtStop {
+                        Text(LiveBusMarkersLayer.label(due: due, now: store.now))
+                            .font(.subheadline.weight(.bold))
+                            .monospacedDigit()
+                            .foregroundStyle(Theme.tint)
+                    }
+                    clearButton
+                }
+            }
+        }
+        .padding(.leading, 12)
+        .padding(.trailing, 4)
+        .padding(.vertical, 6)
+        .surface(outline: Theme.tint)
+        .transaction { $0.animation = nil }
+    }
+
+    @ViewBuilder private var liveArrivals: some View {
+        let isMatchingStop = store.stopWatch?.stop.id == stop.id
+        let approaches = isMatchingStop ? store.stopApproaches : []
+        if !approaches.isEmpty {
+            VStack(spacing: 0) {
+                ForEach(Array(approaches.prefix(12).enumerated()), id: \.element.id) { index, approach in
+                    if index > 0 { Divider().padding(.leading, 12) }
+                    Button {
+                        tapApproach(approach)
+                    } label: {
+                        approachRow(approach)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("Shows this bus moving on the map")
+                }
+            }
+            .surface()
+            .transaction { $0.animation = nil }
+
+            Text("Positions estimated from TfL arrivals")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 4)
+        } else if isMatchingStop, let problem = store.problem {
+            Label(problem, systemImage: "antenna.radiowaves.left.and.right.slash")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(14)
+                .surface()
+        } else if isMatchingStop, store.updatedAt != nil {
+            Label(selectedLineID == nil
+                  ? "No buses on the way to this stop right now"
+                  : "No live buses on route \(filterLines.first { $0.id == selectedLineID }?.name ?? selectedLineID!.uppercased()) right now",
+                  systemImage: "bus")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(14)
+                .surface()
+        } else {
+            HStack(spacing: 10) {
+                ProgressView().controlSize(.small)
+                Text("Finding live buses…")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(14)
+            .surface()
+        }
+    }
+
+    private func tapApproach(_ approach: LiveBusStore.StopApproach) {
+        if let busCoord = approach.coordinate {
+            store.selectedVehicleID = approach.arrival.vehicleID
+            scene.frame([stop.coordinate, busCoord], margin: 1_500)
+        } else if selectedLineID != approach.arrival.lineID {
+            // Bus wasn't in the top-10 All-lines batch: carry the tapped vehicle ID across the
+            // route filter switch so it stays highlighted and frames once the line loads.
+            store.focusVehicleOnRouteSwitch(approach.arrival.vehicleID, stopID: stop.id, lineID: approach.arrival.lineID)
+            selectedLineID = approach.arrival.lineID
+            framedBusesForKey = nil
+            scene.selectBusStopLine(approach.arrival.lineID)
+        } else {
+            store.selectedVehicleID = approach.arrival.vehicleID
+        }
+    }
+
+    @ViewBuilder private func approachRow(_ approach: LiveBusStore.StopApproach) -> some View {
+        let isSelected = store.selectedVehicleID == approach.arrival.vehicleID
+        let eta = LiveBusMarkersLayer.label(due: approach.arrival.expected, now: store.now)
+        let detail: String = if let away = approach.stopsAway {
+            LiveBusSummary.stopsAway(stopsAway: away, near: approach.nearStop, waiting: approach.waiting)
+        } else {
+            "Due at \(approach.arrival.expected.clock)"
+        }
+
+        Group {
+            if typeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        LinePill(mode: .bus, line: approach.arrival.lineName, color: busRed, compact: true)
+                        Spacer(minLength: 6)
+                        HStack(spacing: 4) {
+                            Text(eta)
+                                .font(.body.weight(.bold))
+                                .monospacedDigit()
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                            LiveDot()
+                        }
+                    }
+                    Text(approach.arrival.destination.isEmpty ? "Bus \(approach.arrival.lineName)" : approach.arrival.destination)
+                        .font(.subheadline.weight(.medium))
+                    Text(detail)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.vertical, 8)
+            } else {
+                HStack(spacing: 12) {
+                    LinePill(mode: .bus, line: approach.arrival.lineName, color: busRed, compact: true)
+                        .frame(minWidth: 46, alignment: .leading)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(approach.arrival.destination.isEmpty ? "Bus \(approach.arrival.lineName)" : approach.arrival.destination)
+                            .font(.subheadline.weight(.medium))
+                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text(detail)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 8)
+                    HStack(spacing: 4) {
+                        Text(eta)
+                            .font(.subheadline.weight(.bold))
+                            .monospacedDigit()
+                            .fixedSize(horizontal: true, vertical: false)
+                        LiveDot()
+                    }
+                }
+                .padding(.vertical, 6)
+            }
+        }
+        .padding(.horizontal, 12)
+        .frame(minHeight: 56)
+        .background {
+            if isSelected { RoundedRectangle(cornerRadius: 12).fill(Theme.tint.opacity(0.12)).padding(3) }
+        }
+        .contentShape(.rect)
+    }
+
+    /// Fallback for stops outside London (from Transitous's nearby departures), matching the
+    /// exact same stop identity used by `BusStop.fromNearby` so opposite sides never mix.
+    private var nearbyFallbackList: some View {
+        let matching = (departures.nearby?.value ?? []).filter {
+            ($0.mode == .bus || $0.mode == .coach)
+                && BusStop.nearbyStopID(name: $0.stopName, coordinate: $0.stopCoordinate) == stop.id
+        }
+        return Group {
+            if matching.isEmpty {
+                Text("No upcoming departures for this stop right now.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(14)
+                    .surface()
+            } else {
+                TimelineView(.periodic(from: .now, by: 30)) { context in
+                    VStack(spacing: 0) {
+                        ForEach(Array(matching.enumerated()), id: \.element.id) { index, line in
+                            if index > 0 { Divider().padding(.leading, 12) }
+                            NavigationLink(value: Page.line(line)) {
+                                NearbyRow(line: line, now: context.date)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .surface()
+                }
+            }
         }
     }
 }
@@ -237,9 +923,12 @@ struct LineSheet: View {
                 ForEach(Array(approaching.prefix(6).enumerated()), id: \.element.id) { index, approach in
                     if index > 0 { Divider().padding(.leading, 74) }
                     // A button rather than a tap gesture, so VoiceOver reads the row as one.
-                    Button { scene.frame([approach.bus.coordinate, line.stopCoordinate], margin: 400) } label: {
+                    Button {
+                        store.selectedVehicleID = approach.bus.id
+                        scene.frame([approach.bus.coordinate, line.stopCoordinate], margin: 400)
+                    } label: {
                         HStack(spacing: 12) {
-                            Text(LiveBusLayer.label(approach, now: store.now))
+                            Text(LiveBusMarkersLayer.label(approach, now: store.now))
                                 .font(.body.weight(.semibold))
                                 .monospacedDigit()
                                 .frame(width: 58, alignment: .leading)
@@ -261,7 +950,7 @@ struct LineSheet: View {
             .surface()
             .transaction { $0.animation = nil }
         }
-        Text("Positions estimated from TfL arrivals, every 30 seconds")
+        Text("Positions estimated from TfL arrivals")
             .font(.caption)
             .foregroundStyle(.secondary)
             .padding(.horizontal, 4)

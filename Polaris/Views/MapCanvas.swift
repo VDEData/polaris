@@ -9,19 +9,44 @@ struct MapCanvas: View {
     @Environment(DepartureStore.self) private var departures
     @Environment(LocationService.self) private var location
     @Environment(LiveBusStore.self) private var buses
+    @Environment(BusStopStore.self) private var busStops
     @Environment(AppSettings.self) private var settings
     @Environment(\.scenePhase) private var scenePhase
-    @State private var height: CGFloat = 800
+    @State private var mapSize = CGSize(width: 440, height: 800)
     /// The map is turned away from north, so the compass shows in place of 3D.
     @State private var isTurned = false
+    /// Last settled visible map region (exact uncovered area via MapProxy), driving
+    /// Citymapper-style bus stop discovery & decluttering.
+    @State private var visibleRegion: BusStopVisibility.VisibleRegion?
+    /// Raw MapKit region from the last camera callback, used as fallback before MapProxy mounts.
+    @State private var rawMapRegion: MKCoordinateRegion?
+    /// Bus stop IDs shown on the previous camera settle so panning doesn't flicker between neighbours.
+    @State private var lastShownStopIDs: Set<String> = []
+    /// In-flight lookup when the rider taps a Journey boarding/alighting bus stop pin.
+    @State private var journeyLookupTask: Task<Void, Never>?
+    @State private var resolvingJourneyStopKey: String?
+    @State private var journeyStopNotice: String?
     /// The map's own buttons live outside it, in the lane under the clock.
     @Namespace private var mapScope
 
     /// Go's ride wins over whatever the page asked to show.
     private var busWatch: BusWatch? { router.trip?.busWatch ?? scene.busWatch }
+    /// A pressed bus stop's multi-route watch, active whenever Go isn't overriding the map.
+    private var busStopWatch: BusStopWatch? { router.trip == nil ? scene.busStopWatch : nil }
+    /// Pages where viewport bus stops can show (kept clear while watching live buses on a pressed
+    /// stop, during route comparison, or during Go guidance so moving bus badges stay unobstructed).
+    private var allowsBusStopLayer: Bool {
+        guard router.trip == nil, scene.pins.isEmpty else { return false }
+        switch scene.content {
+        case .home: return true
+        case .journey: return busWatch == nil
+        case .results, .busStop, .stop: return false
+        }
+    }
 
     var body: some View {
         @Bindable var scene = scene
+        MapReader { proxy in
         Map(position: $scene.position, scope: mapScope) {
             // Annotations don't inherit the environment; passing the objects (not their
             // values) keeps the compass and the map turning from redrawing everything.
@@ -35,17 +60,32 @@ struct MapCanvas: View {
                 Annotation("", coordinate: estimate.clLocation, anchor: .center) { EstimatedDot() }
                     .annotationTitles(.hidden)
             }
-            if case .home = scene.content, scene.pins.isEmpty { nearbyStops }
+            if case .home = scene.content, scene.pins.isEmpty { nearbyTransitStops }
+            if allowsBusStopLayer { mapBusStops }
             ForEach(scene.pins) { place in
                 Marker(place.name, coordinate: place.coordinate.clLocation).tint(Theme.tint)
             }
-            if let busWatch {
-                // The whole route only where no journey line already shows the way.
-                LiveBusLayer(store: buses, watch: busWatch, yours: router.trip?.yourBus?.id,
-                             drawsRoute: !scene.isJourney, scene: scene)
-            }
             if case .stop(let coordinate, let name, let color) = scene.content {
                 Annotation(name, coordinate: coordinate.clLocation) { StopDot(color: color) }
+            }
+            if case .busStop(let stop) = scene.content {
+                Annotation(stop.name, coordinate: stop.coordinate.clLocation) {
+                    BusStopPin(stop: stop, showLetter: true, isSelected: true, quiet: false) {
+                        scene.frame([stop.coordinate], margin: 180 * MKMapPointsPerMeterAtLatitude(stop.coordinate.latitude))
+                    }
+                }
+                .annotationTitles(.visible)
+            }
+            if busWatch != nil || busStopWatch != nil {
+                LiveBusRoutesLayer(render: buses.render)
+                LiveBusMarkersLayer(
+                    render: buses.render,
+                    yours: router.trip?.yourBus?.id,
+                    selected: buses.selectedVehicleID,
+                    allowAmbientPulse: router.trip == nil && busStopWatch != nil,
+                    scene: scene,
+                    onSelectBus: selectBus
+                )
             }
             if case .results(let journeys) = scene.content {
                 ForEach(Array(journeys.enumerated().reversed()), id: \.element.id) { index, journey in
@@ -57,7 +97,8 @@ struct MapCanvas: View {
                 let journey = router.trip?.journey.id == shown.id ? router.trip!.journey : shown
                 JourneyLines(journey: journey, dimmed: false, walkOverride: router.trip?.walk?.path,
                              activeLeg: router.trip.map { $0.leg.id } ?? scene.focusedLeg, onImagery: onImagery)
-                JourneyStops(journey: journey, destination: destination)
+                JourneyStops(journey: journey, destination: destination, inTrip: router.trip != nil,
+                             resolvingKey: resolvingJourneyStopKey, onTapBusStop: tapJourneyBusStop)
                 // A faster way on offer, edged in blue over the current one, to see where it goes.
                 if let offer = router.trip?.offer {
                     JourneyLines(journey: offer.journey, dimmed: false, casing: Theme.tint, onImagery: onImagery)
@@ -70,14 +111,54 @@ struct MapCanvas: View {
         // wide open on a Duo, the half beside it.
         .safeAreaPadding(.bottom, bottomInset)
         .safeAreaPadding(.leading, leadingInset)
-        .overlay(alignment: .topTrailing) { MapButtons(scope: mapScope, isTurned: isTurned) }
+        .overlay(alignment: .topTrailing) {
+            MapButtons(scope: mapScope, isTurned: isTurned, showsBusStopsToggle: allowsBusStopLayer,
+                       busStopsZoomedOut: busStopsZoomedOut, onToggleBusStops: toggleBusStops)
+        }
+        .overlay(alignment: .top) {
+            if let notice = journeyStopNotice {
+                Text(notice)
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(Theme.ink)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(.regularMaterial, in: .capsule)
+                    .overlay(Capsule().strokeBorder(Theme.hairline, lineWidth: 0.5))
+                    .shadow(color: .black.opacity(0.14), radius: 6, y: 2)
+                    .padding(.leading, leadingInset)
+                    .padding(.top, 12)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+                    .accessibilityAddTraits(.isStaticText)
+            }
+        }
+        .animation(.snappy(duration: 0.2), value: journeyStopNotice)
+        .onChange(of: scene.content) { _, _ in
+            journeyLookupTask?.cancel()
+            resolvingJourneyStopKey = nil
+            journeyStopNotice = nil
+        }
         .mapScope(mapScope)
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { mapSize = $0 }
         .onMapCameraChange(frequency: .continuous) { context in
             scene.cameraHeading = context.camera.heading
             // Only when it flips: the map's body doesn't follow the heading itself.
             let turned = Self.isTurned(context.camera.heading)
             if turned != isTurned { isTurned = turned }
+            if visibleRegion == nil {
+                rawMapRegion = context.region
+                visibleRegion = uncoveredRegion(using: proxy, fallback: context.region)
+            }
+        }
+        .onMapCameraChange(frequency: .onEnd) { context in
+            rawMapRegion = context.region
+            let next = uncoveredRegion(using: proxy, fallback: context.region)
+            if let current = visibleRegion {
+                let kept = busStops.visibleStops(in: current, enabled: settings.showBusStops,
+                                                 previouslyShownIDs: lastShownStopIDs,
+                                                 nearbyFallback: departures.nearby?.value ?? []).stops
+                lastShownStopIDs = Set(kept.map(\.id))
+            }
+            visibleRegion = next
         }
         .onChange(of: scenePhase, initial: true) { _, phase in
             if phase == .active { location.startHeading() } else { location.stopHeading() }
@@ -93,7 +174,10 @@ struct MapCanvas: View {
         // show again in the part of the map left showing, unless you've moved the map yourself,
         // once the sheet and its insets have settled. MapKit keeps its old centre otherwise, and
         // after a rest change the route could end up a town away.
-        .onChange(of: visibleArea) { scene.windowChangedShape() }
+        .onChange(of: visibleArea) {
+            scene.windowChangedShape()
+            if let raw = rawMapRegion { visibleRegion = uncoveredRegion(using: proxy, fallback: raw) }
+        }
         .onChange(of: ButtonLane(width: mapWidth, onCover: router.barIsBeside), initial: true) { _, lane in
             // On a narrow phone, and on the cover, the map's buttons run down the trailing side,
             // about 56 pt, kept clear when framing.
@@ -103,15 +187,28 @@ struct MapCanvas: View {
             try? await Task.sleep(for: .milliseconds(700))
             guard !Task.isCancelled else { return }
             scene.reframeAfterShapeChange()
+            if let raw = rawMapRegion { visibleRegion = uncoveredRegion(using: proxy, fallback: raw) }
         }
-        // Live buses for whichever line is on show, while the app is open; the task
-        // ends (and with it the 30-second refresh) when the map moves on.
-        .task(id: BusTask(watch: busWatch, active: scenePhase == .active)) {
-            guard let busWatch, scenePhase == .active else {
-                if busWatch == nil { buses.clear() }
+        // Fetch TfL bus stops for whichever part of London the map settles on.
+        .task(id: StopFetchTask(region: visibleRegion, enabled: settings.showBusStops && allowsBusStopLayer, active: scenePhase == .active)) {
+            guard let region = visibleRegion, settings.showBusStops, allowsBusStopLayer, scenePhase == .active else { return }
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled else { return }
+            await busStops.loadIfNeeded(for: region, appKey: settings.tflKey)
+        }
+        // Live buses for whichever line or pressed bus stop is on show, while the app is open;
+        // the task ends (and with it the 30-second refresh & smooth motion) when the map moves on.
+        .task(id: BusTask(watch: busWatch, stopWatch: busStopWatch, drawsFullRoute: !scene.isJourney, isGoMode: router.trip != nil, active: scenePhase == .active)) {
+            guard busWatch != nil || busStopWatch != nil else {
+                buses.clear()
                 return
             }
-            await buses.run(busWatch, appKey: settings.tflKey)
+            guard scenePhase == .active else { return }
+            if let busWatch {
+                await buses.run(busWatch, drawsFullRoute: !scene.isJourney, isGoMode: router.trip != nil, appKey: settings.tflKey)
+            } else if let busStopWatch {
+                await buses.runStop(busStopWatch, appKey: settings.tflKey)
+            }
         }
         // Stood half-open on a table, the map has only the upright half: centre you in it again.
         .onChange(of: router.inTablePose) {
@@ -121,6 +218,117 @@ struct MapCanvas: View {
         .onChange(of: router.trip?.position != nil) { _, located in
             if located, let trip = router.trip { scene.follow(near: trip.leg.start) }
         }
+        }
+    }
+
+    private var busStopsZoomedOut: Bool {
+        guard let region = visibleRegion else { return false }
+        return region.metersPerPoint > BusStopVisibility.maxAutoMetersPerPoint
+    }
+
+    private func toggleBusStops() {
+        // Already enabled, but hidden because the map is zoomed out to city scale: zoom in to
+        // street scale right away instead of turning the invisible layer off.
+        if settings.showBusStops, busStopsZoomedOut, let region = visibleRegion {
+            scene.zoomToStreet(around: region.center)
+            return
+        }
+        let turningOn = !settings.showBusStops
+        settings.showBusStops = turningOn
+        if turningOn, let region = visibleRegion, region.metersPerPoint > BusStopVisibility.maxAutoMetersPerPoint {
+            scene.zoomToStreet(around: region.center)
+        }
+    }
+
+    private func openBusStop(_ stop: BusStop, initialLine: String? = nil) {
+        busStops.register(stop)
+        if case .busStop = router.path.last {
+            router.path[router.path.count - 1] = .busStop(stop, initialLine: initialLine)
+        } else {
+            router.path.append(.busStop(stop, initialLine: initialLine))
+        }
+    }
+
+    private func tapJourneyBusStop(leg: Leg, coordinate: Coordinate, name: String, isBoarding: Bool) {
+        guard router.trip == nil, case .journey(let shown, _) = scene.content else { return }
+        let journeyID = shown.id
+        let key = JourneyStops.stopKey(leg: leg, isBoarding: isBoarding)
+        journeyLookupTask?.cancel()
+        journeyStopNotice = nil
+        resolvingJourneyStopKey = key
+        let lineHint = isBoarding ? leg.line : nil
+        journeyLookupTask = Task {
+            let resolved = await busStops.resolveStop(near: coordinate, name: name, lineHint: leg.line, appKey: settings.tflKey)
+            guard !Task.isCancelled else { return }
+            if resolvingJourneyStopKey == key { resolvingJourneyStopKey = nil }
+            guard router.trip == nil,
+                  case .journey(let current, _) = scene.content,
+                  current.id == journeyID else { return }
+            if let resolved {
+                openBusStop(resolved, initialLine: lineHint.flatMap(TfLBuses.lineID))
+            } else if isBoarding {
+                // Outside London or offline: still focus the journey's bus leg on the map.
+                scene.focus(leg)
+                router.settle(.medium)
+            } else {
+                journeyStopNotice = "Live buses aren't available for this stop"
+                try? await Task.sleep(for: .seconds(2.5))
+                if !Task.isCancelled { journeyStopNotice = nil }
+            }
+        }
+    }
+
+    private func selectBus(_ bus: BusRenderState.Bus) {
+        buses.selectedVehicleID = bus.id
+        // During Go, keep MapKit following the user rather than stealing the camera.
+        guard router.trip == nil else { return }
+        let anchor: Coordinate? = switch scene.content {
+        case .busStop(let stop): stop.coordinate
+        case .stop(let coordinate, _, _): coordinate
+        case .journey: busWatch?.from
+        default: nil
+        }
+        if let anchor {
+            scene.frame([anchor, bus.coordinate], margin: 1_500)
+        } else {
+            scene.frame([bus.coordinate], margin: 1_500)
+        }
+    }
+
+    /// Reads the exact geographic bounds and screen-point dimensions of the uncovered part of the
+    /// map (clear of the leading Duo pane or bottom sheet) from MapKit's projection in `.global` space.
+    private func uncoveredRegion(using proxy: MapProxy, fallback mk: MKCoordinateRegion) -> BusStopVisibility.VisibleRegion {
+        let width = max(1, router.windowSize.width)
+        let height = max(1, router.windowSize.height)
+        let minX = min(max(0, leadingInset), width * 0.8)
+        let maxX = max(minX + 1, width)
+        let minY: CGFloat = 0
+        let maxY = max(1, height - min(max(0, bottomInset), height * 0.8))
+        let visibleWidthPt = Double(maxX - minX)
+        let visibleHeightPt = Double(maxY - minY)
+        let points = [
+            CGPoint(x: minX, y: minY),
+            CGPoint(x: maxX, y: minY),
+            CGPoint(x: minX, y: maxY),
+            CGPoint(x: maxX, y: maxY),
+        ]
+        let corners = points.compactMap { proxy.convert($0, from: .global) }
+        let centerPoint = CGPoint(x: (minX + maxX) / 2, y: (minY + maxY) / 2)
+        if corners.count == 4, let center = proxy.convert(centerPoint, from: .global) {
+            let lats = corners.map(\.latitude)
+            let lons = corners.map(\.longitude)
+            let latDelta = max(0.0005, (lats.max() ?? center.latitude) - (lats.min() ?? center.latitude))
+            let lonDelta = max(0.0005, (lons.max() ?? center.longitude) - (lons.min() ?? center.longitude))
+            return BusStopVisibility.VisibleRegion(center: Coordinate(center), latDelta: latDelta, lonDelta: lonDelta,
+                                                   widthPoints: visibleWidthPt, heightPoints: visibleHeightPt)
+        }
+        return BusStopVisibility.VisibleRegion(
+            center: Coordinate(mk.center),
+            latDelta: mk.span.latitudeDelta,
+            lonDelta: mk.span.longitudeDelta,
+            widthPoints: visibleWidthPt,
+            heightPoints: visibleHeightPt
+        )
     }
 
     private var onImagery: Bool { settings.mapStyle == .satellite }
@@ -131,7 +339,7 @@ struct MapCanvas: View {
     private var mapStyle: MapStyle {
         let showingRoutes: Bool = switch scene.content {
         case .results, .journey: true
-        case .home, .stop: false
+        case .home, .stop, .busStop: false
         }
         switch (settings.mapStyle, showingRoutes) {
         case (.standard, true):
@@ -169,8 +377,17 @@ struct MapCanvas: View {
         var onCover: Bool
     }
 
+    private struct StopFetchTask: Equatable {
+        var region: BusStopVisibility.VisibleRegion?
+        var enabled: Bool
+        var active: Bool
+    }
+
     private struct BusTask: Equatable {
         var watch: BusWatch?
+        var stopWatch: BusStopWatch?
+        var drawsFullRoute: Bool
+        var isGoMode: Bool
         var active: Bool
     }
 
@@ -188,10 +405,47 @@ struct MapCanvas: View {
         return Router.lowHeight
     }
 
-    private var sheetInset: CGFloat { router.restHeight ?? height * 0.48 }
+    private var sheetInset: CGFloat { router.restHeight ?? mapSize.height * 0.48 }
 
-    @MapContentBuilder private var nearbyStops: some MapContent {
-        let lines = departures.nearby?.value ?? []
+    /// Viewport-driven, Citymapper-style bus stops across the visible map.
+    @MapContentBuilder private var mapBusStops: some MapContent {
+        if let region = visibleRegion {
+            let selection = busStops.visibleStops(
+                in: region,
+                enabled: settings.showBusStops,
+                previouslyShownIDs: lastShownStopIDs,
+                nearbyFallback: departures.nearby?.value ?? []
+            )
+            // On a journey screen, keep surrounding bus stops quieter so the journey's own route
+            // and boarding/alighting stops stay primary, hiding duplicates right on top of them.
+            let journeyBusCoords: [Coordinate] = {
+                if case .journey(let journey, _) = scene.content {
+                    return journey.transitLegs.filter { $0.mode == .bus }.flatMap { [$0.start, $0.end].compactMap { $0 } }
+                }
+                return []
+            }()
+            let shown = selection.stops.filter { stop in
+                !journeyBusCoords.contains { $0.distance(to: stop.coordinate) < 25 }
+            }
+            ForEach(shown) { stop in
+                Annotation(stop.name, coordinate: stop.coordinate.clLocation) {
+                    BusStopPin(
+                        stop: stop,
+                        showLetter: selection.showsLetters,
+                        isSelected: false,
+                        quiet: scene.isJourney
+                    ) {
+                        openBusStop(stop)
+                    }
+                }
+                .annotationTitles(.hidden)
+            }
+        }
+    }
+
+    /// Nearby non-bus transit stations (Tube, DLR, Rail, Elizabeth line, Tram) on Home.
+    @MapContentBuilder private var nearbyTransitStops: some MapContent {
+        let lines = (departures.nearby?.value ?? []).filter { $0.mode != .bus && $0.mode != .coach }
         let stops = Dictionary(grouping: lines, by: \.stopName).compactMap { $0.value.first }
         ForEach(stops) { line in
             Annotation(line.stopName, coordinate: line.stopCoordinate.clLocation) {
@@ -210,6 +464,58 @@ struct MapCanvas: View {
             }
             .annotationTitles(.hidden)
         }
+    }
+}
+
+/// A bus stop marker on the map: London bus red badge with a bus icon, revealing the TfL stop
+/// flag letter ("K", "S", "ZA") at street zoom, and growing cleanly when selected.
+private struct BusStopPin: View {
+    var stop: BusStop
+    var showLetter: Bool
+    var isSelected: Bool
+    var quiet: Bool
+    var action: () -> Void
+
+    private static let busRed = Theme.line(LineColors.color(line: nil, mode: .bus))
+
+    var body: some View {
+        let letter = (showLetter || isSelected) ? stop.letter : nil
+        let size: CGFloat = isSelected ? 30 : quiet ? 18 : 22
+
+        Button(action: action) {
+            ZStack {
+                if let letter, !quiet {
+                    Text(letter)
+                        .font(.system(size: isSelected ? 12 : 10, weight: .heavy, design: .rounded))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, letter.count > 1 ? 5 : 0)
+                        .frame(minWidth: size, minHeight: size)
+                        .background(Self.busRed, in: .capsule)
+                        .overlay(Capsule().strokeBorder(isSelected ? Theme.tint : .white, lineWidth: isSelected ? 2.5 : 1.5))
+                        .shadow(color: .black.opacity(isSelected ? 0.35 : 0.22), radius: isSelected ? 3 : 1.5, y: 1)
+                } else {
+                    Image(systemName: "bus.fill")
+                        .font(.system(size: isSelected ? 13 : quiet ? 9 : 10, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: size, height: size)
+                        .background(Self.busRed.opacity(quiet ? 0.88 : 1), in: .circle)
+                        .overlay(Circle().strokeBorder(isSelected ? Theme.tint : .white, lineWidth: isSelected ? 2.5 : 1.5))
+                        .shadow(color: .black.opacity(isSelected ? 0.35 : 0.22), radius: isSelected ? 3 : 1.5, y: 1)
+                }
+            }
+            .padding(isSelected ? 8 : 5)
+            .contentShape(.circle)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(accessibilityLabel)
+        .accessibilityHint("Shows live buses coming to this stop")
+    }
+
+    private var accessibilityLabel: String {
+        var parts = [stop.name]
+        if let letter = stop.letter { parts.append("Stop \(letter)") }
+        if !stop.lines.isEmpty { parts.append("buses \(stop.lines.prefix(4).joined(separator: ", "))") }
+        return parts.joined(separator: ", ")
     }
 }
 
@@ -320,17 +626,65 @@ struct JourneyLines: MapContent {
 }
 
 /// Where you board and get off, labelled like an atlas, and the destination's star.
+/// Outside Go, bus boarding and alighting stops are tappable so pressing one opens live buses there.
 struct JourneyStops: MapContent {
     var journey: Journey
     var destination: Place
+    var inTrip: Bool = false
+    var resolvingKey: String? = nil
+    var onTapBusStop: (Leg, Coordinate, String, Bool) -> Void = { _, _, _, _ in }
+
+    static func stopKey(leg: Leg, isBoarding: Bool) -> String {
+        "\(leg.id.uuidString)|\(isBoarding ? "start" : "end")"
+    }
 
     var body: some MapContent {
         ForEach(journey.transitLegs) { leg in
             if let start = leg.start {
-                Annotation(leg.fromName, coordinate: start.clLocation) { StopDot(color: leg.lineColor) }
+                if leg.mode == .bus, !inTrip {
+                    let isResolving = resolvingKey == Self.stopKey(leg: leg, isBoarding: true)
+                    Annotation(leg.fromName, coordinate: start.clLocation) {
+                        Button { onTapBusStop(leg, start, leg.fromName, true) } label: {
+                            Image(systemName: "bus.fill")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(.white)
+                                .frame(width: 22, height: 22)
+                                .background(Theme.line(leg.lineColor), in: .circle)
+                                .overlay(Circle().strokeBorder(isResolving ? Theme.tint : .white, lineWidth: isResolving ? 3 : 2))
+                                .shadow(color: .black.opacity(0.28), radius: 2, y: 1)
+                                .scaleEffect(isResolving ? 1.15 : 1)
+                                .padding(6)
+                                .contentShape(.circle)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("\(leg.fromName), bus \(leg.line ?? "")")
+                        .accessibilityHint("Shows live buses moving towards this stop")
+                    }
+                } else {
+                    Annotation(leg.fromName, coordinate: start.clLocation) { StopDot(color: leg.lineColor) }
+                }
             }
             if let end = leg.end {
-                Annotation(leg.toName, coordinate: end.clLocation) { StopDot(color: leg.lineColor) }
+                if leg.mode == .bus, !inTrip {
+                    let isResolving = resolvingKey == Self.stopKey(leg: leg, isBoarding: false)
+                    Annotation(leg.toName, coordinate: end.clLocation) {
+                        Button { onTapBusStop(leg, end, leg.toName, false) } label: {
+                            StopDot(color: leg.lineColor)
+                                .overlay {
+                                    if isResolving {
+                                        Circle().stroke(Theme.tint, lineWidth: 2.5).frame(width: 19, height: 19)
+                                    }
+                                }
+                                .padding(10)
+                                .contentShape(.circle)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("\(leg.toName), bus stop")
+                        .accessibilityHint("Shows live buses at this stop")
+                    }
+                } else {
+                    Annotation(leg.toName, coordinate: end.clLocation) { StopDot(color: leg.lineColor) }
+                }
             }
         }
         if let start = journey.legs.first?.start, !journey.legs.isEmpty {
@@ -359,20 +713,25 @@ private struct StopDot: View {
 /// The map's floating buttons in one stack. Wide open it sits in the system's column under the
 /// clock, on its axis, as Apple's Find My and Maps place theirs; on a phone and open tall, the top
 /// trailing corner. On the cover it keeps to the map's top trailing corner, beside the column.
-/// Locate, then 3D (or the compass while the map is turned), then the map's look; wide open, the
-/// whole-map button at its foot.
+/// Locate, 3D (or compass), Map style, Whole map (wide open), and Bus stops last so the core
+/// controls never shift under the thumb when Bus stops comes and goes.
 struct MapButtons: View {
     let scope: Namespace.ID
     var isTurned: Bool
+    var showsBusStopsToggle: Bool = true
+    var busStopsZoomedOut: Bool = false
+    var onToggleBusStops: () -> Void
     @Environment(Router.self) private var router
     @Environment(AppSettings.self) private var settings
 
-    /// Where the stack ends, in the window, to keep it off the sheet on the cover.
-    @State private var stackBottom: CGFloat?
+    /// Where the stack begins, in the window: invariant across button count changes, so cover fit
+    /// checks never create a layout feedback loop.
+    @State private var stackTop: CGFloat?
 
     var body: some View {
-        // One glass capsule: MapKit draws its buttons bare outside the map. Locate, then 3D (or
-        // the compass while the map is turned), then the map's look, as Maps stacks them.
+        // One glass capsule: Locate, 3D/compass, Map style, Whole map (wide open), and Bus stops
+        // last. On the cover, if all 4 won't fit above the sheet, Bus moves into Map style before
+        // hiding the remaining controls.
         VStack(spacing: 0) {
             MapUserLocationButton(scope: scope)
             divider
@@ -387,10 +746,14 @@ struct MapButtons: View {
                 divider
                 wholeMapButton
             }
+            if showsBusInCapsule {
+                divider
+                busStopsButton
+            }
         }
         .frame(width: 44)
         .glassEffect(.regular, in: .capsule)
-        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { stackBottom = $0 }
+        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { stackTop = $0 }
         // Hidden rather than removed, so it keeps a frame to measure against the sheet.
         .opacity(fits ? 1 : 0)
         .allowsHitTesting(fits)
@@ -403,12 +766,50 @@ struct MapButtons: View {
         .ignoresSafeArea(edges: onCover ? [] : inColumn ? [.top, .trailing] : [])
     }
 
+    /// Shown on pages where the viewport bus stop layer can appear (Home and Journey before live
+    /// buses); hidden during Go and inside a pressed stop so the capsule stays compact.
+    private var showsBusStopsButton: Bool { router.trip == nil && showsBusStopsToggle }
+
+    private var showsBusInCapsule: Bool { showsBusStopsButton && busFitsInCapsule }
+    private var showsBusInMenu: Bool { showsBusStopsButton && !busFitsInCapsule }
+
+    private var busStopsButton: some View {
+        let on = settings.showBusStops
+        let active = on && !busStopsZoomedOut
+        let zoomedOutOn = on && busStopsZoomedOut
+        let busRed = Theme.line(LineColors.color(line: nil, mode: .bus))
+        return Button(action: onToggleBusStops) {
+            Image(systemName: on ? "bus.fill" : "bus")
+                .font(.system(size: active ? 14 : 16, weight: .semibold))
+                .foregroundStyle(active ? Color.white : zoomedOutOn ? busRed : Color.secondary)
+                .frame(width: 28, height: 28)
+                .background(active ? busRed : zoomedOutOn ? busRed.opacity(0.16) : .clear, in: .circle)
+                .frame(width: 44, height: 44)
+                .contentShape(.circle)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Bus stops")
+        .accessibilityValue(active ? "On" : zoomedOutOn ? "On, zoom in to show" : "Off")
+        .accessibilityHint(zoomedOutOn ? "Zooms in to show bus stops" : "Shows or hides bus stops on the map")
+    }
+
     /// Standard or satellite, as Maps' map button offers its looks: the current one checked.
+    /// When the cover's room above the sheet is too tight for a 4th capsule button, Bus stops
+    /// moves in here so Locate and 3D stay reachable.
     private var mapStyleMenu: some View {
         @Bindable var settings = settings
         return Menu {
             Picker("Map", selection: $settings.mapStyle) {
                 ForEach(MapLook.allCases) { Label($0.label, systemImage: $0.symbol).tag($0) }
+            }
+            if showsBusInMenu {
+                Divider()
+                Button(action: onToggleBusStops) {
+                    let label = settings.showBusStops && busStopsZoomedOut
+                        ? "Zoom in for Bus stops"
+                        : (settings.showBusStops ? "Hide Bus stops" : "Show Bus stops")
+                    Label(label, systemImage: settings.showBusStops ? "bus.fill" : "bus")
+                }
             }
         } label: {
             Image(systemName: "map")
@@ -430,12 +831,23 @@ struct MapButtons: View {
     /// The Duo's cover: the column runs the window's height, its status at the top.
     private var onCover: Bool { inColumn && router.foldX == nil }
 
+    private var baseStackHeight: CGFloat {
+        let count: CGFloat = showsWholeMap ? 4 : 3
+        return count * 44 + (count - 1) * 0.75
+    }
+
+    /// On the cover, whether all buttons including Bus stops fit above the sheet.
+    private var busFitsInCapsule: Bool {
+        guard onCover, let sheetTop = router.sheetTop, let stackTop else { return true }
+        return stackTop + baseStackHeight + 44.75 + 12 <= sheetTop
+    }
+
     /// On the cover the stack needs map above the sheet, wherever the stack starts (under Go's
-    /// banner it starts lower). When the sheet rises past it (at full height there is no map),
-    /// the buttons go; Settings keeps its place in the column.
+    /// banner it starts lower). When the sheet rises past even the 3-button base (at full height
+    /// there is no map), the buttons go; Settings keeps its place in the column.
     private var fits: Bool {
-        guard onCover, let sheetTop = router.sheetTop, let stackBottom else { return true }
-        return stackBottom + 12 <= sheetTop
+        guard onCover, let sheetTop = router.sheetTop, let stackTop else { return true }
+        return stackTop + baseStackHeight + 12 <= sheetTop
     }
 
     /// On the cover, near the top of the map just left of the column. The column's status has no
