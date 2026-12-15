@@ -7,6 +7,7 @@ struct RootView: View {
     @State private var scene = MapScene()
     @State private var departures = DepartureStore()
     @State private var buses = LiveBusStore()
+    @State private var busStops = BusStopStore()
     @Environment(LocationService.self) private var location
     @Environment(AppSettings.self) private var settings
 
@@ -38,6 +39,7 @@ struct RootView: View {
                             case .journey(let journey, let query): JourneySheet(journey: journey, query: query)
                             case .board(let leg): BoardSheet(leg: leg)
                             case .line(let line): LineSheet(line: line)
+                            case .busStop(let stop, let initialLine): StopSheet(stop: stop, initialLine: initialLine)
                             }
                         }
                 }
@@ -57,11 +59,13 @@ struct RootView: View {
                 .environment(scene)
                 .environment(departures)
                 .environment(buses)
+                .environment(busStops)
             }
             .environment(router)
             .environment(scene)
             .environment(departures)
             .environment(buses)
+            .environment(busStops)
             .task { await resumeTrip() }
     }
 

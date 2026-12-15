@@ -3,8 +3,9 @@ import Foundation
 /// Where London's buses are. TfL doesn't publish bus GPS, only each bus's predicted
 /// arrival at the stops ahead of it (Countdown), so a bus is placed between the
 /// stop it last passed and the one it's due at next, by how soon it's due. That's
-/// how other London apps draw them too. One request per line every 30 seconds
-/// while a line is on screen (TfL caches it that long anyway), about 25 KB.
+/// how other London apps draw them too. One request per line (or per batch of
+/// vehicles approaching a stop) every 30 seconds while on screen (TfL caches it
+/// that long anyway), about 25–45 KB.
 enum TfLBuses {
     /// One direction of a bus route: its stops in order and the road it takes.
     struct Route: Hashable, Sendable {
@@ -33,16 +34,35 @@ enum TfLBuses {
                 .min { $0.1 < $1.1 }
         }
 
+        /// Distance in metres along `path` at `fraction` of the way from `from` to `to`, when snapped.
+        func distanceAlong(between from: Int, and to: Int, fraction: Double) -> Double? {
+            let f = min(max(fraction, 0), 1)
+            guard let along = stopAlong, along.indices.contains(from), along.indices.contains(to),
+                  along[to] > along[from] else { return nil }
+            return along[from] + (along[to] - along[from]) * f
+        }
+
         /// The point `fraction` of the way from one stop to the next, along the road where it can.
         func point(between from: Int, and to: Int, fraction: Double) -> (coordinate: Coordinate, heading: Double?) {
             let f = min(max(fraction, 0), 1)
-            if let along = stopAlong, along[to] > along[from] {
-                let distance = along[from] + (along[to] - along[from]) * f
+            if let distance = distanceAlong(between: from, and: to, fraction: f) {
                 return Geometry.point(at: distance, on: path)
             }
             let (a, b) = (stops[from].coordinate, stops[to].coordinate)
             let c = Coordinate(latitude: a.latitude + (b.latitude - a.latitude) * f, longitude: a.longitude + (b.longitude - a.longitude) * f)
             return (c, Geometry.bearing(from: a, to: b))
+        }
+
+        /// The stretch of road leading into `stopIndex` (up to `stopsBack` stops behind it),
+        /// so approaching buses visibly travel along their street corridor even over a journey.
+        func approachPath(to stopIndex: Int, stopsBack: Int = 8) -> [Coordinate] {
+            guard stops.indices.contains(stopIndex), stopIndex > 0 else { return [] }
+            let startStop = max(0, stopIndex - stopsBack)
+            if let along = stopAlong, along.indices.contains(startStop), along.indices.contains(stopIndex),
+               along[stopIndex] > along[startStop] {
+                return Geometry.slice(path, from: along[startStop], to: along[stopIndex])
+            }
+            return Array(stops[startStop...stopIndex].map(\.coordinate))
         }
     }
 
@@ -53,6 +73,8 @@ enum TfLBuses {
         var direction: String
         var destination: String
         var expected: Date
+        /// TfL's lowercase line id when carried by the response (used for multi-line vehicle feeds).
+        var lineID: String = ""
     }
 
     /// A bus on the map.
@@ -69,6 +91,8 @@ enum TfLBuses {
         var due: [String: Date]
         /// Not started yet: at the first stop, or laying over there.
         var waiting = false
+        /// Metres along `route.path`, when snapped to the road, for smooth forward gliding.
+        var alongPath: Double? = nil
     }
 
     /// The lines TfL runs as buses: the name as people say it, in TfL's form ("N25" is "n25").
@@ -126,7 +150,8 @@ enum TfLBuses {
             guard let vehicle = a.vehicleId, !vehicle.isEmpty, let stop = a.naptanId,
                   let expected = Time.iso(a.expectedArrival) else { return nil }
             return Prediction(vehicleID: vehicle, stopID: stop, direction: a.direction ?? "",
-                              destination: (a.destinationName ?? "").trimmingCharacters(in: .whitespaces), expected: expected)
+                              destination: (a.destinationName ?? "").trimmingCharacters(in: .whitespaces),
+                              expected: expected, lineID: lineID(a.lineId) ?? "")
         }
     }
 
@@ -134,10 +159,16 @@ enum TfLBuses {
 
     /// Every bus on this route at `now`, placed between the stop it last passed and
     /// the one it's due at next. One still to start sits at the first stop, `waiting`.
-    static func buses(on route: Route, from predictions: [Prediction], at now: Date) -> [Bus] {
+    /// - Parameter observedAt: When these predictions were fetched; prevents buses crawling in
+    ///   traffic on a fresh poll from freezing at `fraction == 0`.
+    static func buses(on route: Route, from predictions: [Prediction], at now: Date, observedAt: Date? = nil) -> [Bus] {
         let index = Dictionary(route.stops.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { a, _ in a })
-        let byVehicle = Dictionary(grouping: predictions.filter { $0.direction == route.direction && index[$0.stopID] != nil },
-                                   by: \.vehicleID)
+        let routeLineID = lineID(route.lineID) ?? route.lineID.lowercased()
+        let byVehicle = Dictionary(grouping: predictions.filter {
+            $0.direction == route.direction
+                && ($0.lineID.isEmpty || $0.lineID == routeLineID)
+                && index[$0.stopID] != nil
+        }, by: \.vehicleID)
         return byVehicle.compactMap { vehicle, predictions -> Bus? in
             // In stop order; a bus's predictions only ever run forwards along the route.
             let calls = predictions.map { (stop: index[$0.stopID]!, at: $0.expected) }.sorted { $0.stop < $1.stop }
@@ -153,28 +184,64 @@ enum TfLBuses {
                 fraction = span > 0 ? now.timeIntervalSince(last.at) / span : 1
             } else {
                 guard next.stop > 0 else {
-                    var waiting = bus(vehicle, at: route.stops[0].coordinate, heading: nil, next: 0, calls: calls, route: route, predictions: predictions)
+                    var waiting = bus(vehicle, at: route.stops[0].coordinate, heading: nil, next: 0,
+                                      alongPath: route.stopAlong?.first, calls: calls, route: route, predictions: predictions)
                     waiting.waiting = true
                     return waiting
                 }
                 from = next.stop - 1
-                // As long as the next stretch takes, by its own times.
+                // As long as the next stretch takes, scaled by road length when snapped.
                 let following = calls.dropFirst(nextCall + 1).first
-                let hop = following.map { $0.at.timeIntervalSince(next.at) / Double(max(1, $0.stop - next.stop)) } ?? 75
+                let rawHop = following.map { $0.at.timeIntervalSince(next.at) / Double(max(1, $0.stop - next.stop)) } ?? 75
+                let hop: Double
+                if let following, let along = route.stopAlong,
+                   along.indices.contains(from), along.indices.contains(next.stop), along.indices.contains(following.stop) {
+                    let prevLen = along[next.stop] - along[from]
+                    let nextPerStop = (along[following.stop] - along[next.stop]) / Double(max(1, following.stop - next.stop))
+                    if prevLen > 20, nextPerStop > 20 {
+                        let ratio = min(max(prevLen / nextPerStop, 0.5), 2.5)
+                        hop = rawHop * ratio
+                    } else {
+                        hop = rawHop
+                    }
+                } else {
+                    hop = rawHop
+                }
                 let span = min(max(hop, 30), 240)
-                fraction = 1 - min(1, next.at.timeIntervalSince(now) / span)
+                let remaining = next.at.timeIntervalSince(now)
+                // TfL often omits the terminus stop 0 and emits stop 1 with 5–15 min to go while
+                // the bus is still laying over at stop 0: treat it as waiting rather than piling up.
+                if next.stop == 1, remaining > max(span * 2.0, 240) {
+                    var waiting = bus(vehicle, at: route.stops[0].coordinate, heading: nil, next: 1,
+                                      alongPath: route.stopAlong?.first, calls: calls, route: route, predictions: predictions)
+                    waiting.waiting = true
+                    return waiting
+                }
+                // On a fresh poll where a bus is crawling in slow traffic (remaining > span),
+                // anchor the segment duration to the observed snapshot rather than freezing at 0.
+                let effectiveSpan: Double
+                if let observedAt {
+                    let observedRemaining = next.at.timeIntervalSince(observedAt)
+                    effectiveSpan = observedRemaining > span ? min(observedRemaining + 15, 360) : span
+                } else {
+                    effectiveSpan = span
+                }
+                fraction = 1 - min(1, remaining / effectiveSpan)
             }
             let point = route.point(between: from, and: next.stop, fraction: fraction)
-            return bus(vehicle, at: point.coordinate, heading: point.heading, next: next.stop, calls: calls, route: route, predictions: predictions)
+            let along = route.distanceAlong(between: from, and: next.stop, fraction: fraction)
+            return bus(vehicle, at: point.coordinate, heading: point.heading, next: next.stop,
+                       alongPath: along, calls: calls, route: route, predictions: predictions)
         }
         .sorted { $0.nextStop > $1.nextStop }
     }
 
     private static func bus(_ vehicle: String, at coordinate: Coordinate, heading: Double?, next: Int,
-                            calls: [(stop: Int, at: Date)], route: Route, predictions: [Prediction]) -> Bus {
+                            alongPath: Double?, calls: [(stop: Int, at: Date)], route: Route, predictions: [Prediction]) -> Bus {
         Bus(id: vehicle, coordinate: coordinate, heading: heading, destination: predictions.first?.destination ?? "",
             nextStop: next, due: Dictionary(calls.filter { $0.stop >= next }.map { (route.stops[$0.stop].id, $0.at) },
-                                            uniquingKeysWith: { a, _ in a }))
+                                            uniquingKeysWith: { a, _ in a }),
+            alongPath: alongPath)
     }
 
     // MARK: DTOs
@@ -201,9 +268,69 @@ enum TfLBuses {
     private struct ArrivalDTO: Decodable {
         var vehicleId: String?
         var naptanId: String?
+        var lineId: String?
         var direction: String?
         var destinationName: String?
         var expectedArrival: String?
+    }
+}
+
+/// Smooths each bus's distance along its road polyline across sub-second animation ticks and
+/// 30-second TfL refreshes: prevents backward snaps when Countdown adds delay at a red light,
+/// and glides forward smoothly instead of teleporting when a bus catches up.
+struct BusMotionTracker: Sendable {
+    private struct Tracked: Sendable {
+        var routeKey: String
+        var distanceAlong: Double
+        var updatedAt: Date
+    }
+
+    private var tracked: [String: Tracked] = [:]
+
+    mutating func reset() {
+        tracked.removeAll()
+    }
+
+    mutating func prune(keeping ids: Set<String>) {
+        tracked = tracked.filter { ids.contains($0.key) }
+    }
+
+    mutating func smooth(_ bus: TfLBuses.Bus, on route: TfLBuses.Route, routeKey: String, at now: Date) -> TfLBuses.Bus {
+        guard !bus.waiting, let target = bus.alongPath else {
+            if let along = bus.alongPath {
+                tracked[bus.id] = Tracked(routeKey: routeKey, distanceAlong: along, updatedAt: now)
+            }
+            return bus
+        }
+        guard let previous = tracked[bus.id], previous.routeKey == routeKey else {
+            tracked[bus.id] = Tracked(routeKey: routeKey, distanceAlong: target, updatedAt: now)
+            return bus
+        }
+
+        let dt = max(0, min(now.timeIntervalSince(previous.updatedAt), 5.0))
+        let delta = target - previous.distanceAlong
+        let rendered: Double
+        if abs(delta) > 800 {
+            // Bus reset to a new trip or loop: jump straight to the new position.
+            rendered = target
+        } else if delta < 0 {
+            // Small ETA slip (traffic / red light): hold position cleanly instead of snapping backwards.
+            rendered = delta > -300 ? previous.distanceAlong : target
+        } else if dt <= 0 {
+            rendered = previous.distanceAlong
+        } else {
+            // Normal road speed (up to 25 m/s) tracks 1:1; larger catch-up glides in ~1.8 s.
+            let maxStep = max(25.0 * dt, delta * min(1.0, dt / 1.8))
+            rendered = previous.distanceAlong + min(delta, maxStep)
+        }
+
+        tracked[bus.id] = Tracked(routeKey: routeKey, distanceAlong: rendered, updatedAt: now)
+        let point = Geometry.point(at: rendered, on: route.path)
+        var moved = bus
+        moved.coordinate = point.coordinate
+        moved.heading = point.heading
+        moved.alongPath = rendered
+        return moved
     }
 }
 
@@ -261,6 +388,26 @@ enum Geometry {
         }
         let last = path.suffix(2)
         return (previous, last.count == 2 ? bearing(from: last.first!, to: last.last!) : nil)
+    }
+
+    /// The sub-polyline of `path` between `start` and `end` metres along it.
+    static func slice(_ path: [Coordinate], from start: Double, to end: Double) -> [Coordinate] {
+        guard path.count > 1, end > start, let origin = path.first else { return [] }
+        let startPoint = point(at: start, on: path).coordinate
+        let endPoint = point(at: end, on: path).coordinate
+        var result: [Coordinate] = [startPoint]
+        var previous = origin
+        var travelled = 0.0
+        for next in path.dropFirst() {
+            let (a, b) = (metres(previous, origin: origin), metres(next, origin: origin))
+            travelled += hypot(b.x - a.x, b.y - a.y)
+            if travelled > start, travelled < end {
+                result.append(next)
+            }
+            previous = next
+        }
+        result.append(endPoint)
+        return result
     }
 
     /// Degrees from north.

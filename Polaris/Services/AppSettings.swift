@@ -35,6 +35,11 @@ final class AppSettings {
         didSet { defaults.set(mapStyle.rawValue, forKey: "mapStyle") }
     }
 
+    /// Show bus stops on the map (zoom-adaptive, Citymapper-style). On by default.
+    var showBusStops: Bool {
+        didSet { defaults.set(showBusStops, forKey: "showBusStops") }
+    }
+
     /// Keys pasted in Settings live in the Keychain and beat the build-time ones.
     /// Written only when changed here, never while being read in (`loading`).
     var googleKeyOverride: String { didSet { if !loading { secrets.write(googleKeyOverride, for: "google") } } }
@@ -57,6 +62,7 @@ final class AppSettings {
         routeFilter = defaults.data(forKey: "routeFilter").flatMap { try? JSONDecoder().decode(RouteFilter.self, from: $0) } ?? RouteFilter()
         appearance = defaults.string(forKey: "appearance").flatMap(Appearance.init) ?? .system
         mapStyle = defaults.string(forKey: "mapStyle").flatMap(MapLook.init) ?? .standard
+        showBusStops = defaults.object(forKey: "showBusStops") as? Bool ?? true
         googleKeyOverride = ""
         tflKeyOverride = ""
         contactOverride = ""
