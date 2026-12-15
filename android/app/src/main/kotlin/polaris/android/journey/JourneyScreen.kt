@@ -94,10 +94,13 @@ import polaris.android.ui.polaris
 import polaris.android.ui.shortLineName
 import polaris.android.ui.surface
 import polaris.android.ui.lineColor
+import polaris.engine.BusWatch
+import polaris.engine.Coordinate
 import polaris.engine.Journey
 import polaris.engine.JourneyMap
 import polaris.engine.JourneyQuery
 import polaris.engine.Leg
+import polaris.engine.LiveBusStore
 import polaris.engine.ServiceAlert
 import polaris.engine.ServiceNotice
 import java.time.Instant
@@ -120,6 +123,7 @@ fun JourneyScreen(
     openGo: () -> Unit,
     /** An alert drafted from this route's TfL lines, to check and save (the bell). */
     openAlert: (polaris.engine.RouteAlert) -> Unit = {},
+    onFocusCoordinate: (Coordinate) -> Unit = {},
     openBoard: (Leg) -> Unit,
 ) {
     val model: JourneyViewModel = viewModel(factory = factory { JourneyViewModel(graph, key.searchId, key.journeyId) })
@@ -133,13 +137,29 @@ fun JourneyScreen(
     val query = ui.query
 
     // The map: this route alone, framed; a ride tapped is framed on its own.
+    // London bus legs show live moving buses along the route, and bus stop pins remain quietly tappable.
     var focused by rememberSaveable { mutableStateOf<String?>(null) }
-    val content = remember(journey, query, night, focused) {
+    val activeBusLeg = remember(journey, focused) {
+        val j = journey ?: return@remember null
+        val picked = j.legs.firstOrNull { it.id == focused && BusWatch.fromLeg(it) != null }
+        picked ?: j.legs.firstOrNull { BusWatch.fromLeg(it) != null }
+    }
+    val activeBusWatch = remember(activeBusLeg) { activeBusLeg?.let { BusWatch.fromLeg(it) } }
+    val liveBusSheet by graph.liveBuses.sheet.collectAsStateWithLifecycle()
+
+    val content = remember(journey, query, night, focused, activeBusWatch) {
         journey?.let { j ->
             val drawing = JourneyMap.drawing(j, night, query?.origin?.takeUnless { it.isCurrentLocation }?.coordinate, query?.destination?.takeUnless { it.isCurrentLocation }?.coordinate)
             val leg = j.legs.firstOrNull { it.id == focused }
             val frame = leg?.path?.takeIf { it.size > 1 }?.let { p -> JourneyMap.Bounds(p.minOf { it.latitude }, p.minOf { it.longitude }, p.maxOf { it.latitude }, p.maxOf { it.longitude }) }
-            MapScene.Content(drawing, frame = frame ?: drawing.bounds)
+            MapScene.Content(
+                drawing = drawing,
+                frame = frame ?: drawing.bounds,
+                busWatch = activeBusWatch,
+                allowsBusStopLayer = true,
+                muteBusStops = true,
+                allowJourneyStopTap = true,
+            )
         } ?: MapScene.Content()
     }
     SceneEffect(key, content)
@@ -275,6 +295,14 @@ fun JourneyScreen(
                     item(key = "itinerary") {
                         Itinerary(
                             journey, query, ui,
+                            activeBusLegId = activeBusLeg?.id,
+                            liveBusSheet = liveBusSheet,
+                            now = remember(liveBusSheet.countdownTick) { graph.clock() },
+                            onTapBus = { vehicleID ->
+                                graph.liveBuses.selectBus(vehicleID)
+                                graph.liveBuses.rendered.value.buses.firstOrNull { it.id == vehicleID }
+                                    ?.let { onFocusCoordinate(it.coordinate) }
+                            },
                             onFocus = { leg ->
                                 focused = leg.id
                                 if (docks && leg.mode.isTransit) docked = leg.id
@@ -455,7 +483,18 @@ private fun shareText(journey: Journey, query: JourneyQuery): String {
 
 /** The journey leg by leg on a timeline: walks with directions, rides with their stops, platform and departures. */
 @Composable
-private fun Itinerary(journey: Journey, query: JourneyQuery, ui: JourneyViewModel.Ui, onFocus: (Leg) -> Unit, onBoard: (Leg) -> Unit, modifier: Modifier) {
+private fun Itinerary(
+    journey: Journey,
+    query: JourneyQuery,
+    ui: JourneyViewModel.Ui,
+    activeBusLegId: String?,
+    liveBusSheet: LiveBusStore.SheetState,
+    now: Instant,
+    onTapBus: (String) -> Unit,
+    onFocus: (Leg) -> Unit,
+    onBoard: (Leg) -> Unit,
+    modifier: Modifier,
+) {
     val c = polaris
     Column(modifier.fillMaxWidth().surface(c).padding(16.dp)) {
         journey.legs.forEachIndexed { index, leg ->
@@ -464,6 +503,9 @@ private fun Itinerary(journey: Journey, query: JourneyQuery, ui: JourneyViewMode
                 origin = query.origin.name, destination = query.destination.name,
                 notices = journey.notices.filter { it.leg == leg.id },
                 board = ui.boards[leg.id], reachable = ui.reachable(index),
+                liveBusSheet = if (leg.id == activeBusLegId) liveBusSheet else null,
+                now = now,
+                onTapBus = onTapBus,
                 onFocus = { onFocus(leg) }, onBoard = { onBoard(leg) },
             )
         }
@@ -480,6 +522,9 @@ private fun LegRow(
     notices: List<ServiceNotice>,
     board: Loadable<DepartureBoard>?,
     reachable: Instant?,
+    liveBusSheet: LiveBusStore.SheetState?,
+    now: Instant,
+    onTapBus: (String) -> Unit,
     onFocus: () -> Unit,
     onBoard: () -> Unit,
 ) {
@@ -519,7 +564,7 @@ private fun LegRow(
                 if (leg.mode.isTransit) RideTitle(leg)
             }
             if (leg.mode.isTransit) {
-                RideDetail(leg, notices, board, reachable, onBoard)
+                RideDetail(leg, notices, board, reachable, liveBusSheet, now, onTapBus, onBoard)
             } else {
                 // The walk and its directions on one line where they fit.
                 androidx.compose.foundation.layout.FlowRow(
@@ -589,7 +634,16 @@ private fun RideTitle(leg: Leg) {
 }
 
 @Composable
-private fun RideDetail(leg: Leg, notices: List<ServiceNotice>, board: Loadable<DepartureBoard>?, reachable: Instant?, onBoard: () -> Unit) {
+private fun RideDetail(
+    leg: Leg,
+    notices: List<ServiceNotice>,
+    board: Loadable<DepartureBoard>?,
+    reachable: Instant?,
+    liveBusSheet: LiveBusStore.SheetState?,
+    now: Instant,
+    onTapBus: (String) -> Unit,
+    onBoard: () -> Unit,
+) {
     val c = polaris
     notices.forEach { n -> AlertLine(ServiceAlert(n.title, n.detail.ifEmpty { null }), minor = n.severity == ServiceNotice.Severity.minor) }
     var showStops by rememberSaveable(leg.id) { mutableStateOf(false) }
@@ -622,6 +676,15 @@ private fun RideDetail(leg: Leg, notices: List<ServiceNotice>, board: Loadable<D
         Column(Modifier.padding(start = 2.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             leg.intermediateStops.forEach { Text(it, style = MaterialTheme.typography.bodySmall, color = c.inkSoft) }
         }
+    }
+    if (liveBusSheet != null) {
+        LiveBusesCard(
+            approaching = liveBusSheet.approaching,
+            isLoading = liveBusSheet.isLoading,
+            problem = liveBusSheet.problem,
+            now = now,
+            onTapBus = onTapBus,
+        )
     }
     DepartureStrip(leg, board, reachable, onOpen = onBoard)
     // The line's status, unless TfL's notice above already says it.

@@ -83,6 +83,22 @@ class AppGraph(
     /** Departure boards and what's leaving nearby, each kept a minute, for the whole app. */
     val departures: polaris.engine.DepartureStore by lazy { polaris.engine.DepartureStore(polaris.engine.DepartureProvider(http), clock) }
 
+    /** Viewport-cached London bus stops and nearby opposite-stop resolution. */
+    val busStops: polaris.engine.BusStopStore by lazy { polaris.engine.BusStopStore(http, clock = clock) }
+
+    /** Live bus positions and stop arrival tracking. */
+    val liveBuses: polaris.engine.LiveBusStore by lazy { polaris.engine.LiveBusStore(http, clock = clock) }
+
+    /** Whether nearby bus stop pins show on the map (defaults on; persists on toggle). */
+    val showBusStops: kotlinx.coroutines.flow.MutableStateFlow<Boolean> by lazy {
+        kotlinx.coroutines.flow.MutableStateFlow(settings.showBusStops)
+    }
+
+    fun setShowBusStops(show: Boolean) {
+        settings.showBusStops = show
+        showBusStops.value = show
+    }
+
     /** The live trip, one for the whole app (Go). */
     val trips: polaris.android.trip.TripSession by lazy {
         polaris.android.trip.TripSession(

@@ -111,8 +111,12 @@ fun HomeScreen(
         value = if (shows) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { graph.locator.last() } else null
     }
     val content = remember(here) {
-        here?.let { MapScene.Content(frame = JourneyMap.Bounds(it.latitude - 0.006, it.longitude - 0.01, it.latitude + 0.006, it.longitude + 0.01)) }
-            ?: MapScene.Content()
+        here?.let {
+            MapScene.Content(
+                frame = JourneyMap.Bounds(it.latitude - 0.006, it.longitude - 0.01, it.latitude + 0.006, it.longitude + 0.01),
+                allowsBusStopLayer = true,
+            )
+        } ?: MapScene.Content(allowsBusStopLayer = true)
     }
     SceneEffect(key, content)
 

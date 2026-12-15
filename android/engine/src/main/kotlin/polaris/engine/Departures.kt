@@ -100,6 +100,18 @@ data class NearbyLine(
     val id: String get() = "$line|$headsign"
 }
 
+/** One non-London bus/coach stop with its exact departures, grouped strictly by canonical stop identity. */
+data class NearbyStop(
+    val stop: BusStop,
+    val departures: List<Departure>,
+)
+
+/** Both the line-grouped "Leaving near you" rows and exact per-stop bus departures from one response. */
+data class NearbyResult(
+    val lines: List<NearbyLine>,
+    val busStops: List<NearbyStop>,
+)
+
 /**
  * Departure boards from Transitous's stop times: what leaves a stop, live where the feed has it,
  * and where each one calls next. One request per board, made when a board is shown, so it stays
@@ -113,6 +125,14 @@ class DepartureProvider(private val http: HTTP) {
 
     suspend fun nearby(coordinate: Coordinate, now: Instant = Instant.now()): List<NearbyLine> =
         parseNearby(http.data(nearbyRequest(coordinate, now)), coordinate, now)
+
+    suspend fun nearbyWithStops(coordinate: Coordinate, now: Instant = Instant.now()): NearbyResult {
+        val data = http.data(nearbyRequest(coordinate, now))
+        return NearbyResult(
+            lines = parseNearby(data, coordinate, now),
+            busStops = parseNearbyStops(data, now),
+        )
+    }
 
     companion object {
         /** A board starts this long before the planned departure, so the ones just missed (or still makeable) show above yours. */
@@ -245,6 +265,46 @@ class DepartureProvider(private val http: HTTP) {
                 .sortedWith(compareBy<NearbyLine>({ (it.distance / 100).toInt() }, { it.departures.firstOrNull()?.expected ?: Instant.MAX }))
         }
 
+        /**
+         * Parses bus/coach departures grouped strictly by canonical stop identity
+         * ([BusStop.nearbyStopID]) so opposite sides of the same road never mix even when they
+         * share stop name, route number, and blank headsigns.
+         */
+        fun parseNearbyStops(data: ByteArray, now: Instant): List<NearbyStop> {
+            val response = HTTP.decode<Response>(data)
+            data class Bucket(
+                val name: String,
+                val coordinate: Coordinate,
+                val lines: MutableSet<String> = mutableSetOf(),
+                val headsigns: MutableList<String> = mutableListOf(),
+                val departures: MutableList<Departure> = mutableListOf(),
+            )
+            val buckets = linkedMapOf<String, Bucket>()
+            for (time in response.stopTimes) {
+                val dep = departure(time) ?: continue
+                if (dep.isCancelled || dep.expected <= now.minusSeconds(30)) continue
+                if (dep.mode != LegMode.bus && dep.mode != LegMode.coach) continue
+                val id = BusStop.nearbyStopID(dep.stopName, dep.stopCoordinate)
+                val bucket = buckets.getOrPut(id) { Bucket(dep.stopName, dep.stopCoordinate) }
+                bucket.lines += dep.line
+                if (dep.headsign.isNotEmpty() && dep.headsign !in bucket.headsigns) {
+                    bucket.headsigns += dep.headsign
+                }
+                bucket.departures += dep
+            }
+            return buckets.map { (id, b) ->
+                val stop = BusStop.of(
+                    id = id,
+                    name = b.name,
+                    towards = b.headsigns.take(2).joinToString(" or ").takeIf { it.isNotEmpty() },
+                    coordinate = b.coordinate,
+                    lines = b.lines.sortedWith(TfLBusStops.naturalLineComparator),
+                    isTfL = false,
+                )
+                NearbyStop(stop = stop, departures = b.departures.sortedBy { it.expected })
+            }
+        }
+
         private fun departure(time: Response.StopTime): Departure? {
             val place = time.place
             val scheduled = Time.iso(place.scheduledDeparture) ?: Time.iso(place.departure) ?: return null
@@ -364,6 +424,9 @@ class DepartureStore(
 
     @Volatile var nearby: Loadable<List<NearbyLine>>? = null
         private set
+    /** Per-stop bus departures from the same nearby response, keeping opposite road sides separate. */
+    @Volatile var nearbyBusStops: List<NearbyStop> = emptyList()
+        private set
     @Volatile private var nearbyFetched: Pair<Instant, Coordinate>? = null
     @Volatile private var nearbyAsked: Instant? = null
     @Volatile private var nearbyInFlight = false
@@ -459,10 +522,13 @@ class DepartureStore(
             val shown = nearbyFetched
             val elsewhere = shown != null && (JourneyMap.metres(shown.second, coordinate) >= ELSEWHERE_METRES || Duration.between(shown.first, now).seconds >= OLD_SECONDS)
             if (nearby?.value == null || elsewhere) set { nearby = Loadable.Loading }
-            val lines = provider.nearby(coordinate, now)
+            val result = provider.nearbyWithStops(coordinate, now)
             nearbyFetched = now to coordinate
             nearbyFailures = null
-            set { nearby = Loadable.Loaded(lines) }
+            set {
+                nearbyBusStops = result.busStops
+                nearby = Loadable.Loaded(result.lines)
+            }
         } catch (e: kotlinx.coroutines.CancellationException) {
             nearbyAsked = null
             if (nearby == Loadable.Loading) nearby = null

@@ -39,6 +39,18 @@ class MapScene {
         val estimate: polaris.engine.Coordinate? = null,
         /** See `PolarisMap`'s fitKey: Go refits when the window changes shape. */
         val fitKey: String? = null,
+        /** Single-line live bus tracking (Journey, LineScreen, Go). */
+        val busWatch: polaris.engine.BusWatch? = null,
+        /** Pressed bus stop live tracking (BusStopPage). */
+        val busStopWatch: polaris.engine.BusStopWatch? = null,
+        /** Prominent selected stop pin shown while viewing BusStopPage. */
+        val selectedStop: polaris.engine.BusStop? = null,
+        /** Whether nearby bus stop pins may appear on this page (Home and Journey). */
+        val allowsBusStopLayer: Boolean = false,
+        /** Mutes surrounding bus stop pins when a journey route leads (JourneyPage). */
+        val muteBusStops: Boolean = false,
+        /** Whether journey bus stop pins open live tracking on tap (false during Go). */
+        val allowJourneyStopTap: Boolean = false,
     )
 
     private val contents = mutableStateMapOf<NavKey, Content>()

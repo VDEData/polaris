@@ -8,13 +8,23 @@ import polaris.android.journey.JourneyScreen
 import polaris.android.go.GoScreen
 import polaris.android.journey.BoardScreen
 import polaris.android.journey.LineScreen
+import polaris.android.journey.StopScreen
 import android.Manifest
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
@@ -56,10 +66,25 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.traversalIndex
 import androidx.compose.ui.semantics.isTraversalGroup
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import polaris.android.map.CameraFocus
+import polaris.android.map.CameraSnapshot
+import polaris.engine.BusStop
+import polaris.engine.BusStopVisibility
+import polaris.engine.Coordinate
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -431,6 +456,7 @@ private fun MapAndSheet(
     openAlert: (polaris.engine.RouteAlert) -> Unit,
 ) {
     val scene = LocalScene.current
+    val context = LocalContext.current
     val density = LocalDensity.current
     val direction = LocalLayoutDirection.current
     val scope = rememberCoroutineScope()
@@ -438,27 +464,134 @@ private fun MapAndSheet(
     val content = scene.of(top)
     val showsLocation by shell.showsLocation.collectAsStateLifecycle()
     val recentre by shell.recentre.collectAsStateLifecycle()
+    val showBusStops by graph.showBusStops.collectAsStateLifecycle()
+    val busStopsVersion by graph.busStops.version.collectAsStateLifecycle()
+    val nearbyVersion by graph.departures.version.collectAsStateLifecycle()
+    val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsStateLifecycle()
+    val isResumed = lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
+
+    var visibleRegion by remember { mutableStateOf<BusStopVisibility.VisibleRegion?>(null) }
+    var lastCameraSnapshot by remember { mutableStateOf<CameraSnapshot?>(null) }
+    var isCameraMoving by remember { mutableStateOf(false) }
+    var shownStopIDs by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var cameraFocus by remember { mutableStateOf<CameraFocus?>(null) }
+    // Kept in-memory only so a cold restart after process death still frames Home normally.
+    var keepHomeCamera by remember { mutableStateOf(false) }
+    var savedHomeCamera by remember { mutableStateOf<CameraSnapshot?>(null) }
+    var resolvingStopJob by remember { mutableStateOf<Job?>(null) }
+
+    val focusCoordinate: (Coordinate) -> Unit = { coord ->
+        cameraFocus = CameraFocus(coordinate = coord, minZoom = 15.0)
+    }
+    val openBusStop: (BusStop, String?) -> Unit = { stop, line ->
+        graph.busStops.register(stop)
+        val currentTop = pages.lastOrNull()
+        if (currentTop is HomePage) {
+            savedHomeCamera = lastCameraSnapshot
+            keepHomeCamera = true
+        }
+        if (currentTop is BusStopPage) {
+            if (currentTop.stop?.id != stop.id || currentTop.initialLine != line) {
+                pages[pages.lastIndex] = BusStopPage(stop, line)
+            }
+        } else {
+            pages.add(BusStopPage(stop, line))
+        }
+    }
+
+    val fallbackNearby = remember(nearbyVersion) { graph.departures.nearby?.value.orEmpty() }
+    val fallbackStops = remember(nearbyVersion) { graph.departures.nearbyBusStops.map { it.stop } }
+    val stopResult = remember(busStopsVersion, nearbyVersion, visibleRegion, showBusStops, content.allowsBusStopLayer) {
+        val region = visibleRegion
+        if (region == null || !content.allowsBusStopLayer) {
+            BusStopVisibility.Result(emptyList(), showsLetters = false, isZoomedOut = false)
+        } else {
+            graph.busStops.visibleStops(
+                region = region,
+                enabled = showBusStops,
+                fallbackNearby = fallbackNearby,
+                fallbackStops = fallbackStops,
+                previouslyShownIDs = shownStopIDs,
+            )
+        }
+    }
+    LaunchedEffect(stopResult.stops) {
+        shownStopIDs = stopResult.stops.map { it.id }.toSet()
+    }
+    // Cancel in-flight journey-stop lookups on any navigation or backgrounding so a slow lookup
+    // can never push a stop sheet over Go or another page.
+    LaunchedEffect(top, isResumed) {
+        resolvingStopJob?.cancel()
+        resolvingStopJob = null
+    }
+    LaunchedEffect(isResumed, isCameraMoving, visibleRegion, showBusStops, content.allowsBusStopLayer) {
+        val region = visibleRegion ?: return@LaunchedEffect
+        if (!isResumed || isCameraMoving || !showBusStops || !content.allowsBusStopLayer) return@LaunchedEffect
+        delay(250)
+        graph.busStops.loadIfNeeded(region, enabled = true, appKey = graph.settings.tflKey)
+    }
+    LaunchedEffect(isResumed, content.busStopWatch, content.busWatch) {
+        if (!isResumed) return@LaunchedEffect
+        val stopWatch = content.busStopWatch
+        val lineWatch = content.busWatch
+        when {
+            stopWatch != null -> graph.liveBuses.runStop(stopWatch) { graph.settings.tflKey }
+            lineWatch != null -> graph.liveBuses.run(lineWatch) { graph.settings.tflKey }
+            else -> graph.liveBuses.clear()
+        }
+    }
+
     val sheet = rememberSaveable(saver = SheetState.Saver) { SheetState(Rest.Half, Rest.Half) }
     val bars = remember { mutableStateMapOf<NavKey, Int>() }
     val movablePages = remember(graph, shell, pages) {
         movableContentOf { host: SheetHost ->
-            CompositionLocalProvider(LocalSheet provides host) { SheetPages(graph, shell, pages, openSearch, openSettings, openAlerts, openAlert) }
+            CompositionLocalProvider(LocalSheet provides host) {
+                SheetPages(
+                    graph = graph,
+                    shell = shell,
+                    pages = pages,
+                    openSearch = openSearch,
+                    openSettings = openSettings,
+                    openAlerts = openAlerts,
+                    openAlert = openAlert,
+                    openBusStop = openBusStop,
+                    onFocusCoordinate = focusCoordinate,
+                )
+            }
         }
     }
     var dockHeight by remember { mutableStateOf(0) }
     var bannerHeight by remember { mutableStateOf(0) }
     val banner = scene.bannerOf(top)
 
-    // A page coming on top asks for its rest; a rotation (same page on top) asks for nothing.
+    // A page coming on top asks for its rest; switching opposite/sibling bus stops keeps the sheet height,
+    // and returning from BusStopPage to Home restores the exact camera where the rider was browsing.
     var lastTop by rememberSaveable { mutableStateOf<String?>(null) }
+    var lastTopWasBusStop by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(top) {
+        if (top != null && top !is HomePage && top !is BusStopPage) {
+            keepHomeCamera = false
+            savedHomeCamera = null
+        }
         val name = top.toString()
+        val isBusStop = top is BusStopPage
         if (lastTop == null) {
             lastTop = name
+            lastTopWasBusStop = isBusStop
             return@LaunchedEffect
         }
         if (name == lastTop) return@LaunchedEffect
+        val switchedBetweenStops = lastTopWasBusStop && isBusStop
+        val returnedFromStopToHome = lastTopWasBusStop && top is HomePage
         lastTop = name
+        lastTopWasBusStop = isBusStop
+        if (returnedFromStopToHome) {
+            savedHomeCamera?.let { snap ->
+                cameraFocus = CameraFocus(coordinate = snap.center, exactZoom = snap.zoom)
+                savedHomeCamera = null
+            }
+        }
+        if (switchedBetweenStops) return@LaunchedEffect
         val rest = preferredRest(top)
         if (rest == null) sheet.restore(scope) else sheet.request(scope, rest)
     }
@@ -510,20 +643,33 @@ private fun MapAndSheet(
 
         // What covers the map, for its credit and for fitting routes into the part left showing.
         val bannerDp = if (banner != null) with(density) { bannerHeight.toDp() } + 8.dp else 0.dp
+        val endControlGutter = when {
+            short && content.allowsBusStopLayer -> 124.dp
+            wide -> 72.dp
+            else -> 64.dp
+        }
         val covered = if (wide) {
-            PaddingValues(start = layout.mapStart, top = statusTop + 16.dp + bannerDp, end = 72.dp, bottom = navBottom)
+            PaddingValues(start = layout.mapStart, top = statusTop + 16.dp + bannerDp, end = endControlGutter, bottom = navBottom)
         } else {
             val sheetTop = if (sheet.top.isNaN()) heightPx else sheet.top
-            PaddingValues(top = statusTop + 8.dp + bannerDp, end = 64.dp, bottom = with(density) { (heightPx - sheetTop).coerceAtLeast(0f).toDp() })
+            PaddingValues(top = statusTop + 8.dp + bannerDp, end = endControlGutter, bottom = with(density) { (heightPx - sheetTop).coerceAtLeast(0f).toDp() })
+        }
+        // Bus stop discovery covers the full visible map edge-to-edge (excluding sheet/card, fold, and bars only).
+        val busStopPadding = if (wide) {
+            PaddingValues(start = layout.mapStart, top = statusTop + bannerDp, end = 0.dp, bottom = navBottom)
+        } else {
+            val sheetTop = if (sheet.top.isNaN()) heightPx else sheet.top
+            PaddingValues(top = statusTop + bannerDp, end = 0.dp, bottom = with(density) { (heightPx - sheetTop).coerceAtLeast(0f).toDp() })
         }
 
         PolarisMap(
             drawing = content.drawing,
             others = content.others,
-            frame = content.frame,
+            frame = if (top is HomePage && keepHomeCamera) null else content.frame,
             night = night,
             modifier = Modifier.fillMaxSize().semantics { isTraversalGroup = true; traversalIndex = 1f },
             contentPadding = covered,
+            busStopPadding = busStopPadding,
             // Wide, routes are fitted above the docked card too (the credit stays at the foot).
             // Routes are framed above the credit too, so it never covers the start of a walk or your dot.
             fitPadding = if (wide && scene.dockOf(top) != null) PaddingValues(
@@ -542,6 +688,57 @@ private fun MapAndSheet(
             recentre = recentre,
             estimate = content.estimate,
             fitKey = content.fitKey,
+            busStops = stopResult.stops,
+            selectedStop = content.selectedStop,
+            showsStopLetters = stopResult.showsLetters,
+            muteBusStops = content.muteBusStops,
+            liveBuses = graph.liveBuses,
+            clock = graph.clock,
+            cameraFocus = cameraFocus,
+            allowJourneyStopTap = content.allowJourneyStopTap,
+            onCameraMoveStarted = { isCameraMoving = true },
+            onRegionChanged = { region, snapshot ->
+                isCameraMoving = false
+                visibleRegion = region
+                if (snapshot != null) lastCameraSnapshot = snapshot
+            },
+            onTapBus = { vehicleID ->
+                if (top !is GoPage) {
+                    graph.liveBuses.selectBus(vehicleID)
+                    // On BusStopPage, StopScreen focuses the selected bus cleanly once via LaunchedEffect.
+                    if (top !is BusStopPage) {
+                        graph.liveBuses.rendered.value.buses.firstOrNull { it.id == vehicleID }
+                            ?.let { focusCoordinate(it.coordinate) }
+                    }
+                }
+            },
+            onTapBusStop = { stopID ->
+                val currentTop = pages.lastOrNull()
+                if (currentTop is BusStopPage && currentTop.stop?.id == stopID) return@PolarisMap
+                val hit = stopResult.stops.firstOrNull { it.id == stopID }
+                    ?: content.selectedStop?.takeIf { it.id == stopID }
+                if (hit != null) openBusStop(hit, null)
+            },
+            onTapJourneyBusStop = { coord, name, busLine ->
+                val originPage = pages.lastOrNull()
+                resolvingStopJob?.cancel()
+                resolvingStopJob = scope.launch {
+                    val resolved = graph.busStops.resolveStop(
+                        coordinate = coord,
+                        name = name,
+                        line = busLine,
+                        appKey = graph.settings.tflKey,
+                        fallbackNearby = fallbackNearby,
+                        fallbackStops = fallbackStops,
+                    )
+                    if (!isResumed || pages.lastOrNull() != originPage) return@launch
+                    if (resolved != null) {
+                        openBusStop(resolved, null)
+                    } else {
+                        Toast.makeText(context, R.string.bus_stop_unavailable, Toast.LENGTH_SHORT).show()
+                    }
+                }
+            },
             overlay = {
                 // The status bar's clock and icons sit on a soft band of paper, not straight on map labels.
                 // Opaque behind the bar itself, fading out over 16 dp below it, at every rest.
@@ -567,11 +764,59 @@ private fun MapAndSheet(
                             .onSizeChanged { bannerHeight = it.height },
                     ) { card() }
                 }
-                LocationButton(
-                    Modifier.align(Alignment.TopEnd)
-                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.End))
-                        .padding(top = 12.dp + bannerDp, end = 12.dp),
-                ) { shell.locateMe() }
+                val controlsModifier = Modifier.align(Alignment.TopEnd)
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.End))
+                    .padding(top = 12.dp + bannerDp, end = 12.dp)
+                val toggleBusStops: () -> Unit = {
+                    val isZoomedOut = stopResult.isZoomedOut || ((visibleRegion?.metersPerDp ?: 0.0) > BusStopVisibility.MAX_AUTO_METERS_PER_DP)
+                    when {
+                        !showBusStops -> {
+                            graph.setShowBusStops(true)
+                            if (isZoomedOut) cameraFocus = CameraFocus(coordinate = null, minZoom = 15.2)
+                        }
+                        isZoomedOut -> {
+                            cameraFocus = CameraFocus(coordinate = null, minZoom = 15.2)
+                        }
+                        else -> graph.setShowBusStops(false)
+                    }
+                }
+                if (short) {
+                    Row(controlsModifier, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (content.allowsBusStopLayer) {
+                            BusStopsButton(
+                                enabled = showBusStops,
+                                zoomedOut = stopResult.isZoomedOut,
+                                visibleStops = stopResult.stops,
+                                onClick = toggleBusStops,
+                                onHide = { graph.setShowBusStops(false) },
+                                onSelectStop = { openBusStop(it, null) },
+                            )
+                        }
+                        LocationButton(Modifier) {
+                            keepHomeCamera = false
+                            savedHomeCamera = null
+                            shell.locateMe()
+                        }
+                    }
+                } else {
+                    Column(controlsModifier, verticalArrangement = Arrangement.spacedBy(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        LocationButton(Modifier) {
+                            keepHomeCamera = false
+                            savedHomeCamera = null
+                            shell.locateMe()
+                        }
+                        if (content.allowsBusStopLayer) {
+                            BusStopsButton(
+                                enabled = showBusStops,
+                                zoomedOut = stopResult.isZoomedOut,
+                                visibleStops = stopResult.stops,
+                                onClick = toggleBusStops,
+                                onHide = { graph.setShowBusStops(false) },
+                                onSelectStop = { openBusStop(it, null) },
+                            )
+                        }
+                    }
+                }
                 if (wide) {
                     scene.dockOf(top)?.let { dock ->
                         // At the foot of the map half, above the map's credit.
@@ -623,6 +868,8 @@ private fun SheetPages(
     openSettings: () -> Unit,
     openAlerts: () -> Unit,
     openAlert: (polaris.engine.RouteAlert) -> Unit,
+    openBusStop: (BusStop, String?) -> Unit,
+    onFocusCoordinate: (Coordinate) -> Unit,
 ) {
     // Pages slide in from the end; going back, the page on top slides away over the one under it
     // (and follows the finger during predictive back). Each page is opaque, so they never overlap.
@@ -652,6 +899,7 @@ private fun SheetPages(
                         key, graph, shell, onBack = { pages.removeLastOrNull() },
                         openGo = { if (pages.lastOrNull() == key) pages.add(GoPage) },
                         openAlert = openAlert,
+                        onFocusCoordinate = onFocusCoordinate,
                     ) { leg ->
                         if (pages.lastOrNull() == key) pages.add(BoardPage(key.searchId, key.journeyId, leg.id))
                     }
@@ -663,18 +911,137 @@ private fun SheetPages(
                 }
             }
             entry<BoardPage> { key -> page { BoardScreen(key, graph, onBack = { pages.removeLastOrNull() }) } }
-            entry<LinePage> { key -> page { LineScreen(key, graph, shell, onBack = { pages.removeLastOrNull() }) } }
+            entry<LinePage> { key ->
+                page {
+                    LineScreen(
+                        key, graph, shell,
+                        onBack = { pages.removeLastOrNull() },
+                        onFocusCoordinate = onFocusCoordinate,
+                    )
+                }
+            }
+            entry<BusStopPage> { key ->
+                page {
+                    StopScreen(
+                        key = key,
+                        graph = graph,
+                        onBack = { pages.removeLastOrNull() },
+                        onSwitchStop = openBusStop,
+                        onFocusCoordinate = onFocusCoordinate,
+                        onRefreshNearby = { shell.refreshNearby(force = true) },
+                    )
+                }
+            }
         },
     )
 }
 
-/** The one floating control, top right, clear of the sheet at every rest. */
+/** Floating Locate control, top right, clear of the sheet at every rest. */
 @Composable
 private fun LocationButton(modifier: Modifier, onClick: () -> Unit) {
     val description = stringResource(R.string.location_show_mine)
     Surface(modifier.size(48.dp), shape = CircleShape, color = polaris.surface, shadowElevation = 3.dp) {
         IconButton(onClick = onClick, modifier = Modifier.semantics { contentDescription = description }) {
             Symbol(R.drawable.sym_my_location, null, tint = polaris.tint)
+        }
+    }
+}
+
+/**
+ * Floating Bus stops layer toggle with 3 distinct visual & TalkBack states (active, zoomed-out, off),
+ * plus TalkBack custom actions and long-press access to browse visible bus stops in view without needing
+ * to tap individual MapLibre canvas pins.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun BusStopsButton(
+    enabled: Boolean,
+    zoomedOut: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    visibleStops: List<BusStop> = emptyList(),
+    onHide: (() -> Unit)? = null,
+    onSelectStop: ((BusStop) -> Unit)? = null,
+) {
+    val c = polaris
+    var browseMenuOpen by remember { mutableStateOf(false) }
+    val actionDesc = when {
+        !enabled -> stringResource(R.string.bus_stops_show)
+        zoomedOut -> stringResource(R.string.bus_stops_zoom_in)
+        else -> stringResource(R.string.bus_stops_hide)
+    }
+    val stateDesc = when {
+        !enabled -> stringResource(R.string.bus_stops_state_off)
+        zoomedOut -> stringResource(R.string.bus_stops_state_zoom_in)
+        else -> stringResource(R.string.bus_stops_state_on)
+    }
+    val browseLabel = stringResource(R.string.bus_stops_browse_in_view)
+    val hideLabel = stringResource(R.string.bus_stops_hide)
+
+    val active = enabled && !zoomedOut
+    val fill = if (active) c.tint else c.surface
+    val iconTint = when {
+        active -> if (c.isNight) c.navy else androidx.compose.ui.graphics.Color.White
+        enabled && zoomedOut -> c.tint
+        else -> c.inkSoft
+    }
+    val border = if (enabled && zoomedOut) BorderStroke(1.5.dp, c.tint) else null
+
+    val actions = buildList {
+        if (visibleStops.isNotEmpty() && onSelectStop != null) {
+            add(CustomAccessibilityAction(browseLabel) { browseMenuOpen = true; true })
+        }
+        if (enabled && zoomedOut && onHide != null) {
+            add(CustomAccessibilityAction(hideLabel) { onHide(); true })
+        }
+    }
+
+    Box(modifier) {
+        Surface(
+            modifier = Modifier
+                .size(48.dp)
+                .combinedClickable(
+                    role = Role.Button,
+                    onClick = onClick,
+                    onLongClick = if (visibleStops.isNotEmpty() && onSelectStop != null) {
+                        { browseMenuOpen = true }
+                    } else null,
+                )
+                .semantics {
+                    contentDescription = actionDesc
+                    stateDescription = stateDesc
+                    if (actions.isNotEmpty()) customActions = actions
+                },
+            shape = CircleShape,
+            color = fill,
+            border = border,
+            shadowElevation = 3.dp,
+        ) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Symbol(R.drawable.sym_directions_bus, null, tint = iconTint)
+            }
+        }
+        if (visibleStops.isNotEmpty() && onSelectStop != null) {
+            DropdownMenu(expanded = browseMenuOpen, onDismissRequest = { browseMenuOpen = false }) {
+                visibleStops.take(12).forEach { stop ->
+                    val flagPrefix = stop.letter?.let { stringResource(R.string.bus_stop_flag, it) + " · " }.orEmpty()
+                    val routes = stop.lines.take(6).joinToString(", ")
+                    DropdownMenuItem(
+                        text = {
+                            Column {
+                                Text("$flagPrefix${stop.name}", style = MaterialTheme.typography.bodyMedium, color = c.ink)
+                                if (routes.isNotEmpty()) {
+                                    Text(routes, style = MaterialTheme.typography.bodySmall, color = c.inkSoft)
+                                }
+                            }
+                        },
+                        onClick = {
+                            browseMenuOpen = false
+                            onSelectStop(stop)
+                        },
+                    )
+                }
+            }
         }
     }
 }

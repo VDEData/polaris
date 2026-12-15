@@ -80,6 +80,7 @@ import polaris.android.ui.polaris
 import polaris.android.ui.surface
 import polaris.android.ui.lineColor
 import polaris.android.trip.approximateOnly
+import polaris.engine.BusWatch
 import polaris.engine.JourneyMap
 import polaris.engine.Connection
 import polaris.engine.ReplanMessage
@@ -265,11 +266,26 @@ private fun GoMap(key: GoPage, trip: LiveTrip, journey: polaris.engine.Journey, 
         val points = trip.leg.path + (trip.nextRide?.path?.take(1) ?: emptyList()) + listOfNotNull(trip.position?.takeIf { p -> trip.leg.path.any { JourneyMap.metres(it, p) < 3_000 } })
         if (points.isEmpty()) drawing.bounds else JourneyMap.Bounds(points.minOf { it.latitude }, points.minOf { it.longitude }, points.maxOf { it.latitude }, points.maxOf { it.longitude })
     }
+    val busWatch = remember(journey, index) {
+        val currentBus = BusWatch.fromLeg(trip.leg, isGoMode = true)
+        currentBus ?: trip.nextRide?.let { BusWatch.fromLeg(it, isGoMode = true) }
+    }
     // Go frames the step again whenever the screen is made anew (a fold, a turn, a change of
     // language or text size), where other pages keep their camera: the person is following the trip.
     val instance = remember { java.util.UUID.randomUUID().toString() }
     val window = androidx.compose.ui.platform.LocalConfiguration.current.let { "${it.screenWidthDp}x${it.screenHeightDp}:$instance" }
-    SceneEffect(key, MapScene.Content(drawing, frame = frame, estimate = estimate, fitKey = window))
+    SceneEffect(
+        key,
+        MapScene.Content(
+            drawing = drawing,
+            frame = frame,
+            estimate = estimate,
+            fitKey = window,
+            busWatch = busWatch,
+            allowsBusStopLayer = false,
+            allowJourneyStopTap = false,
+        ),
+    )
 }
 
 /** The instruction across the top of the map, in the banner navy (iOS's `GuidanceBanner`). */
