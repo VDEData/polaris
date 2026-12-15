@@ -1,6 +1,14 @@
 package polaris.android.map
 
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntSize
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import polaris.engine.BusStop
+import polaris.engine.BusStopVisibility
+import polaris.engine.Coordinate
+import polaris.engine.LiveBusStore
+import java.time.Instant
 import android.annotation.SuppressLint
 import android.content.ComponentCallbacks2
 import android.content.Context
@@ -125,6 +133,8 @@ fun PolarisMap(
     frame: JourneyMap.Bounds? = drawing?.bounds,
     /** What the camera fits routes inside, when more covers the map than its credit must clear (a docked card). */
     fitPadding: PaddingValues = contentPadding,
+    /** Uncovered viewport padding for bus stop discovery (excludes sheet/card and bars, not small corner buttons). */
+    busStopPadding: PaddingValues = contentPadding,
     /**
      * A change here fits [frame] again inside the padding of that moment (a docked card measured
      * after the routes came). Not the padding itself: a sheet being dragged changes it every frame.
@@ -144,6 +154,32 @@ fun PolarisMap(
     fitKey: String? = null,
     /** During Go on a ride with no fix (underground): where it has got to by the clock, drawn as a hollow ring, not a fix. */
     estimate: polaris.engine.Coordinate? = null,
+    /** Visible bus stop pins to render on the map (decluttered in screen dp). */
+    busStops: List<BusStop> = emptyList(),
+    /** Selected bus stop highlighted on the map while viewing its sheet. */
+    selectedStop: BusStop? = null,
+    /** Show stop flag letters ("K", "S") on pins at street zoom. */
+    showsStopLetters: Boolean = false,
+    /** Mute surrounding bus stop pins when a journey route leads. */
+    muteBusStops: Boolean = false,
+    /** Live bus store observed directly by MapLibre layers (zero Compose recomposition per tick). */
+    liveBuses: LiveBusStore? = null,
+    /** Clock used for live bus ETA badges on the map. */
+    clock: () -> Instant = Instant::now,
+    /** One-shot camera ease to a tapped bus or street zoom (stays inside uncovered map area). */
+    cameraFocus: CameraFocus? = null,
+    /** Whether tapping journey bus stops opens live tracking (false during Go). */
+    allowJourneyStopTap: Boolean = false,
+    /** Called when camera movement starts (cancels queued background tile fetches during drags). */
+    onCameraMoveStarted: () -> Unit = {},
+    /** Called when the uncovered map viewport settles after pan, zoom, fold, or sheet rest change. */
+    onRegionChanged: (BusStopVisibility.VisibleRegion?, CameraSnapshot?) -> Unit = { _, _ -> },
+    /** Called when a moving bus marker is tapped on the map. */
+    onTapBus: (String) -> Unit = {},
+    /** Called when a bus stop pin is tapped on the map. */
+    onTapBusStop: (String) -> Unit = {},
+    /** Called when a journey's bus stop pin is tapped on the map. */
+    onTapJourneyBusStop: (Coordinate, String, String) -> Unit = { _, _, _ -> },
     overlay: @Composable BoxScope.() -> Unit = {},
 ) {
     val context = LocalContext.current
@@ -162,6 +198,14 @@ fun PolarisMap(
     }
     var map by remember(mapView) { mutableStateOf<MapLibreMap?>(null) }
     var style by remember(mapView) { mutableStateOf<Style?>(null) }
+    var imageCache by remember(mapView) { mutableStateOf<PolarisBusLayers.StyleImageCache?>(null) }
+    val latestOnCameraMoveStarted by rememberUpdatedState(onCameraMoveStarted)
+    val latestOnRegionChanged by rememberUpdatedState(onRegionChanged)
+    val latestOnTapBus by rememberUpdatedState(onTapBus)
+    val latestOnTapBusStop by rememberUpdatedState(onTapBusStop)
+    val latestOnTapJourneyBusStop by rememberUpdatedState(onTapJourneyBusStop)
+    val latestAllowJourneyStopTap by rememberUpdatedState(allowJourneyStopTap)
+    val latestClock by rememberUpdatedState(clock)
 
     DisposableEffect(owner, mapView) {
         val lifecycle = MapViewLifecycle(object : MapViewLifecycle.Target {
@@ -207,12 +251,16 @@ fun PolarisMap(
         }
     }
 
-    // A new style for day or night; the journey layers are added on top once it loads.
+    // A new style for day or night; the journey and live bus layers are added on top once it loads.
     LaunchedEffect(map, night) {
         val m = map ?: return@LaunchedEffect
         style = null
+        imageCache = null
         m.setStyle(Style.Builder().fromJson(MapStyle.json(night, BuildConfig.MAP_TILES, BuildConfig.MAP_GLYPHS))) { loaded ->
             JourneyLayers.install(context, loaded, colors)
+            val cache = PolarisBusLayers.StyleImageCache()
+            PolarisBusLayers.install(context, loaded, cache, colors)
+            imageCache = cache
             style = loaded
         }
     }
@@ -225,6 +273,41 @@ fun PolarisMap(
         val s = style ?: return@LaunchedEffect
         JourneyLayers.estimate(s, estimate)
     }
+    LaunchedEffect(style, imageCache, colors, busStops, selectedStop, showsStopLetters, muteBusStops) {
+        val s = style ?: return@LaunchedEffect
+        val cache = imageCache ?: return@LaunchedEffect
+        PolarisBusLayers.showStops(context, s, cache, colors, busStops, selectedStop, showsStopLetters, muteBusStops)
+    }
+    LaunchedEffect(style, liveBuses) {
+        val s = style ?: return@LaunchedEffect
+        val store = liveBuses ?: return@LaunchedEffect
+        store.polylines.collect { overlays ->
+            PolarisBusLayers.showCorridors(s, overlays)
+        }
+    }
+    LaunchedEffect(style, imageCache, liveBuses, colors) {
+        val s = style ?: return@LaunchedEffect
+        val cache = imageCache ?: return@LaunchedEffect
+        val store = liveBuses ?: return@LaunchedEffect
+        var previousPositions = emptyMap<String, Coordinate>()
+        store.rendered.collectLatest { state ->
+            if (state.buses.isEmpty()) {
+                previousPositions = emptyMap()
+                PolarisBusLayers.showBuses(context, s, cache, colors, emptyList(), emptyMap(), latestClock())
+                return@collectLatest
+            }
+            val startPositions = previousPositions
+            val steps = if (startPositions.isEmpty()) 1 else 8
+            val stepMs = if (state.isGoMode) 180L else 95L
+            for (step in 1..steps) {
+                val fraction = step.toDouble() / steps.toDouble()
+                val interp = PolarisBusLayers.interpolatePositions(startPositions, state.buses, fraction)
+                PolarisBusLayers.showBuses(context, s, cache, colors, state.buses, interp, latestClock())
+                previousPositions = interp
+                if (step < steps) delay(stepMs)
+            }
+        }
+    }
 
     // Fit the camera to the journey, inside whatever covers the map.
     val padding = with(density) {
@@ -234,14 +317,24 @@ fun PolarisMap(
             fitPadding.calculateRightPadding(direction).roundToPx(), fitPadding.calculateBottomPadding().roundToPx(),
         )
     }
+    // Uncovered viewport padding (clear of sheet/side card & bars, full right edge) used for bus stop visibility.
+    val visiblePadding = with(density) {
+        intArrayOf(
+            busStopPadding.calculateLeftPadding(direction).roundToPx(), busStopPadding.calculateTopPadding().roundToPx(),
+            busStopPadding.calculateRightPadding(direction).roundToPx(), busStopPadding.calculateBottomPadding().roundToPx(),
+        )
+    }
     // Fitted when the journey changes, inside the padding at that moment; content growing over
     // the map later (a results list, the keyboard) doesn't move the camera.
     // Only a journey not fitted before: after a rotation the saved camera stays where it was.
     val currentPadding by rememberUpdatedState(padding)
+    val currentVisiblePadding by rememberUpdatedState(visiblePadding)
     // Whether any of the map shows inside the padding (a sheet at full height covers it all): a
     // fit waits until it does, then happens once, so a page opened from a full sheet frames its
     // place when the sheet comes down rather than fitting into no room at all.
-    var mapHeight by remember { mutableStateOf(0) }
+    var mapSize by remember { mutableStateOf(IntSize.Zero) }
+    val currentMapSize by rememberUpdatedState(mapSize)
+    val mapHeight = mapSize.height
     val room = mapHeight > 0 && mapHeight - padding[1] - padding[3] >= with(density) { 120.dp.roundToPx() }
     var fitted by rememberSaveable { mutableStateOf<List<Any?>?>(null) }
     // Also refitted when [refitOn] changes within this composition, but not after a rotation,
@@ -287,13 +380,96 @@ fun PolarisMap(
         )
     }
 
+    // Report camera move start (to pause tile loads mid-drag) and settled uncovered viewport on idle.
+    DisposableEffect(map) {
+        val m = map ?: return@DisposableEffect onDispose {}
+        val moveStart = MapLibreMap.OnCameraMoveStartedListener { reason ->
+            if (reason == MapLibreMap.OnCameraMoveStartedListener.REASON_API_GESTURE) {
+                latestOnCameraMoveStarted()
+            }
+        }
+        val idle = MapLibreMap.OnCameraIdleListener {
+            val sz = currentMapSize
+            val pos = m.cameraPosition
+            val snap = pos.target?.let { CameraSnapshot(Coordinate(it.latitude, it.longitude), pos.zoom) }
+            latestOnRegionChanged(
+                PolarisBusLayers.computeVisibleRegion(m, sz.width, sz.height, currentVisiblePadding, density.density),
+                snap,
+            )
+        }
+        val click = MapLibreMap.OnMapClickListener { latLng ->
+            when (val tap = PolarisBusLayers.hitTest(m, latLng, density.density, latestAllowJourneyStopTap)) {
+                is PolarisBusLayers.MapTap.Bus -> {
+                    latestOnTapBus(tap.vehicleID)
+                    true
+                }
+                is PolarisBusLayers.MapTap.Stop -> {
+                    latestOnTapBusStop(tap.stopID)
+                    true
+                }
+                is PolarisBusLayers.MapTap.JourneyBusStop -> {
+                    latestOnTapJourneyBusStop(tap.coordinate, tap.name, tap.busLine)
+                    true
+                }
+                null -> false
+            }
+        }
+        m.addOnCameraMoveStartedListener(moveStart)
+        m.addOnCameraIdleListener(idle)
+        m.addOnMapClickListener(click)
+        onDispose {
+            m.removeOnCameraMoveStartedListener(moveStart)
+            m.removeOnCameraIdleListener(idle)
+            m.removeOnMapClickListener(click)
+        }
+    }
+
+    LaunchedEffect(map, style, mapSize, visiblePadding[0], visiblePadding[1], visiblePadding[2], visiblePadding[3]) {
+        val m = map ?: return@LaunchedEffect
+        if (mapSize.width <= 0 || mapSize.height <= 0) return@LaunchedEffect
+        delay(120)
+        val pos = m.cameraPosition
+        val snap = pos.target?.let { CameraSnapshot(Coordinate(it.latitude, it.longitude), pos.zoom) }
+        latestOnRegionChanged(
+            PolarisBusLayers.computeVisibleRegion(m, mapSize.width, mapSize.height, visiblePadding, density.density),
+            snap,
+        )
+    }
+
+    // One-shot camera ease to a tapped bus, street zoom, or restored browsing position.
+    var lastFocusToken by rememberSaveable { mutableStateOf<Long?>(null) }
+    LaunchedEffect(map, cameraFocus) {
+        val m = map ?: return@LaunchedEffect
+        val f = cameraFocus ?: return@LaunchedEffect
+        if (f.token == lastFocusToken) return@LaunchedEffect
+        lastFocusToken = f.token
+        val p = currentPadding
+        val current = m.cameraPosition
+        val visibleCenter = if (f.coordinate == null) {
+            PolarisBusLayers.computeVisibleRegion(m, currentMapSize.width, currentMapSize.height, currentVisiblePadding, density.density)
+                ?.center?.let { LatLng(it.latitude, it.longitude) }
+        } else null
+        val target = f.coordinate?.let { LatLng(it.latitude, it.longitude) } ?: visibleCenter ?: current.target
+        val zoom = f.exactZoom ?: f.minZoom?.let { maxOf(current.zoom, it) } ?: current.zoom
+        m.easeCamera(
+            CameraUpdateFactory.newCameraPosition(
+                CameraPosition.Builder()
+                    .target(target)
+                    .zoom(zoom)
+                    .padding(p[0].toDouble(), p[1].toDouble(), p[2].toDouble(), p[3].toDouble())
+                    .build(),
+            ),
+            400,
+        )
+    }
+
     LaunchedEffect(style, showLocation) {
         val s = style ?: return@LaunchedEffect
         val m = map ?: return@LaunchedEffect
         LocationDot.update(context, m, s, showLocation, colors)
     }
 
-    Box(modifier.onSizeChanged { mapHeight = it.height }) {
+    Box(modifier.onSizeChanged { mapSize = it }) {
         key(mapView) { AndroidView(factory = { mapView }, modifier = Modifier.matchParentSize()) }
         overlay()
         MapCredit(colors, contentPadding)
@@ -368,6 +544,17 @@ val LONDON = LatLng(51.5074, -0.1278)
 
 /** Centre the map on the person. */
 data class Recentre(val coordinate: polaris.engine.Coordinate, val token: Long)
+
+/** Snapshot of the map camera so returning from a bus stop restores where the rider was browsing. */
+data class CameraSnapshot(val center: polaris.engine.Coordinate, val zoom: Double)
+
+/** One-shot camera ease to a tapped bus, minimum street zoom, or exact restored camera position. */
+data class CameraFocus(
+    val coordinate: polaris.engine.Coordinate? = null,
+    val minZoom: Double? = null,
+    val exactZoom: Double? = null,
+    val token: Long = System.nanoTime(),
+)
 
 /** MapLibre's one-time set-up: its instance, and the app's User-Agent on every tile, style and font request. */
 object MapSetup {

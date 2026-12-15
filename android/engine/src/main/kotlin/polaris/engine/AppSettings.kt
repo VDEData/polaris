@@ -133,6 +133,13 @@ class AppSettings(
             preferences.putString(APPEARANCE, value.name)
         }
 
+    /** Show nearby bus stop pins on the map (on by default; persists across launches). */
+    var showBusStops: Boolean = preferences.getString(SHOW_BUS_STOPS)?.toBooleanStrictOrNull() ?: true
+        set(value) {
+            field = value
+            preferences.putString(SHOW_BUS_STOPS, value.toString())
+        }
+
     /** Accounts whose saved value was lost for good, until a screen has told the person and called [acknowledgeLost]. */
     val lostSecrets: Set<String> get() = secrets.lostAccounts()
 
@@ -308,6 +315,7 @@ class AppSettings(
         const val SORT = "sortOrder"
         const val FILTER = "routeFilter"
         const val APPEARANCE = "appearance"
+        const val SHOW_BUS_STOPS = "showBusStops"
         const val GOOGLE = "google"
         const val TFL = "tfl"
         const val CONTACT = "contact"

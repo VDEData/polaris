@@ -122,4 +122,42 @@
     <string name="line_gone_body">Android closed Polaris while it was in the background. Refresh to see what\'s leaving now.</string>
     <string name="line_all_gone">These have all left. Refresh for what\'s leaving now.</string>
     <string name="line_source">Times from Transitous (open timetables), live where marked.</string>
+
+    <!-- Bus stops and live moving buses -->
+    <string name="bus_stops_show">Show bus stops</string>
+    <string name="bus_stops_hide">Hide bus stops</string>
+    <string name="bus_stops_zoom_in">Zoom in to show bus stops</string>
+    <string name="bus_stops_state_on">Showing bus stops</string>
+    <string name="bus_stops_state_off">Bus stops hidden</string>
+    <string name="bus_stops_state_zoom_in">On, zoom in to see bus stops</string>
+    <string name="bus_stops_browse_in_view">Browse bus stops in view</string>
+    <string name="bus_stop_all_routes">All</string>
+    <string name="bus_stop_route_live">Live buses on the way</string>
+    <string name="bus_stop_route_none">No live buses right now</string>
+    <string name="bus_stop_switch_opposite">Switch to opposite stop</string>
+    <string name="bus_stop_switch_nearby">Switch to nearby stop</string>
+    <string name="bus_stop_opposite_badge">Opposite</string>
+    <string name="bus_stop_flag">Stop %s</string>
+    <string name="bus_stop_distance_metres">%s\u00A0m</string>
+    <string name="bus_stop_problem_unreachable">Couldn\'t reach TfL for live buses.</string>
+    <string name="bus_stop_problem_rate_limited">Live buses will show in a moment.</string>
+    <string name="bus_stop_finding">Finding live buses…</string>
+    <string name="bus_stop_none">No buses on the way right now.</string>
+    <string name="bus_stop_none_line">No route %s buses on the way right now.</string>
+    <string name="bus_stop_due">Due</string>
+    <string name="bus_stop_minutes">%s\u00A0min</string>
+    <string name="bus_stop_bar_next">%1$s ·\u00A0%2$s</string>
+    <string name="bus_stop_clear_bus">Clear selected bus</string>
+    <string name="bus_stop_focus_bus">Show this bus on the map</string>
+    <string name="bus_stop_waiting">At terminus</string>
+    <string name="bus_stop_footer">Positions estimated from TfL arrivals</string>
+    <string name="bus_stop_non_london_footer">Times from Transitous. Live bus positions are only available in London.</string>
+    <string name="bus_stop_unavailable">Couldn\'t open live departures for this stop.</string>
+    <string name="bus_stop_gone">This bus stop wasn\'t kept.</string>
+    <string name="bus_where_are_buses">Where are the buses?</string>
+    <string name="bus_approaching_yours">Yours</string>
+    <plurals name="bus_stops_away">
+        <item quantity="one">%d stop away</item>
+        <item quantity="other">%d stops away</item>
+    </plurals>
 </resources>

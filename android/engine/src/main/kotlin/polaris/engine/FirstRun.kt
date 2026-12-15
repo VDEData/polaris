@@ -25,7 +25,8 @@ object FirstRun {
     /** Keys only an install that has been used has, under iOS's names. */
     val priorUseKeys = listOf(
         PlaceStore.HOME, PlaceStore.WORK, PlaceStore.RECENTS, "alerts", "alerts.registered", "alerts.token",
-        GoogleUsage.KEY, AppSettings.DISABLED, AppSettings.DEEP, AppSettings.SORT, AppSettings.FILTER, AppSettings.APPEARANCE, "wholeMap",
+        GoogleUsage.KEY, AppSettings.DISABLED, AppSettings.DEEP, AppSettings.SORT, AppSettings.FILTER,
+        AppSettings.APPEARANCE, AppSettings.SHOW_BUS_STOPS, "wholeMap",
     )
 
     val secretAccounts = listOf(AppSettings.GOOGLE, AppSettings.TFL, AppSettings.CONTACT, AlertServer.ACCOUNT)

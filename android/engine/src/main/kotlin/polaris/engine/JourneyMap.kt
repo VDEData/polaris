@@ -24,7 +24,13 @@ object JourneyMap {
         val isWalk: Boolean,
     )
 
-    data class Stop(val coordinate: Coordinate, val name: String, val kind: Kind) {
+    data class Stop(
+        val coordinate: Coordinate,
+        val name: String,
+        val kind: Kind,
+        /** Bus line name if this stop is a bus leg's boarding or alighting stop (tappable for live buses). */
+        val busLine: String? = null,
+    ) {
         @Suppress("EnumEntryName")
         enum class Kind { origin, change, destination }
     }
@@ -63,19 +69,27 @@ object JourneyMap {
         }
 
         val stops = mutableListOf<Stop>()
-        fun add(coordinate: Coordinate?, name: String, kind: Stop.Kind) {
+        fun add(coordinate: Coordinate?, name: String, kind: Stop.Kind, busLine: String? = null) {
             coordinate ?: return
-            // A change drawn twice (off one line, on the next a few metres away) is one stop.
-            if (stops.any { metres(it.coordinate, coordinate) < 40 }) return
-            stops += Stop(coordinate, name, kind)
+            // A change drawn twice (off one line, on the next a few metres away) is one stop;
+            // preserve busLine metadata if a bus leg touches an already-added endpoint.
+            val existingIdx = stops.indexOfFirst { metres(it.coordinate, coordinate) < 40 }
+            if (existingIdx >= 0) {
+                if (busLine != null && stops[existingIdx].busLine == null) {
+                    stops[existingIdx] = stops[existingIdx].copy(busLine = busLine)
+                }
+                return
+            }
+            stops += Stop(coordinate, name, kind, busLine = busLine)
         }
         add(lines.firstOrNull()?.points?.first() ?: origin, legs.firstOrNull()?.fromName ?: "", Stop.Kind.origin)
         add(lines.lastOrNull()?.points?.last() ?: destination, legs.lastOrNull()?.toName ?: "", Stop.Kind.destination)
         legs.forEachIndexed { index, leg ->
             if (!leg.mode.isTransit) return@forEachIndexed
             val line = lines.firstOrNull { it.legIndex == index } ?: return@forEachIndexed
-            add(line.points.first(), leg.fromName, Stop.Kind.change)
-            add(line.points.last(), leg.toName, Stop.Kind.change)
+            val busLine = if (leg.mode == LegMode.bus) leg.line else null
+            add(line.points.first(), leg.fromName, Stop.Kind.change, busLine = busLine)
+            add(line.points.last(), leg.toName, Stop.Kind.change, busLine = busLine)
         }
 
         val all = lines.flatMap { it.points } + stops.map { it.coordinate }
@@ -111,6 +125,7 @@ object JourneyMap {
             properties = buildJsonObject {
                 put("kind", stop.kind.name)
                 put("name", stop.name)
+                stop.busLine?.let { put("busLine", it) }
             },
         )
     })

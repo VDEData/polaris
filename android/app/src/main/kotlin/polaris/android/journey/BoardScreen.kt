@@ -56,6 +56,8 @@ import polaris.android.ui.LinePill
 import polaris.android.ui.Symbol
 import polaris.android.ui.polaris
 import polaris.android.ui.surface
+import polaris.engine.BusWatch
+import polaris.engine.Coordinate
 import polaris.engine.DepartureBoard
 import polaris.engine.JourneyMap
 import polaris.engine.Leg
@@ -217,16 +219,29 @@ private fun Note(text: String) {
 }
 
 /**
- * A line leaving a stop near you (iOS's `LineSheet`, without live buses yet): its next departures
- * from the one nearby request. No request of its own; Refresh asks for what's nearby again.
+ * A line leaving a stop near you (iOS's `LineSheet`): live moving buses on the map for London TfL
+ * routes plus its next departures from the one nearby request.
  */
 @Composable
-fun LineScreen(key: LinePage, graph: AppGraph, shell: ShellViewModel, onBack: () -> Unit) {
+fun LineScreen(
+    key: LinePage,
+    graph: AppGraph,
+    shell: ShellViewModel,
+    onBack: () -> Unit,
+    onFocusCoordinate: (Coordinate) -> Unit = {},
+) {
     val c = polaris
     val version by graph.departures.version.collectAsStateWithLifecycle()
     val line: NearbyLine? = remember(version, key) { graph.departures.nearby?.value?.firstOrNull { it.id == key.lineId && it.stopName == key.stopName } }
-    val content = remember(line) {
-        line?.stopCoordinate?.let { s -> MapScene.Content(frame = JourneyMap.Bounds(s.latitude - 0.002, s.longitude - 0.003, s.latitude + 0.002, s.longitude + 0.003)) } ?: MapScene.Content()
+    val busWatch = remember(line) { line?.let(BusWatch::fromNearby) }
+    val liveBusSheet by graph.liveBuses.sheet.collectAsStateWithLifecycle()
+    val content = remember(line, busWatch) {
+        line?.stopCoordinate?.let { s ->
+            MapScene.Content(
+                frame = JourneyMap.Bounds(s.latitude - 0.004, s.longitude - 0.006, s.latitude + 0.004, s.longitude + 0.006),
+                busWatch = busWatch,
+            )
+        } ?: MapScene.Content()
     }
     SceneEffect(key, content)
     val title = key.stopName
@@ -266,6 +281,21 @@ fun LineScreen(key: LinePage, graph: AppGraph, shell: ShellViewModel, onBack: ()
                             )
                         }
                         Text(stringResource(R.string.line_stop_away, line.stopName, roundedMetres(line.distance)), style = MaterialTheme.typography.bodyMedium, color = c.inkSoft)
+                    }
+                }
+                if (busWatch != null) {
+                    item(key = "live-buses") {
+                        LiveBusesCard(
+                            approaching = liveBusSheet.approaching,
+                            isLoading = liveBusSheet.isLoading,
+                            problem = liveBusSheet.problem,
+                            now = remember(liveBusSheet.countdownTick) { graph.clock() },
+                            onTapBus = { vehicleID ->
+                                graph.liveBuses.selectBus(vehicleID)
+                                graph.liveBuses.rendered.value.buses.firstOrNull { it.id == vehicleID }
+                                    ?.let { onFocusCoordinate(it.coordinate) }
+                            },
+                        )
                     }
                 }
                 item(key = "times") {

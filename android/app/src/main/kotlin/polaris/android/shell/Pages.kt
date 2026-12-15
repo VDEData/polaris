@@ -35,6 +35,14 @@ data class BoardPage(val searchId: String, val journeyId: String, val legId: Str
 @Serializable
 data class LinePage(val lineId: String, val stopName: String) : NavKey
 
+/** A pressed bus stop on the map: live approaching buses, route filter chips, opposite-stop switcher. */
+@Serializable
+data class BusStopPage(val stopJson: String, val initialLine: String? = null) : NavKey {
+    constructor(stop: polaris.engine.BusStop, initialLine: String? = null) : this(polaris.engine.BusStop.encode(stop), initialLine)
+
+    val stop: polaris.engine.BusStop? get() = polaris.engine.BusStop.decode(stopJson)
+}
+
 /** Go: the live trip ([polaris.android.trip.TripSession] holds it; the page only shows it). */
 @Serializable
 data object GoPage : NavKey
