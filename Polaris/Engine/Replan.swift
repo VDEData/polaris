@@ -51,6 +51,8 @@ enum Replan {
         case cancelled(leg: Int)
         /// "Find a faster way", tapped.
         case asked
+        /// Rider carried on past their alighting stop and asked for a recovery route from live GPS.
+        case overshot(leg: Int)
 
         /// The leg the reason is about; a later reason about the same leg is the same one.
         var key: String {
@@ -60,18 +62,27 @@ enum Replan {
             case .missed(let leg, _): "late.\(leg)"
             case .cancelled(let leg): "cancelled.\(leg)"
             case .asked: "asked"
+            case .overshot(let leg): "overshot.\(leg)"
+            }
+        }
+
+        var isManual: Bool {
+            switch self {
+            case .asked, .overshot: true
+            case .longWait, .lostConnection, .missed, .cancelled: false
             }
         }
     }
 
-    /// The rides still ahead as the timeline has them, and whether that's a guess. Go looks
-    /// for a reason only when this changes (or you board, or finish a leg), not every tick:
-    /// a walk's estimate moves by seconds, the ride it picks doesn't.
+    /// The rides still ahead as the timeline has them, their rounded arrival (so a major delay on
+    /// the same service ID still surfaces), and whether that's a guess. Go looks for a reason only
+    /// when this changes (or you board, or finish a leg), not every tick.
     static func fingerprint(_ timeline: TripTimeline, from current: Int) -> [String] {
         timeline.steps.indices.dropFirst(current).compactMap { index in
             guard timeline.journey.legs[index].mode.isTransit else { return nil }
             let step = timeline.steps[index]
-            return "\(index):\(step.service?.id ?? "-"):\(step.isEstimate)"
+            let arrivalBucket = Int((step.arrival.timeIntervalSinceReferenceDate / 180).rounded(.down))
+            return "\(index):\(step.service?.id ?? "-"):\(arrivalBucket):\(step.isEstimate)"
         }
     }
 
@@ -227,6 +238,18 @@ enum Replan {
         return Offer(journey: best.0, origin: origin, gain: best.1)
     }
 
+    /// Best viable recovery route after overshooting a stop: picks the earliest arrival from the
+    /// rider's live GPS even when it arrives later than the missed timetable.
+    static func recoveryOffer(_ timeline: TripTimeline, from origin: Origin, candidates: [Journey]) -> Offer? {
+        let viable = candidates.filter { candidate in
+            candidate.departure >= origin.time.addingTimeInterval(-60)
+                && !candidate.notices.contains(where: { $0.severity >= ruledOutBy })
+                && !candidate.hasDisruption
+        }
+        guard let best = viable.min(by: { ($0.arrival, $0.changes) < ($1.arrival, $1.changes) }) else { return nil }
+        return Offer(journey: best, origin: origin, gain: timeline.arrival.timeIntervalSince(best.arrival))
+    }
+
     /// The trip with the offer taken: the legs before its stop as they went (same ids, so the
     /// log still fits), then the new way. Keeps the journey's id, which the sheet follows.
     static func splice(_ timeline: TripTimeline, plan: Journey, offer: Offer) -> Journey {
@@ -258,9 +281,20 @@ enum Replan {
         /// likely back in signal) but not the trip's cap or the spacing.
         func mayAsk(_ reason: Reason, now: Date) -> Bool {
             // Three sends a trip, answered or not; two that got nothing stop the automatic ones.
-            guard sends < searchesPerTrip, reason == .asked || failures < failuresPerTrip else { return false }
+            guard sends < searchesPerTrip, reason.isManual || failures < failuresPerTrip else { return false }
             if let lastAsked, now.timeIntervalSince(lastAsked) < spacing { return false }
-            return reason == .asked || !settled.contains(reason.key)
+            return reason.isManual || !settled.contains(reason.key)
+        }
+
+        /// Keeps monotonic request accounting across Undo so reversing a manual action can never
+        /// refund an already-issued search or cooldown.
+        mutating func preserveAccounting(from newer: Watch) {
+            searches = max(searches, newer.searches)
+            failures = max(failures, newer.failures)
+            googleRequests = max(googleRequests, newer.googleRequests)
+            if let newerAsked = newer.lastAsked {
+                lastAsked = lastAsked.map { max($0, newerAsked) } ?? newerAsked
+            }
         }
 
         /// A search went out. `answered`: at least one source replied. With no answer the
@@ -421,6 +455,13 @@ extension Replan {
             than = ", with the planned \(ride(timeline.journey.legs[index])) cancelled"
         case .asked:
             than = ""
+        case .overshot:
+            return Message(
+                title: "Way from where you are",
+                detail: "Take \(summary(offer.journey)): arrive \(arrive)."
+                    + (offer.statusChecked ? "" : " TfL's line status couldn't be checked."),
+                short: "New way: arrive \(arrive)",
+                compact: "New way · \(arrive)")
         }
         return Message(
             title: "Faster way from \(offer.origin.name)",
@@ -431,7 +472,9 @@ extension Replan {
     }
 
     /// While a search you asked for runs (the star fills in as each source answers).
-    static func looking(from origin: Origin) -> String { "Looking for a faster way from \(origin.name)" }
+    static func looking(from origin: Origin) -> String {
+        origin.name == "where you are" ? "Looking for a way from where you are" : "Looking for a faster way from \(origin.name)"
+    }
 
     /// Asked by hand with no signal: nothing is sent; Go asks again at the next stop.
     static func noSignal(at origin: Origin) -> String { "No signal here. Polaris will look again at \(origin.name)." }

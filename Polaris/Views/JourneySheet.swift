@@ -84,7 +84,7 @@ struct JourneySheet: View {
             }
         }
         .onAppear {
-            if let trip { scene.follow(near: trip.leg.start) } else { scene.showJourney(journey, to: query.destination) }
+            if let trip { scene.follow(trip: trip) } else { scene.showJourney(journey, to: query.destination) }
             #if DEBUG
             if Demo.startsTrip || Demo.offline, !didDemo, router.trip == nil {
                 didDemo = true
@@ -184,14 +184,22 @@ struct JourneySheet: View {
             // The page's one prominent button, the full width, as Maps' place card has its own. None
             // for a route that isn't running: there's nothing to follow.
             if notRunning == nil {
-                Button(action: start) {
-                    Label("Go", systemImage: "location.north.fill")
-                        .font(.headline)
-                        .frame(maxWidth: .infinity, minHeight: 40)
+                VStack(alignment: .leading, spacing: 6) {
+                    Button(action: start) {
+                        Label("Go", systemImage: "location.north.fill")
+                            .font(.headline)
+                            .frame(maxWidth: .infinity, minHeight: 40)
+                    }
+                    .buttonStyle(.glassProminent)
+                    .tint(Theme.tint)
+                    .accessibilityHint("Follows you along the journey with live walking directions")
+                    if StaleResults.isGone(journey, now: now) {
+                        Text("Departure has passed. Go will pick up the next service or catch up if you're already aboard.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 4)
+                    }
                 }
-                .buttonStyle(.glassProminent)
-                .tint(Theme.tint)
-                .accessibilityHint("Follows you along the journey with live walking directions")
             }
         }
     }
@@ -313,9 +321,11 @@ struct JourneySheet: View {
                        boards: { ReplanDemo.boards[$0.id] }, loadBoard: { _ in },
                        search: ReplanDemo.search, isOnline: { true }, store: .shared)
             : LiveTrip(journey: journey, query: query, location: location, departures: departures, buses: buses,
+                       busAppKey: { [settings] in settings.tflKey },
                        search: ReplanSearch.live(settings: settings), store: .shared)
         #else
         let trip = LiveTrip(journey: journey, query: query, location: location, departures: departures, buses: buses,
+                            busAppKey: { [settings] in settings.tflKey },
                             search: ReplanSearch.live(settings: settings), store: .shared)
         #endif
         router.trip = trip
@@ -331,13 +341,19 @@ struct JourneySheet: View {
         // that starts while the map's insets are still moving.
         Task {
             try? await Task.sleep(for: .milliseconds(700))
-            scene.follow(near: trip.leg.start)
+            scene.follow(trip: trip)
         }
     }
 
     private func end() {
+        let finished = router.trip?.arrived == true || router.trip?.abandoned == true
         router.endTrip()
-        scene.showJourney(journey, to: query.destination)
+        if finished {
+            router.path.removeAll()
+            scene.showHome()
+        } else {
+            scene.showJourney(journey, to: query.destination)
+        }
     }
 }
 
@@ -353,6 +369,7 @@ struct Itinerary: View {
 
     @Environment(MapScene.self) private var scene
     @Environment(Router.self) private var router
+    @State private var confirmJump: (index: Int, leg: Leg)?
 
     /// During Go, the journey's times as the trip is really going.
     private var timed: Journey { trip?.timeline.journey ?? journey }
@@ -372,8 +389,14 @@ struct Itinerary: View {
                        isAboard: trip.map { $0.legIndex == index && leg.mode.isTransit && !$0.isWaiting && !$0.missedRide } ?? false,
                        atStop: index > 0 ? timed.legs[index - 1].arrival : timed.legs[index].departure,
                        notices: journey.notices.filter { $0.leg == leg.id },
-                       onBoard: { boardLeg = leg }, inTrip: trip != nil, notRunningShown: notRunningShown) {
-                    if let trip { trip.select(index) } else {
+                       onBoard: { boardLeg = leg }, inTrip: trip.map { !$0.arrived && !$0.abandoned } ?? false, notRunningShown: notRunningShown) {
+                    if let trip {
+                        if index == trip.legIndex {
+                            scene.focus(leg)
+                        } else if !trip.arrived, !trip.abandoned {
+                            confirmJump = (index, leg)
+                        }
+                    } else {
                         scene.focus(leg)
                         router.settle(.medium)
                         if router.isPane { boardLeg = leg.mode.isTransit ? leg : nil }
@@ -383,6 +406,29 @@ struct Itinerary: View {
         }
         .padding(16)
         .surface()
+        .confirmationDialog(
+            confirmJump.map { item in
+                item.leg.mode.isTransit ? "Jump to \(GoWords.service(item.leg))?" : "Jump to walk to \(item.leg.toName)?"
+            } ?? "",
+            isPresented: Binding(get: { confirmJump != nil }, set: { if !$0 { confirmJump = nil } }),
+            titleVisibility: .visible,
+            presenting: confirmJump
+        ) { item in
+            if let trip {
+                Button("I'm at this step") { trip.select(item.index) }
+                Button("Show on map") {
+                    scene.focus(item.leg)
+                    router.settle(.medium)
+                }
+                Button("Cancel", role: .cancel) {}
+            }
+        } message: { item in
+            if let trip, item.index < trip.legIndex {
+                Text("Moving back forgets boarding times recorded after this step. You can undo straight after.")
+            } else {
+                Text("Go will continue guiding you from this step.")
+            }
+        }
     }
 
     private func state(_ index: Int) -> StepState {
@@ -466,6 +512,12 @@ private struct LegRow: View {
                                 .font(.subheadline.weight(.semibold))
                             if state == .current {
                                 Text("Now").font(.caption.weight(.bold)).foregroundStyle(Theme.tint)
+                            } else if inTrip {
+                                Spacer(minLength: 4)
+                                Image(systemName: "chevron.right")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
+                                    .accessibilityHidden(true)
                             }
                         }
                         if leg.mode.isTransit { transitTitle } else { walkTitle }

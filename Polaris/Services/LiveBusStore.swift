@@ -177,13 +177,26 @@ final class LiveBusStore {
     private let clock: @Sendable () -> Date
 
     static let refreshEvery: TimeInterval = 30
-    static let retryAfterFailure: TimeInterval = 10
+    /// Background polling interval during an active Go bus leg (well inside TfL's budget).
+    static let backgroundRefreshEvery: TimeInterval = 45
+    /// Match TfL's 30-second cache window on failures too, avoiding rapid retry loops during outages.
+    static let retryAfterFailure: TimeInterval = 30
+    /// Predictions older than this are treated as stale so Go falls back to the timetable instead
+    /// of trusting frozen pre-lock estimates.
+    static let maxFreshness: TimeInterval = 120
     /// Linear-animated motion tick while browsing stops/lines (smooth & light on CPU/battery).
     static let browseTickSeconds: TimeInterval = 0.8
     /// Calmer motion tick during Go trips to conserve battery over long journeys.
     static let goTickSeconds: TimeInterval = 1.6
     /// Sheet text refresh cadence (minutes & stop names don't need sub-second ticks).
     static let uiTickInterval: TimeInterval = 5
+    private var lastBackgroundAttempt: Date?
+    private var backgroundRefreshing = false
+    private var foregroundSingleLineRunning = false
+    /// Shared arrivals throttle across foreground map polling and Go's background poller so
+    /// switching between them never sends two TfL arrivals requests inside 30 seconds.
+    private var arrivalsInFlight = false
+    private var lastArrivalsAttempt: (lineID: String, at: Date)?
 
     /// Preserves a tapped vehicle ID when `StopSheet` switches to its route filter to bring an
     /// untracked bus onto the map.
@@ -203,9 +216,19 @@ final class LiveBusStore {
         self.now = clock()
     }
 
-    var buses: [TfLBuses.Bus] {
+    var buses: [TfLBuses.Bus] { buses(at: now) }
+
+    /// Every bus on the watched route evaluated at `queryNow` (so Go stays aligned with its own
+    /// clock even while the foreground animation loop is paused).
+    func buses(at queryNow: Date) -> [TfLBuses.Bus] {
         guard let route else { return [] }
-        return TfLBuses.buses(on: route, from: predictions, at: now, observedAt: lastObservedAt)
+        return TfLBuses.buses(on: route, from: predictions, at: queryNow, observedAt: lastObservedAt)
+    }
+
+    /// Whether the current single-line snapshot is fresh enough at `queryNow` to drive Go's timing.
+    func isFresh(at queryNow: Date) -> Bool {
+        guard let updatedAt else { return false }
+        return queryNow.timeIntervalSince(updatedAt) <= Self.maxFreshness
     }
 
     struct Approach: Identifiable, Hashable {
@@ -252,11 +275,13 @@ final class LiveBusStore {
     }
 
     /// Buses still to reach your stop, soonest first (single-line mode).
-    var approaching: [Approach] {
+    var approaching: [Approach] { approaching(at: now) }
+
+    func approaching(at queryNow: Date) -> [Approach] {
         guard let route, let stopIndex else { return [] }
         let stopID = route.stops[stopIndex].id
-        return buses.compactMap { bus in
-            guard bus.nextStop <= stopIndex, let due = bus.due[stopID], due > now.addingTimeInterval(-20) else { return nil }
+        return buses(at: queryNow).compactMap { bus in
+            guard bus.nextStop <= stopIndex, let due = bus.due[stopID], due > queryNow.addingTimeInterval(-20) else { return nil }
             return Approach(bus: bus, due: due, stopsAway: stopIndex - bus.nextStop, near: route.stops[bus.nextStop].name)
         }
         .sorted { $0.due < $1.due }
@@ -264,10 +289,11 @@ final class LiveBusStore {
 
     /// A ride's departure board from TfL's live times, for the bus line on show: the
     /// buses still to reach your stop, with when each gets you off. Nil when this
-    /// isn't the line being watched or TfL has no bus near the timetable's.
-    func board(for ride: Leg, timetable: DepartureBoard?, preferred: String? = nil) -> DepartureBoard? {
-        guard let watch, watch == BusWatch(leg: ride), updatedAt != nil, let route, let stopIndex else { return nil }
-        return Self.board(for: ride, approaching: approaching, route: route, stop: stopIndex, end: endIndex,
+    /// isn't the line being watched, data is stale, or TfL has no bus near the timetable's.
+    func board(for ride: Leg, timetable: DepartureBoard?, preferred: String? = nil, at queryNow: Date? = nil) -> DepartureBoard? {
+        let moment = queryNow ?? now
+        guard let watch, watch == BusWatch(leg: ride), isFresh(at: moment), let route, let stopIndex else { return nil }
+        return Self.board(for: ride, approaching: approaching(at: moment), route: route, stop: stopIndex, end: endIndex,
                           timetable: timetable, preferred: preferred)
     }
 
@@ -304,6 +330,115 @@ final class LiveBusStore {
         return bus.due[route.stops[endIndex].id]
     }
 
+    /// Remaining stops and next stop name on TfL's resolved route for a bus you're riding.
+    func rideProgress(for bus: TfLBuses.Bus) -> (stopsLeft: Int, nextStopName: String?)? {
+        guard let route, let endIndex else { return nil }
+        let left = max(0, endIndex - bus.nextStop)
+        let name = route.stops.indices.contains(bus.nextStop) ? route.stops[bus.nextStop].name : nil
+        return (left, name)
+    }
+
+    /// Matches the TfL bus you're most likely riding using route progress and proximity rather than
+    /// a blind one-time nearest-point lock. Re-evaluates if a previously locked bus drifts far away
+    /// while another vehicle on the route is right alongside you.
+    func matchBus(for watch: BusWatch, near coordinate: Coordinate?, preferredID: String?, chosenID: String?, at queryNow: Date) -> TfLBuses.Bus? {
+        guard self.watch == watch, isFresh(at: queryNow), let route else { return nil }
+        let all = buses(at: queryNow).filter { !$0.waiting }
+        guard !all.isEmpty else { return nil }
+
+        // Along-route distance of the rider when route geometry snaps cleanly.
+        let riderAlong = coordinate.flatMap { PathProgress.locate($0, on: route.path)?.distanceAlong }
+        let distanceToRider: (TfLBuses.Bus) -> Double = { bus in
+            guard let coordinate else { return .infinity }
+            let direct = bus.coordinate.distance(to: coordinate)
+            if let riderAlong, let busAlong = bus.alongPath {
+                return min(direct, abs(busAlong - riderAlong))
+            }
+            return direct
+        }
+
+        // Only consider buses plausibly between boarding and alighting (with 1-stop tolerance).
+        let eligible = all.filter { bus in
+            if let stopIndex, bus.nextStop < max(0, stopIndex - 1) { return false }
+            if let endIndex, bus.nextStop > endIndex + 1 { return false }
+            return true
+        }
+        let pool = eligible.isEmpty ? all : eligible
+
+        if let preferredID, let locked = pool.first(where: { $0.id == preferredID }) {
+            guard coordinate != nil else { return locked }
+            let lockedDist = distanceToRider(locked)
+            if lockedDist <= 450 { return locked }
+            // Drifted far away: switch only if another bus is clearly closer to you.
+            if let closer = pool.map({ ($0, distanceToRider($0)) }).filter({ $0.1 < 180 }).min(by: { $0.1 < $1.1 })?.0 {
+                return closer
+            }
+            return nil
+        }
+
+        // Right after boarding, prefer the bus you were waiting for if it just passed your stop
+        // and isn't contradicted by GPS.
+        if let chosenID, let chosen = pool.first(where: { $0.id == chosenID }) {
+            if let stopIndex, chosen.nextStop >= stopIndex, coordinate == nil || distanceToRider(chosen) <= 300 {
+                return chosen
+            }
+        }
+
+        guard coordinate != nil else { return nil }
+        return pool.map { ($0, distanceToRider($0)) }
+            .filter { $0.1 <= 260 }
+            .min { $0.1 < $1.1 }?.0
+    }
+
+    /// Whether a fresh live TfL bus on this watched route has moved past your boarding stop and is
+    /// tracking alongside `coordinate` — corroborating slow-traffic London bus boarding.
+    func corroboratingBus(for watch: BusWatch, near coordinate: Coordinate, chosenID: String?, at queryNow: Date) -> TfLBuses.Bus? {
+        guard self.watch == watch, isFresh(at: queryNow), let route, let stopIndex else { return nil }
+        let riderAlong = PathProgress.locate(coordinate, on: route.path)?.distanceAlong
+        let candidates = buses(at: queryNow).filter { !$0.waiting && $0.nextStop > stopIndex }
+        let matched = candidates.compactMap { bus -> (TfLBuses.Bus, Double)? in
+            let direct = bus.coordinate.distance(to: coordinate)
+            let along = (riderAlong != nil && bus.alongPath != nil) ? abs(bus.alongPath! - riderAlong!) : direct
+            let dist = min(direct, along)
+            guard dist <= 250 else { return nil }
+            let bonus = (chosenID != nil && bus.id == chosenID) ? -60.0 : 0.0
+            return (bus, dist + bonus)
+        }
+        return matched.min { $0.1 < $1.1 }?.0
+    }
+
+    /// Background-safe single-line refresh called by Go while the phone is locked so live bus ETAs
+    /// stay fresh within TfL's rate budget (at most once every 45 s). Never disrupts a pressed bus
+    /// stop sheet or races an active foreground map poller.
+    func refreshForGo(_ watch: BusWatch, appKey: String?) async {
+        #if DEBUG
+        if Demo.offline { return }
+        #endif
+        guard !backgroundRefreshing, !arrivalsInFlight, !foregroundSingleLineRunning, stopWatch == nil else { return }
+        let moment = clock()
+        if let updated = updatedAt, self.watch == watch, moment.timeIntervalSince(updated) < Self.backgroundRefreshEvery { return }
+        if let last = lastBackgroundAttempt, moment.timeIntervalSince(last) < Self.backgroundRefreshEvery { return }
+        if let last = lastArrivalsAttempt, last.lineID == watch.lineID,
+           moment.timeIntervalSince(last.at) < Self.refreshEvery { return }
+        backgroundRefreshing = true
+        lastBackgroundAttempt = moment
+        defer { backgroundRefreshing = false }
+        if self.watch != watch {
+            clearStopModeState()
+            self.watch = watch
+            route = nil
+            stopIndex = nil
+            endIndex = nil
+            predictions = []
+            updatedAt = nil
+            lastObservedAt = nil
+            motion.reset()
+            render.clear()
+        }
+        guard await resolve(watch, appKey: appKey), !Task.isCancelled, self.watch == watch else { return }
+        _ = await refreshSingleLine(watch, tickSeconds: Self.goTickSeconds, appKey: appKey)
+    }
+
     // MARK: Running single-line watch
 
     /// Runs while the map shows `watch`: finds the route, then runs polling concurrently with the
@@ -312,6 +447,8 @@ final class LiveBusStore {
         #if DEBUG
         if Demo.offline { return }
         #endif
+        foregroundSingleLineRunning = true
+        defer { foregroundSingleLineRunning = false }
         clearStopModeState()
         if self.watch != watch {
             self.watch = watch
@@ -552,8 +689,19 @@ final class LiveBusStore {
         return parsed
     }
 
-    /// Returns the delay before the next poll (30 s on success, 10 s on failure).
+    /// Returns the delay before the next poll (30 s on success, 30 s on failure).
     private func refreshSingleLine(_ watch: BusWatch, tickSeconds: TimeInterval, appKey: String?) async -> TimeInterval {
+        let attemptAt = clock()
+        if arrivalsInFlight { return Self.refreshEvery }
+        if let last = lastArrivalsAttempt, last.lineID == watch.lineID {
+            let elapsed = attemptAt.timeIntervalSince(last.at)
+            if elapsed < Self.refreshEvery {
+                return max(1, Self.refreshEvery - elapsed)
+            }
+        }
+        arrivalsInFlight = true
+        lastArrivalsAttempt = (watch.lineID, attemptAt)
+        defer { arrivalsInFlight = false }
         do {
             let fresh = try TfLBuses.parseArrivals(try await budgetedData(for: TfLBuses.arrivalsRequest(watch.lineID, appKey: appKey), appKey: appKey))
             guard !Task.isCancelled, self.watch == watch else { return Self.refreshEvery }

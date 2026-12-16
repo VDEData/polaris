@@ -22,10 +22,14 @@ struct DepartureStrip: View {
             TimelineView(.periodic(from: .now, by: 20)) { context in
                 content(board, now: context.date)
             }
-        case .loaded, .failed:
+        case .loaded:
             Label("No departure times for this stop", systemImage: "clock.badge.questionmark")
                 .font(.caption)
                 .foregroundStyle(.tertiary)
+        case .failed(let reason):
+            Label(reason, systemImage: "antenna.radiowaves.left.and.right.slash")
+                .font(.caption)
+                .foregroundStyle(.secondary)
         case .loading, nil:
             HStack(spacing: 6) {
                 ProgressView().controlSize(.mini)
@@ -275,14 +279,20 @@ struct BoardSheet: View {
 
     @Environment(DepartureStore.self) private var departures
     @Environment(MapScene.self) private var scene
+    @Environment(Router.self) private var router
     @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var boardState: Loadable<DepartureBoard>? {
+        if let live = router.trip?.board(for: leg) { return .loaded(live) }
+        return departures.board(leg)
+    }
 
     var body: some View {
         ScrollViewReader { reader in
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     header
-                    switch departures.board(leg) {
+                    switch boardState {
                     case .loaded(let board):
                         ForEach(board.alerts) { AlertLine(alert: $0).padding(.horizontal, 4) }
                         if board.departures.isEmpty {

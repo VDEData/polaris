@@ -48,10 +48,16 @@ struct GoCard: Equatable {
 
     /// Buttons on the card itself.
     enum Action: Equatable {
-        /// "I'm on it": the ride whose train just left.
+        /// "I'm on it": the ride whose train/bus just left.
         case boarded(Leg)
         /// "I missed it".
         case missed
+        /// "I've got off" (after overshooting).
+        case gotOff(Leg)
+        /// "Find a way from here" (after overshooting).
+        case findWayFromHere
+        /// "Open Settings" when location permission is off.
+        case openSettings
     }
 
     var title: String
@@ -59,6 +65,8 @@ struct GoCard: Equatable {
     var symbol: String
     var tone: Tone
     var actions: [Action] = []
+    /// Urgent guidance (e.g. "Get off next", "Passed stop?") stays ahead of speculative offers.
+    var urgent: Bool = false
 }
 
 /// How Go says times and places.
@@ -161,8 +169,10 @@ extension LiveTrip {
         // TfL routes a change inside a station with no walk at all (Baker Street, Liverpool Street,
         // Bank, Highbury & Islington), so its walk between two rides goes from one station to
         // another (West Hampstead, 124 m; Shadwell, 80 m), and its parser has already dropped the
-        // "Underground" and "Rail" that tell them apart. A journey's legs are its first source's.
-        if journey.sources.first?.provider == .tfl { return false }
+        // "Underground" and "Rail" that tell them apart. For legs added by a mid-trip re-plan,
+        // consult the re-plan offer's source rather than the original journey's.
+        let sourceProvider = (splicedFrom.map { index >= $0 } ?? false) ? splicedProvider : journey.sources.first?.provider
+        if sourceProvider == .tfl { return false }
         let before = legs[index - 1], after = legs[index + 1]
         let inside: Set<LegMode> = [.tube, .rail, .overground, .elizabeth, .dlr]
         guard inside.contains(before.mode), inside.contains(after.mode) else { return false }
@@ -191,19 +201,26 @@ extension LiveTrip {
     /// When you got there, once you have.
     var arrivedAt: Date? { log.ended[journey.legs.count - 1] }
 
-    /// You've been seen at the stop since the one you were at left, past the minute it could still
-    /// be caught in (doors held, a board a little behind): you missed it. A fix in that minute is
-    /// as likely from someone on the train, about to lose signal.
+    /// You've been seen standing at the stop since the one you were at left, past the minute it
+    /// could still be caught in (doors held, a board a little behind): you missed it. Uses a tight
+    /// radius for buses so a bus waiting at traffic lights down the road doesn't count as missed,
+    /// and ignores moving riders.
     var missedSeen: Bool {
         guard let gone, gone.leg == legIndex, !boarded, let fix = latestFix,
               fix.at > gone.departure.addingTimeInterval(TripTimeline.catchGrace),
               let start = leg.start else { return false }
-        return fix.coordinate.distance(to: start) < 150
+        if let speed = fix.speed, speed >= 3.0 { return false }
+        return fix.coordinate.distance(to: start) < TripProgress.atStartDistance(for: leg)
     }
 
     // MARK: Banner
 
     var banner: GoBanner {
+        if abandoned {
+            return GoBanner(icon: .arrived, headline: .text("Journey ended"),
+                            detail: query.destination.name,
+                            then: "Live tracking stopped after the trip passed its finish time.")
+        }
         let leg = leg
         switch phase {
         case .arrived:
@@ -218,11 +235,13 @@ extension LiveTrip {
             return GoBanner(icon: .ride(ride), headline: .text(GoWords.when(leaves, now: now)), detail: self.leaves(ride, index: first), then: nil)
         case .changing:
             guard let ride = nextRide else { break }
-            return GoBanner(icon: .ride(ride), headline: .text("Change here for \(GoWords.service(ride))"),
-                            detail: changeLeaves(ride), then: ride.headsign.map { towards($0) })
+            let active = activeLeg(at: legIndex + 1)
+            return GoBanner(icon: .ride(active), headline: .text("Change here for \(GoWords.service(active))"),
+                            detail: changeLeaves(ride), then: active.headsign.map { towards($0) })
         case .waiting:
             let step = timeline.steps[legIndex]
-            let line = Replan.ride(leg)
+            let active = activeLeg(at: legIndex)
+            let line = Replan.ride(active)
             let left = step.departure.timeIntervalSince(now)
             let headline: GoBanner.Headline
             if step.isEstimate && left < 60 {
@@ -237,15 +256,28 @@ extension LiveTrip {
             } else {
                 headline = .text(GoWords.when(step.departure, now: now))
             }
-            return GoBanner(icon: .ride(leg), headline: headline, detail: (gone?.leg == legIndex ? "Next " : "") + leaves(leg, index: legIndex), then: nil)
+            return GoBanner(icon: .ride(active), headline: headline, detail: (gone?.leg == legIndex ? "Next " : "") + leaves(active, index: legIndex), then: nil)
         case .riding:
+            let active = activeLeg(at: legIndex)
             let arrival = rideArrival
             // Beside the time it says, so by the clock's minutes ("in 9 min, at 11:09" at 11:00:40).
             let minutes = max(0, GoWords.minutes(from: now, to: arrival))
             let when = minutes == 0 ? "Next stop" : "In \(minutes) min, at \(arrival.clock)"
-            // The train you're on, once Go knows which, not the one the plan had.
+            // The train/bus you're on, once Go knows which, not the one the plan had.
             let detail = yourDeparture.map { "On the \($0.expected.clock), \(when.prefix(1).lowercased() + when.dropFirst())" } ?? when
-            return GoBanner(icon: .ride(leg), headline: .text("Get off at \(leg.toName)"), detail: detail, then: afterRide)
+            let then: String? = afterRide ?? rideProgress.flatMap { progress in
+                guard let left = progress.stopsLeft, left > 0 else { return nil }
+                let count: String = if progress.isEstimated {
+                    left == 1 ? "About 1 stop left" : "About \(left) stops left"
+                } else {
+                    left == 1 ? "1 stop left" : "\(left) stops left"
+                }
+                if !progress.isEstimated, let next = progress.nextStopName, next != leg.toName, !next.isEmpty {
+                    return "\(count) · Next: \(next)"
+                }
+                return count
+            }
+            return GoBanner(icon: .ride(active), headline: .text("Get off at \(leg.toName)"), detail: detail, then: then)
         case .walking:
             break
         }
@@ -328,6 +360,7 @@ extension LiveTrip {
     // MARK: Header
 
     var headerTitle: String {
+        if abandoned { return "Journey ended" }
         switch phase {
         case .arrived: return "Arrived \((arrivedAt ?? eta).clock)"
         case .upcoming:
@@ -343,6 +376,7 @@ extension LiveTrip {
 
     private var headerParts: String {
         let destination = query.destination.name
+        if abandoned { return "\(destination) · Live tracking stopped" }
         switch phase {
         case .arrived:
             return "\(destination) · \(GoWords.againstPlan(arrivedAt ?? eta, planned: journey.arrival))"
@@ -361,6 +395,7 @@ extension LiveTrip {
 
     /// The one card under the header, if there's anything to say beyond the banner.
     var card: GoCard? {
+        if abandoned { return nil }
         switch phase {
         case .arrived:
             // The header, its Done and the banner say it all.
@@ -370,10 +405,40 @@ extension LiveTrip {
         case .waiting:
             return goneCard ?? statusCard
         case .riding:
+            if overshotStop {
+                // On a final-leg ride, omit "I've got off" so tapping it doesn't falsely claim "Arrived".
+                let actions: [GoCard.Action] = isLastLeg ? [.findWayFromHere] : [.gotOff(leg), .findWayFromHere]
+                return GoCard(
+                    title: "Passed \(leg.toName)?",
+                    detail: "You seem to have carried on past your stop.",
+                    symbol: "exclamationmark.triangle.fill",
+                    tone: .warning,
+                    actions: actions,
+                    urgent: true
+                )
+            }
+            if let progress = rideProgress, progress.approachingIsLive {
+                return GoCard(
+                    title: "Get off next at \(leg.toName)",
+                    detail: afterRide,
+                    symbol: "bell.and.waves.left.and.right.fill",
+                    tone: .warning,
+                    urgent: true
+                )
+            }
             return statusCard
         case .walking, .changing:
             if let card = connectionCard { return card }
             if let card = statusCard { return card }
+            if locationDenied {
+                return GoCard(
+                    title: "Location is off",
+                    detail: "Turn on Location in Settings so Go can follow your walk and tell you when to get off.",
+                    symbol: "location.slash",
+                    tone: .warning,
+                    actions: [.openSettings]
+                )
+            }
             if position == nil { return GoCard(title: "Waiting for your location", symbol: "location.slash", tone: .calm) }
             return nil
         }
@@ -394,7 +459,8 @@ extension LiveTrip {
     /// still there, or said so) you missed it, and what the next one does.
     private var goneCard: GoCard? {
         guard let gone, gone.leg == legIndex, !boarded else { return nil }
-        let line = Replan.ride(leg)
+        let shown = activeLeg(at: legIndex)
+        let line = Replan.ride(shown)
         let step = timeline.steps[legIndex]
         let next = step.isEstimate ? "the next one" : "the \(step.departure.clock)"
         if missedRide {

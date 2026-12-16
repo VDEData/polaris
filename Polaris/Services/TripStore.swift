@@ -21,6 +21,11 @@ struct SavedTrip: Codable, Equatable, Sendable {
     /// The re-plan reason of a faster way on show when this was saved (the offer itself isn't
     /// kept): so "Keep my route" tapped on its notification after a relaunch still declines it.
     var offerKey: String? = nil
+    /// Unresolved departure question, explicit miss, and GPS-seen miss, persisted so relaunches
+    /// never re-ask "Did you get on?" for a service the rider already missed.
+    var gone: LiveTrip.Waited? = nil
+    var missedSaid: LiveTrip.Waited? = nil
+    var missedSeenFor: LiveTrip.Waited? = nil
 
     /// Past the arrival by more than this, the trip is over: closed and never ended.
     static let staleAfter: TimeInterval = 30 * 60
@@ -36,6 +41,7 @@ struct SavedTrip: Codable, Equatable, Sendable {
     func sameAs(_ other: SavedTrip) -> Bool {
         journey == other.journey && query == other.query && legIndex == other.legIndex && log == other.log
             && replanWatch == other.replanWatch && checkedWaits == other.checkedWaits && offerKey == other.offerKey
+            && gone == other.gone && missedSaid == other.missedSaid && missedSeenFor == other.missedSeenFor
             && abs(arrival.timeIntervalSince(other.arrival)) < 5 * 60
     }
 }

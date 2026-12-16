@@ -113,7 +113,8 @@ struct MapCanvas: View {
         .safeAreaPadding(.leading, leadingInset)
         .overlay(alignment: .topTrailing) {
             MapButtons(scope: mapScope, isTurned: isTurned, showsBusStopsToggle: allowsBusStopLayer,
-                       busStopsZoomedOut: busStopsZoomedOut, onToggleBusStops: toggleBusStops)
+                       busStopsZoomedOut: busStopsZoomedOut, onToggleBusStops: toggleBusStops,
+                       onShowFullRoute: showTripOverview, onRefollowTrip: refollowTrip)
         }
         .overlay(alignment: .top) {
             if let notice = journeyStopNotice {
@@ -212,13 +213,44 @@ struct MapCanvas: View {
         }
         // Stood half-open on a table, the map has only the upright half: centre you in it again.
         .onChange(of: router.inTablePose) {
-            if let trip = router.trip { scene.follow(near: trip.leg.start) }
+            if let trip = router.trip { updateCamera(for: trip) }
         }
         // Go starts before the first fix more often than not; pick you up when it comes.
         .onChange(of: router.trip?.position != nil) { _, located in
-            if located, let trip = router.trip { scene.follow(near: trip.leg.start) }
+            if located, let trip = router.trip { updateCamera(for: trip) }
+        }
+        // Step, phase, or tunnel GPS changes during Go keep the camera tuned to what you're doing now:
+        // walking follows heading, riding stays north-up (or frames your underground estimate),
+        // and arriving frames the destination.
+        .onChange(of: tripCameraKey) {
+            if let trip = router.trip { updateCamera(for: trip) }
         }
         }
+    }
+
+    private struct TripCameraKey: Equatable {
+        var legIndex: Int?
+        var phase: GoPhase?
+        var underground: Bool
+    }
+
+    private var tripCameraKey: TripCameraKey {
+        TripCameraKey(legIndex: router.trip?.legIndex, phase: router.trip?.phase,
+                      underground: router.trip.map { $0.phase == .riding && $0.trustedPosition == nil } ?? false)
+    }
+
+    private func updateCamera(for trip: LiveTrip) {
+        scene.follow(trip: trip)
+    }
+
+    private func showTripOverview() {
+        guard let trip = router.trip else { return }
+        scene.frame(trip.journey.legs.flatMap(\.path), margin: 280)
+    }
+
+    private func refollowTrip() {
+        guard let trip = router.trip else { return }
+        updateCamera(for: trip)
     }
 
     private var busStopsZoomedOut: Bool {
@@ -721,6 +753,8 @@ struct MapButtons: View {
     var showsBusStopsToggle: Bool = true
     var busStopsZoomedOut: Bool = false
     var onToggleBusStops: () -> Void
+    var onShowFullRoute: () -> Void = {}
+    var onRefollowTrip: () -> Void = {}
     @Environment(Router.self) private var router
     @Environment(AppSettings.self) private var settings
 
@@ -810,6 +844,11 @@ struct MapButtons: View {
                         : (settings.showBusStops ? "Hide Bus stops" : "Show Bus stops")
                     Label(label, systemImage: settings.showBusStops ? "bus.fill" : "bus")
                 }
+            }
+            if router.trip != nil {
+                Divider()
+                Button("Full route overview", systemImage: "point.topleft.down.to.point.bottomright.curvepath", action: onShowFullRoute)
+                Button("Re-centre on trip", systemImage: "location.north.fill", action: onRefollowTrip)
             }
         } label: {
             Image(systemName: "map")

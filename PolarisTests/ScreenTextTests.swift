@@ -117,7 +117,9 @@ struct ScreenTextTests {
         let named = ["arrow.triangle.swap", "figure.walk.departure", "slider.horizontal.3", "clock.badge",
                      "point.topleft.down.to.point.bottomright.curvepath", "antenna.radiowaves.left.and.right",
                      "arrow.triangle.branch", "bell.badge", "clock.arrow.circlepath", "calendar.badge.clock", "clock.badge.xmark",
-                     "bus", "bus.fill", "scope", "xmark.circle.fill", "checkmark"]
+                     "bus", "bus.fill", "scope", "xmark.circle.fill", "checkmark",
+                     "bell.and.waves.left.and.right.fill", "arrow.uturn.backward.circle.fill",
+                     "exclamationmark.triangle", "wifi.slash"]
             + [MKPointOfInterestCategory.store, .restaurant, .cafe, .nightlife, .pharmacy, .hospital, .museum,
                .theater, .park, .hotel, .fitnessCenter, .library, .publicTransport].map(PlaceSearchView.symbol)
         for symbol in named { #expect(UIImage(systemName: symbol) != nil, "\(symbol) is an SF Symbol") }

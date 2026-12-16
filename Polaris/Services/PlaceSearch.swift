@@ -8,9 +8,21 @@ import Observation
 final class PlaceSearch: NSObject, MKLocalSearchCompleterDelegate {
     private let completer = MKLocalSearchCompleter()
     private(set) var results: [MKLocalSearchCompletion] = []
+    private(set) var searching = false
+    private(set) var failed = false
 
     var text = "" {
-        didSet { text.isEmpty ? (results = []) : (completer.queryFragment = text) }
+        didSet {
+            if text.isEmpty {
+                results = []
+                searching = false
+                failed = false
+            } else {
+                searching = true
+                failed = false
+                completer.queryFragment = text
+            }
+        }
     }
 
     override init() {
@@ -48,10 +60,18 @@ final class PlaceSearch: NSObject, MKLocalSearchCompleterDelegate {
     }
 
     nonisolated func completerDidUpdateResults(_ completer: MKLocalSearchCompleter) {
-        MainActor.assumeIsolated { results = self.completer.results }
+        MainActor.assumeIsolated {
+            results = self.completer.results
+            searching = false
+            failed = false
+        }
     }
 
     nonisolated func completer(_ completer: MKLocalSearchCompleter, didFailWithError error: any Error) {
-        MainActor.assumeIsolated { results = [] }
+        MainActor.assumeIsolated {
+            results = []
+            searching = false
+            failed = true
+        }
     }
 }

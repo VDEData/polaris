@@ -115,6 +115,7 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
         requestPermission()
         backgroundSession = CLBackgroundActivitySession()
         liveTask = Task { [weak self] in
+            defer { self?.liveTask = nil }
             do {
                 for try await update in CLLocationUpdate.liveUpdates(.otherNavigation) {
                     guard let self, !Task.isCancelled else { return }
@@ -124,7 +125,7 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
                     }
                 }
             } catch {
-                // Updates end with the task; nothing to recover.
+                // Updates end with the task; `liveTask` resets so tracking can restart cleanly.
             }
         }
     }
@@ -132,6 +133,7 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
     func stopTracking() {
         liveTask?.cancel()
         liveTask = nil
+        live = nil
         backgroundSession?.invalidate()
         backgroundSession = nil
     }

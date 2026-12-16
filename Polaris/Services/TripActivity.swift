@@ -31,7 +31,24 @@ final class TripActivity: TripActivityDriving {
     /// again when a request was refused or the system ended the last one.
     private var destination: String?
     private var lastAsked: Date?
+    /// Serialises ActivityKit updates and ends so a late update never races with `finish` or `end`.
+    private var queue: Task<Void, Never>?
     static let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "Polaris", category: "trip")
+
+    private static func staleDate(for state: TripActivityAttributes.ContentState) -> Date {
+        let cap = state.arrival.addingTimeInterval(30 * 60)
+        guard !state.isArrived else { return cap }
+        let milestone = max(state.countdownTo.addingTimeInterval(15 * 60), Date.now.addingTimeInterval(15 * 60))
+        return min(cap, milestone)
+    }
+
+    private func enqueue(_ work: @escaping @Sendable () async -> Void) {
+        let previous = queue
+        queue = Task {
+            await previous?.value
+            await work()
+        }
+    }
 
     func start(destination: String, state: TripActivityAttributes.ContentState, adopt: Bool = false) {
         self.destination = destination
@@ -47,7 +64,7 @@ final class TripActivity: TripActivityDriving {
         // Any other is a trip left over from a crash or a force quit.
         for old in leftovers {
             nonisolated(unsafe) let old = old
-            Task { await old.end(nil, dismissalPolicy: .immediate) }
+            enqueue { await old.end(nil, dismissalPolicy: .immediate) }
         }
         if activity != nil {
             update(state)
@@ -57,7 +74,7 @@ final class TripActivity: TripActivityDriving {
         do {
             activity = try Activity.request(
                 attributes: TripActivityAttributes(destination: destination),
-                content: ActivityContent(state: state, staleDate: state.arrival.addingTimeInterval(30 * 60)))
+                content: ActivityContent(state: state, staleDate: Self.staleDate(for: state)))
             shown = state
         } catch {
             Self.log.error("Live Activity refused: \(String(describing: error), privacy: .public)")
@@ -94,9 +111,10 @@ final class TripActivity: TripActivityDriving {
         }
         guard state != shown else { return }
         shown = state
+        let stale = Self.staleDate(for: state)
         // ActivityKit isn't marked Sendable, but its updates are safe from any thread.
         nonisolated(unsafe) let live = activity
-        Task { await live.update(ActivityContent(state: state, staleDate: state.arrival.addingTimeInterval(30 * 60))) }
+        enqueue { await live.update(ActivityContent(state: state, staleDate: stale)) }
     }
 
     func finish(_ state: TripActivityAttributes.ContentState) {
@@ -107,7 +125,7 @@ final class TripActivity: TripActivityDriving {
         nonisolated(unsafe) let live = activity
         // "Arrived" stays on the Lock Screen for a few minutes, then goes by itself.
         let content = ActivityContent(state: state, staleDate: nil)
-        Task { await live.end(content, dismissalPolicy: .after(.now.addingTimeInterval(5 * 60))) }
+        enqueue { await live.end(content, dismissalPolicy: .after(.now.addingTimeInterval(5 * 60))) }
     }
 
     func end() {
@@ -116,7 +134,7 @@ final class TripActivity: TripActivityDriving {
         self.activity = nil
         shown = nil
         nonisolated(unsafe) let live = activity
-        Task { await live.end(nil, dismissalPolicy: .immediate) }
+        enqueue { await live.end(nil, dismissalPolicy: .immediate) }
     }
 
     /// A launch with no trip to pick up: whatever Go left on the Lock Screen goes now, not

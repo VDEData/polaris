@@ -30,6 +30,30 @@ struct TripActivityAttributes: ActivityAttributes {
         var missCostIsFloor = false
         var connection: String?
         var losesConnection = false
+        /// Live riding progress: stops remaining to alight and whether your stop is next.
+        var stopsLeft: Int? = nil
+        var nextStop: String? = nil
+        var approachingStop: Bool = false
+        /// True when derived from the timetable or interpolated GPS rather than exact live stop feeds.
+        var progressIsEstimated: Bool = false
+
+        /// The trip is over: Go sets this label only on arriving (`LiveTrip.activityState`).
+        var isArrived: Bool { countdownLabel == "Arrived" }
+
+        /// Concise riding progress line for the Lock Screen footer ("3 stops left · Next: Bank").
+        var stopsSummary: String? {
+            if approachingStop {
+                return progressIsEstimated ? "Due at your stop soon (est.)" : "Get off at the next stop"
+            }
+            guard let stopsLeft, stopsLeft > 0 else { return nil }
+            let count: String = if progressIsEstimated {
+                stopsLeft == 1 ? "About 1 stop left" : "About \(stopsLeft) stops left"
+            } else {
+                stopsLeft == 1 ? "1 stop left" : "\(stopsLeft) stops left"
+            }
+            if !progressIsEstimated, let nextStop, !nextStop.isEmpty { return "\(count) · Next: \(nextStop)" }
+            return count
+        }
 
         /// Under the countdown: "+20 min", "no later".
         var missCostText: String? {

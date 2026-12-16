@@ -624,7 +624,23 @@ struct ResultsSheet: View {
         ContentUnavailableView {
             Label(noneRunning ? "No route is running" : "No routes found", systemImage: "point.topleft.down.to.point.bottomright.curvepath")
         } description: {
-            Text(noneRunning ? "Every route found goes through a stretch TfL says has no service." : "Try another app or check Settings.")
+            Text(noneRunning ? "Every route found goes through a stretch TfL says has no service." : "Try searching again, check Settings, or open this trip in another app.")
+        } actions: {
+            HStack(spacing: 10) {
+                Button("Try again", systemImage: "arrow.clockwise") {
+                    Task { await search(again: true) }
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(Theme.tint)
+                Menu {
+                    ForEach(OpenIn.allCases) { app in
+                        Button(app.name, systemImage: app.symbol) { app.open(query) }
+                    }
+                } label: {
+                    Label("Other app", systemImage: "arrow.up.forward.app")
+                }
+                .buttonStyle(.bordered)
+            }
         }
         .padding(.top, 8)
     }

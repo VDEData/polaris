@@ -18,14 +18,21 @@ struct ReplanCard: View {
 
     var body: some View {
         switch model {
-        case .offer(let message, _) where compact:
+        case .offer(let message, let journey) where compact:
             HStack(spacing: 10) {
                 FractalStar(size: 20)
-                Text(message.compact)
-                    .font(.subheadline.weight(.semibold))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                    .accessibilityLabel(message.short)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(message.compact)
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                    Text(Replan.summary(journey))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("\(message.short), \(Replan.summary(journey))")
                 Spacer(minLength: 0)
                 // The 44 pt square inside the label, so all of it takes the tap.
                 Button(action: onKeep) {

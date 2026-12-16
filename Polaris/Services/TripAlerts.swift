@@ -6,6 +6,8 @@ struct TripAlert: Equatable, Sendable {
     var date: Date
     var title: String
     var body: String
+    /// Get-off reminders break through Focus modes so riders don't miss their stop.
+    var timeSensitive: Bool = false
 }
 
 /// Where a trip's alerts go: the system's notification centre, or a test's list.
@@ -16,6 +18,12 @@ struct TripAlert: Equatable, Sendable {
     func cancel()
     /// Shows a faster way now, with Switch and Keep my route; nil takes it back.
     func offer(_ message: Replan.Message?)
+    /// Fires a live proximity nudge immediately (e.g. "Get off at Bank next").
+    func notifyNow(_ alert: TripAlert)
+}
+
+extension TripAlertScheduling {
+    func notifyNow(_ alert: TripAlert) {}
 }
 
 /// Timed nudges while a trip is live: when to leave, and when to get off. Timed
@@ -34,16 +42,13 @@ enum TripAlerts {
         let journey = timeline.journey
         var alerts: [TripAlert] = []
         for (offset, leg) in journey.legs.enumerated().dropFirst(index) where leg.mode.isTransit && log.ended[offset] == nil {
-            let nextIndex = journey.legs.indices.dropFirst(offset + 1).first { journey.legs[$0].mode.isTransit }
-            let then = nextIndex.map { next in
-                let ride = journey.legs[next]
-                let when = timeline.steps[next].isEstimate ? "" : " at \(ride.departure.clock)"
-                return "Then the \(LinePill.shortName(ride.line ?? ride.mode.label))\(when) from \(ride.fromName)."
-            } ?? "Then it's a short walk to \(destination)."
-            // Long enough to get up and to the doors.
-            let getOff = leg.arrival.addingTimeInterval(-90)
-            if due("getoff.\(offset)", getOff, 30), leg.duration > 4 * 60 {
-                alerts.append(TripAlert(id: "getoff.\(offset)", date: getOff, title: "Get off at \(leg.toName) next", body: then))
+            let then = followUpText(for: journey, timeline: timeline, after: offset, destination: destination)
+            // Long enough to get up and to the doors, scaled down for short 1–3 stop rides.
+            let lead = min(90, max(45, leg.duration * 0.4))
+            let getOff = leg.arrival.addingTimeInterval(-lead)
+            if due("getoff.\(offset)", getOff, 30), leg.duration >= 90 {
+                alerts.append(TripAlert(id: "getoff.\(offset)", date: getOff, title: "Get off at \(leg.toName) next",
+                                        body: then, timeSensitive: true))
             }
         }
         // Started early: say when to set off for the first ride.
@@ -55,11 +60,30 @@ enum TripAlerts {
         return alerts
     }
 
+    /// What comes right after transit leg `offset`, accurately reflecting whether a walk follows or
+    /// the ride itself ends at the destination.
+    static func followUpText(for journey: Journey, timeline: TripTimeline, after offset: Int, destination: String) -> String {
+        if let next = journey.legs.indices.dropFirst(offset + 1).first(where: { journey.legs[$0].mode.isTransit }) {
+            let ride = journey.legs[next]
+            let line = timeline.steps[safe: next]?.service?.line ?? ride.line ?? ride.mode.label
+            let when = timeline.steps[safe: next]?.isEstimate == true ? "" : " at \(ride.departure.clock)"
+            return "Then the \(LinePill.shortName(line))\(when) from \(ride.fromName)."
+        }
+        if let walk = journey.legs[safe: offset + 1], !walk.mode.isTransit {
+            if walk.duration >= 5 * 60 {
+                return "Then a \(walk.duration.minutesText) walk to \(destination)."
+            }
+            return "Then it's a short walk to \(destination)."
+        }
+        return "You'll be at \(destination)."
+    }
+
     /// Worth sending again: a different set, or one moved by a minute or more.
     static func differ(_ a: [TripAlert], _ b: [TripAlert]) -> Bool {
         guard a.count == b.count else { return true }
         return zip(a, b).contains { x, y in
-            x.id != y.id || x.title != y.title || x.body != y.body || abs(x.date.timeIntervalSince(y.date)) >= 60
+            x.id != y.id || x.title != y.title || x.body != y.body || x.timeSensitive != y.timeSensitive
+                || abs(x.date.timeIntervalSince(y.date)) >= 60
         }
     }
 
@@ -71,12 +95,15 @@ enum TripAlerts {
     }
 
     static var allIDs: [String] { (["leave"] + (0..<40).map { "getoff.\($0)" }).map { prefix + $0 } }
+    /// Immediate proximity and overshoot nudges use their own IDs so scheduled alert updates never
+    /// cancel a nudge that was just delivered; `cancel()` and `removeLeftovers()` still clear them.
+    static var immediateIDs: [String] { ((0..<40).map { "getoff.now.\($0)" } + (0..<40).map { "overshot.\($0)" }).map { prefix + $0 } }
 
     /// A launch with no trip to pick up: the last trip's alerts, still to come or already
     /// shown, and its faster way, go. Only Go's own: your lines' alerts stay in Notification Centre.
     static func removeLeftovers() {
         let center = UNUserNotificationCenter.current()
-        let ids = allIDs + [offerID]
+        let ids = allIDs + immediateIDs + [offerID]
         center.removePendingNotificationRequests(withIdentifiers: ids)
         center.removeDeliveredNotifications(withIdentifiers: ids)
     }
@@ -103,6 +130,8 @@ extension TripAlerts {
 final class SystemTripAlerts: TripAlertScheduling {
     private var queue: Task<Void, Never>?
     private var authorised: Bool?
+    /// Monotonic token so a cancelled/withdrawn offer can never publish out of order after `offer(nil)`.
+    private var offerToken = 0
 
     func schedule(_ alerts: [TripAlert]) {
         let previous = queue
@@ -113,8 +142,9 @@ final class SystemTripAlerts: TripAlertScheduling {
     }
 
     func cancel() {
+        offerToken += 1
         let previous = queue
-        let ids = TripAlerts.allIDs
+        let ids = TripAlerts.allIDs + TripAlerts.immediateIDs
         UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ids)
         queue = Task {
             await previous?.value
@@ -123,27 +153,38 @@ final class SystemTripAlerts: TripAlertScheduling {
     }
 
     func offer(_ message: Replan.Message?) {
-        // Taken back straight away, not queued: End releases the trip (and this) at once.
+        offerToken += 1
+        let token = offerToken
+        // Taken back straight away, and also serialised behind any queued `show` so a stale offer
+        // can never surface after withdrawal.
         UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [TripAlerts.offerID])
         UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [TripAlerts.offerID])
-        guard message != nil else { return }
         let previous = queue
         queue = Task { [weak self] in
             await previous?.value
-            await self?.show(message)
+            guard let self, self.offerToken == token else { return }
+            await self.show(message, token: token)
+        }
+    }
+
+    func notifyNow(_ alert: TripAlert) {
+        let previous = queue
+        queue = Task { [weak self] in
+            await previous?.value
+            await self?.deliverNow(alert)
         }
     }
 
     /// Ordinary, not Time Sensitive: a suggestion, not a warning.
-    private func show(_ message: Replan.Message?) async {
+    private func show(_ message: Replan.Message?, token: Int) async {
         let center = UNUserNotificationCenter.current()
         center.removePendingNotificationRequests(withIdentifiers: [TripAlerts.offerID])
         center.removeDeliveredNotifications(withIdentifiers: [TripAlerts.offerID])
-        guard let message else { return }
+        guard let message, token == offerToken else { return }
         if authorised == nil {
             authorised = (try? await center.requestAuthorization(options: [.alert, .sound])) == true
         }
-        guard authorised == true else { return }
+        guard authorised == true, token == offerToken else { return }
         let content = UNMutableNotificationContent()
         content.title = message.title
         content.body = message.detail
@@ -151,6 +192,27 @@ final class SystemTripAlerts: TripAlertScheduling {
         content.interruptionLevel = .active
         content.categoryIdentifier = TripAlerts.offerCategory
         try? await center.add(UNNotificationRequest(identifier: TripAlerts.offerID, content: content, trigger: nil))
+    }
+
+    private func deliverNow(_ alert: TripAlert) async {
+        let center = UNUserNotificationCenter.current()
+        if authorised == nil {
+            authorised = (try? await center.requestAuthorization(options: [.alert, .sound])) == true
+        }
+        guard authorised == true else { return }
+        let id = TripAlerts.prefix + alert.id
+        // If this is an immediate proximity get-off nudge ("getoff.now.N"), remove any pending
+        // timed copy ("getoff.N") without touching this immediate request ID during later `apply()`.
+        if alert.id.hasPrefix("getoff.now.") {
+            let suffix = alert.id.dropFirst("getoff.now.".count)
+            center.removePendingNotificationRequests(withIdentifiers: [TripAlerts.prefix + "getoff.\(suffix)"])
+        }
+        let content = UNMutableNotificationContent()
+        content.title = alert.title
+        content.body = alert.body
+        content.sound = .default
+        content.interruptionLevel = alert.timeSensitive ? .timeSensitive : .active
+        try? await center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
     }
 
     private func apply(_ alerts: [TripAlert]) async {
@@ -165,7 +227,7 @@ final class SystemTripAlerts: TripAlertScheduling {
             content.title = alert.title
             content.body = alert.body
             content.sound = .default
-            content.interruptionLevel = .active
+            content.interruptionLevel = alert.timeSensitive ? .timeSensitive : .active
             let trigger = UNTimeIntervalNotificationTrigger(timeInterval: max(1, alert.date.timeIntervalSinceNow), repeats: false)
             try? await center.add(UNNotificationRequest(identifier: TripAlerts.prefix + alert.id, content: content, trigger: trigger))
         }

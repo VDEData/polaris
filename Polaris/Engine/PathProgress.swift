@@ -56,6 +56,33 @@ struct PathProgress: Equatable, Sendable {
         }
     }
 
+    /// Forward bearing in degrees `[0, 360)` of `path` at `metres` along it.
+    static func bearing(along metres: Double, on path: [Coordinate]) -> Double? {
+        guard path.count > 1, let first = path.first else { return nil }
+        let project = Projection(origin: first)
+        let target = max(0, metres)
+        var travelled = 0.0
+        var lastBearing: Double?
+        for (aCoord, bCoord) in zip(path, path.dropFirst()) {
+            let (a, b) = (project.metres(aCoord), project.metres(bCoord))
+            let (dx, dy) = (b.x - a.x, b.y - a.y)
+            let piece = (dx * dx + dy * dy).squareRoot()
+            guard piece > 0.5 else { continue }
+            let deg = atan2(dx, dy) * 180 / .pi
+            let bearing = deg < 0 ? deg + 360 : deg
+            lastBearing = bearing
+            if travelled + piece >= target { return bearing }
+            travelled += piece
+        }
+        return lastBearing
+    }
+
+    /// Smallest angular difference between two headings in degrees `[0, 180]`.
+    static func angleDifference(_ a: Double, _ b: Double) -> Double {
+        let diff = abs(a - b).truncatingRemainder(dividingBy: 360)
+        return diff > 180 ? 360 - diff : diff
+    }
+
     /// Equirectangular metres around an origin.
     private struct Projection {
         var origin: Coordinate
@@ -132,8 +159,25 @@ struct Connection: Equatable, Sendable {
 
 /// Which leg of a journey you're on, worked out from the clock and where you are.
 enum TripProgress {
-    /// Within this of a walk's end, you've arrived.
-    static let arrivedDistance: Double = 35
+    /// Within this of a final walk's end, you've arrived.
+    static let arrivedDistance: Double = 40
+
+    /// Walk completion radius: larger stations have concourse pins well away from entrances and
+    /// escalators where GPS drops out, whereas bus stops sit at the pavement. Clamped to a fraction
+    /// of the walk's own length so short in-station transfers (e.g. 44 m between Tube platforms)
+    /// are never skipped the moment you alight from the incoming train.
+    static func walkArrivedDistance(for leg: Leg, to nextMode: LegMode?) -> Double {
+        let base: Double = switch nextMode {
+        case nil: arrivedDistance
+        case .bus, .coach, .tram: 55
+        case .tube, .rail, .overground, .elizabeth, .dlr: 75
+        default: 45
+        }
+        guard nextMode != nil, let start = leg.start, let end = leg.end else { return base }
+        let span = start.distance(to: end)
+        guard span > 1 else { return base }
+        return min(base, span * 0.35)
+    }
 
     /// Where to start when a trip begins: the first leg not yet over.
     static func initialLeg(_ journey: Journey, now: Date) -> Int {
@@ -152,83 +196,357 @@ enum TripProgress {
         }
     }
 
+    /// How close to a ride's boarding stop counts as "still at the start": tighter for buses (so a
+    /// bus stopped at lights 100 m past the stop isn't treated as still waiting there) and clamped
+    /// on very short rides so the origin guard never swallows the destination.
+    static func atStartDistance(for leg: Leg) -> Double {
+        let base: Double = switch leg.mode {
+        case .bus, .coach, .tram: 65
+        default: 150
+        }
+        if let start = leg.start, let end = leg.end {
+            let span = start.distance(to: end)
+            if span > 10 { return min(base, span * 0.45) }
+        }
+        return base
+    }
+
+    /// Speed (m/s) above which a vehicle near its alighting stop is still cruising rather than
+    /// letting passengers off.
+    static func cruisingSpeed(for mode: LegMode) -> Double {
+        switch mode {
+        case .bus, .coach, .tram: 5.0
+        default: 8.0
+        }
+    }
+
     /// Moves on past legs that are done. A walk is done when you reach its end; a
-    /// ride when you're at its stop off, or, once you're on it, when it's due in unless
-    /// you're still standing where it left from (underground there's no fix, so time
-    /// decides). A ride you haven't got on (`boarded` false: no tap, not seen riding) never
-    /// ends by the clock: Go would be saying "get off" to someone still on the platform.
-    /// `rideArrival` is when the ride you're on really gets in, where that's known
-    /// (an earlier or later bus than planned); `arrivals` are every leg's re-timed
-    /// arrivals (`TripTimeline`), where Go has them.
+    /// ride when you're at its stop off (and not cruising past at speed), or, once you're on it
+    /// with no fresh GPS fix (underground), when it's due in. Fresh GPS showing you still mid-ride
+    /// far from your stop overrides the timetable so a delayed bus or surface train never kicks
+    /// you off mid-journey. A ride you haven't got on (`boarded` false: no tap, not seen riding)
+    /// never ends by the clock.
     static func advance(_ journey: Journey, from start: Int, now: Date, location: Coordinate?, rideArrival: Date? = nil,
-                        arrivals: [Date]? = nil, boarded: Bool = true) -> Int {
+                        arrivals: [Date]? = nil, boarded: Bool = true, speed: Double? = nil, accuracy: Double? = nil) -> Int {
         var index = start
         while index < journey.legs.count - 1 {
             let due = (index == start ? rideArrival : nil) ?? arrivals?[safe: index]
-            guard finished(journey.legs[index], now: now, location: location, due: due, boarded: index == start && boarded) else { break }
+            let nextMode = journey.legs[safe: index + 1]?.mode
+            guard finished(journey.legs[index], now: now, location: location, due: due,
+                           boarded: index == start && boarded, nextMode: nextMode, speed: speed, accuracy: accuracy) else { break }
             index += 1
         }
         return index
     }
 
-    /// Whether this leg is over: a walk at its end, a ride at its stop off, or a ride you're on
-    /// once it's due in (`due`, else the plan's time) and you're not still where it left from.
-    static func finished(_ leg: Leg, now: Date, location: Coordinate?, due: Date? = nil, boarded: Bool) -> Bool {
+    /// Whether this leg is over: a walk at its end, a ride at its stop off (when not cruising past
+    /// at speed), or a ride you're on when it's due in — unless fresh, accurate GPS proves you're
+    /// still aboard along the route or moving at vehicle speed. Coarse fixes (> 65 m, e.g. station
+    /// Wi-Fi) never block clock completion, and an accurate walking fix away from the route or near
+    /// a large station finishes after a short grace period.
+    static func finished(_ leg: Leg, now: Date, location: Coordinate?, due: Date? = nil, boarded: Bool,
+                         nextMode: LegMode? = nil, speed: Double? = nil, accuracy: Double? = nil) -> Bool {
+        let usable = accuracy.map { $0 <= 65 } ?? true
         if leg.mode.isTransit {
-            let atStart = location.flatMap { here in leg.start.map { here.distance(to: $0) < 150 } } ?? false
-            if !atStart, let location, let end = leg.end, location.distance(to: end) < alightedDistance(for: leg.mode) { return true }
-            return boarded && !atStart && now >= (due ?? leg.arrival).addingTimeInterval(-30)
+            let atStart = location.flatMap { here in leg.start.map { here.distance(to: $0) < atStartDistance(for: leg) } } ?? false
+            if usable, !atStart, let location, let end = leg.end,
+               location.distance(to: end) < alightedDistance(for: leg.mode) {
+                if let speed, speed > cruisingSpeed(for: leg.mode) { return false }
+                return true
+            }
+            let deadline = due ?? leg.arrival
+            if usable, let location {
+                // Accurate GPS shows you're still moving at vehicle speed or clearly mid-route
+                // short of your alighting stop: do not kick you off by timetable clock.
+                if let speed, speed >= 3.5 { return false }
+                let shortMargin = max(200.0, alightedDistance(for: leg.mode))
+                let corridor: Double = [.bus, .coach, .tram].contains(leg.mode) ? 140 : 220
+                if leg.path.count > 1, let progress = PathProgress.locate(location, on: leg.path) {
+                    if progress.distanceFromPath <= corridor && progress.remaining > shortMargin {
+                        return false
+                    }
+                } else if let end = leg.end, location.distance(to: end) > shortMargin {
+                    return false
+                }
+                // Accurate fix near a big station or already walked off the route (e.g. 220 m out
+                // of King's Cross exit at 1 m/s): allow clock completion after a 2-minute grace.
+                return boarded && now >= deadline.addingTimeInterval(120)
+            }
+            // No fix (underground) or coarse fix (> 65 m, station Wi-Fi): let the clock finish it.
+            return boarded && now >= deadline.addingTimeInterval(-30)
         }
-        guard let location, let end = leg.end else { return false }
-        return location.distance(to: end) < arrivedDistance
+        guard usable, let location, let end = leg.end else { return false }
+        return location.distance(to: end) < walkArrivedDistance(for: leg, to: nextMode)
     }
 
     /// Still at the stop after the ride should have left (`departure`, where it's
-    /// known live): you missed it.
-    static func missed(_ leg: Leg, now: Date, location: Coordinate?, departure: Date? = nil) -> Bool {
+    /// known live): you missed it. Uses mode-aware stop radius and ignores moving riders.
+    static func missed(_ leg: Leg, now: Date, location: Coordinate?, departure: Date? = nil, speed: Double? = nil) -> Bool {
         guard leg.mode.isTransit, now > (departure ?? leg.departure).addingTimeInterval(60),
               let location, let start = leg.start else { return false }
-        return location.distance(to: start) < 150
+        if let speed, speed >= 3.0 { return false }
+        return location.distance(to: start) < atStartDistance(for: leg)
     }
 }
 
-/// Notices you're already on a ride, say an earlier bus than planned, or Go started
-/// once aboard: on its line, past where you'd get on, and moving along it faster
-/// than anyone walks. Underground there's no fix, so it can't tell; the buttons can.
+/// Notices you're already on a ride — an earlier bus/train, a bus crawling in London traffic, or
+/// Go started once aboard — while rejecting pedestrians walking parallel, GPS drift, and opposite
+/// direction movement. Underground there's no fix, so the buttons take over.
 struct BoardingDetector {
-    private var samples: [(at: Date, leg: Int, along: Double)] = []
+    private struct Sample {
+        var at: Date
+        var leg: Int
+        var along: Double
+        var speed: Double?
+    }
 
-    /// Within this of a ride's line counts as on it.
-    static let onLineDistance: Double = 50
-    /// Past where it starts by this much, so standing at the stop isn't riding.
+    private var samples: [Sample] = []
+    private var lastFixAt: Date?
+
+    /// Mode-aware corridor width: buses hug streets (65 m for urban canyons); rail polylines from
+    /// planners can cut chords across curves (140 m).
+    static func onLineDistance(for mode: LegMode) -> Double {
+        switch mode {
+        case .bus, .coach, .tram: 65
+        case .tube, .rail, .overground, .elizabeth, .dlr: 140
+        default: 80
+        }
+    }
+
+    static func pastStart(for mode: LegMode, pathLength: Double) -> Double {
+        let base: Double = switch mode {
+        case .bus, .coach, .tram: 60
+        default: 100
+        }
+        return pathLength > 0 ? max(40, min(base, pathLength * 0.3)) : base
+    }
+
+    static func maxAccuracy(for mode: LegMode) -> Double {
+        switch mode {
+        case .bus, .coach, .tram: 55
+        default: 75
+        }
+    }
+
+    /// Legacy constants retained for reference and tests.
+    static let onLineDistance: Double = 65
     static let pastStart: Double = 100
     /// Average speed along the line that walking (or running for it) doesn't reach.
     static let ridingSpeed: Double = 3.5
     static let minimumProgress: Double = 50
+    /// Sustained slow-bus traffic speed (above brisk 1.6 m/s walking).
+    static let slowBusSpeed: Double = 2.2
+    static let slowBusProgress: Double = 200
+    /// Corroborated by a live TfL bus that just left your stop and tracks alongside you.
+    static let corroboratedBusSpeed: Double = 1.75
+    static let corroboratedBusProgress: Double = 85
 
-    /// The ride you're on, among the legs from `first`, once you've shown it.
+    /// Convenience wrapper for tests that pass bare coordinates.
     mutating func ride(_ journey: Journey, from first: Int, location: Coordinate?, now: Date) -> Int? {
-        samples.removeAll { now.timeIntervalSince($0.at) > 120 }
-        guard let location, first < journey.legs.count else { return nil }
-        for index in first..<journey.legs.count {
+        ride(journey, from: first, through: nil, coordinate: location, at: now, speed: nil, course: nil,
+             accuracy: nil, corroboratedLeg: nil)
+    }
+
+    /// The ride you're on, among transit legs in `first...(through ?? last)`, once you've shown it.
+    /// Deduplicates repeated reads of the same sensor timestamp (`at`) so stale fixes never distort speed.
+    mutating func ride(_ journey: Journey, from first: Int, through lastIndex: Int? = nil,
+                       coordinate: Coordinate?, at fixAt: Date, speed: Double?, course: Double?,
+                       accuracy: Double?, corroboratedLeg: Int? = nil) -> Int? {
+        samples.removeAll { fixAt.timeIntervalSince($0.at) > 120 }
+        guard let coordinate, first < journey.legs.count else { return nil }
+        if let lastFixAt, fixAt <= lastFixAt { return nil }
+        lastFixAt = fixAt
+
+        let upper = min(lastIndex ?? (journey.legs.count - 1), journey.legs.count - 1)
+        guard first <= upper else { return nil }
+
+        for index in first...upper {
             let leg = journey.legs[index]
-            guard leg.mode.isTransit, leg.path.count > 1,
-                  let progress = PathProgress.locate(location, on: leg.path),
-                  progress.distanceFromPath <= Self.onLineDistance,
-                  progress.distanceAlong >= Self.pastStart, progress.remaining > 30 else { continue }
-            defer { samples.append((now, index, progress.distanceAlong)) }
-            // Going its way, at a ride's pace, over the last little while.
-            let riding = samples.contains { sample in
-                let seconds = now.timeIntervalSince(sample.at)
-                let gained = progress.distanceAlong - sample.along
-                return sample.leg == index && seconds >= 6 && gained >= Self.minimumProgress && gained / seconds >= Self.ridingSpeed
+            guard leg.mode.isTransit, leg.path.count > 1 else { continue }
+            if let accuracy, accuracy > Self.maxAccuracy(for: leg.mode) { continue }
+            let pathLength = PathProgress.length(of: leg.path)
+            let minStart = Self.pastStart(for: leg.mode, pathLength: pathLength)
+            guard let progress = PathProgress.locate(coordinate, on: leg.path),
+                  progress.distanceFromPath <= Self.onLineDistance(for: leg.mode),
+                  progress.distanceAlong >= minStart, progress.remaining > 30 else { continue }
+
+            // If we have a reliable moving course, reject movement opposite to the route's direction.
+            if let course, course >= 0, (speed ?? 0) >= 1.5,
+               let pathBearing = PathProgress.bearing(along: progress.distanceAlong, on: leg.path),
+               PathProgress.angleDifference(course, pathBearing) > 85 {
+                continue
             }
-            if riding { return index }
+
+            let prior = samples.filter { $0.leg == index }
+            defer { samples.append(Sample(at: fixAt, leg: index, along: progress.distanceAlong, speed: speed)) }
+
+            // 1. Fast vehicle movement (any mode).
+            let speedAllowsFast = speed.map { $0 >= 2.2 } ?? true
+            if speedAllowsFast, prior.contains(where: { sample in
+                let seconds = fixAt.timeIntervalSince(sample.at)
+                let gained = progress.distanceAlong - sample.along
+                return seconds >= 6 && gained >= Self.minimumProgress && gained / seconds >= Self.ridingSpeed
+            }) {
+                return index
+            }
+
+            // 2. Slow-traffic London bus / tram boarding.
+            if [.bus, .coach, .tram].contains(leg.mode) {
+                // 2a. Corroborated by a live TfL bus moving past your stop alongside you.
+                if corroboratedLeg == index, prior.count >= 2, progress.distanceAlong >= 90,
+                   prior.contains(where: { sample in
+                       let seconds = fixAt.timeIntervalSince(sample.at)
+                       let gained = progress.distanceAlong - sample.along
+                       return seconds >= 12 && gained >= Self.corroboratedBusProgress
+                           && gained / seconds >= Self.corroboratedBusSpeed
+                   }) {
+                    return index
+                }
+                // 2b. Sustained forward bus crawl in heavy traffic (well above 1.6 m/s brisk walk).
+                if prior.count >= 3, progress.distanceAlong >= 240,
+                   prior.contains(where: { sample in
+                       let seconds = fixAt.timeIntervalSince(sample.at)
+                       let gained = progress.distanceAlong - sample.along
+                       return seconds >= 25 && gained >= Self.slowBusProgress
+                           && gained / seconds >= Self.slowBusSpeed
+                   }) {
+                    return index
+                }
+            }
         }
         return nil
     }
 
-    mutating func reset() { samples.removeAll() }
+    mutating func reset() {
+        samples.removeAll()
+        lastFixAt = nil
+    }
+}
+
+/// Watches fresh GPS while you're riding a surface vehicle to spot two real-world events:
+/// - **Early alighting**: you got off a stop or two early and started walking away from the route.
+/// - **Overshoot**: you reached your alighting stop without getting off and kept riding past it.
+struct AlightingDetector: Sendable {
+    enum Event: Equatable, Sendable {
+        case alightedEarly
+        case overshot
+    }
+
+    private var legID: UUID?
+    private var lastFixAt: Date?
+    private var maxAlong: Double = 0
+    private var wasNearEndAt: Date?
+    private var offRoute: [(at: Date, coordinate: Coordinate, distFromPath: Double)] = []
+
+    mutating func reset() {
+        legID = nil
+        lastFixAt = nil
+        maxAlong = 0
+        wasNearEndAt = nil
+        offRoute.removeAll()
+    }
+
+    mutating func update(leg: Leg, coordinate: Coordinate, at fixAt: Date, speed: Double?, accuracy: Double?) -> Event? {
+        guard leg.mode.isTransit, leg.path.count > 1, let start = leg.start, let end = leg.end else { return nil }
+        if let accuracy, accuracy > 50 { return nil }
+        if legID != leg.id {
+            reset()
+            legID = leg.id
+        }
+        if let lastFixAt, fixAt <= lastFixAt { return nil }
+        lastFixAt = fixAt
+
+        guard let progress = PathProgress.locate(coordinate, on: leg.path) else { return nil }
+        if progress.distanceFromPath <= 85 {
+            maxAlong = max(maxAlong, progress.distanceAlong)
+        }
+
+        let distToEnd = coordinate.distance(to: end)
+        let nearRadius = max(TripProgress.alightedDistance(for: leg.mode), 100)
+        if distToEnd <= nearRadius {
+            wasNearEndAt = wasNearEndAt ?? fixAt
+            offRoute.removeAll()
+            return nil
+        }
+
+        // Overshoot: came right by the alighting stop, then carried on past it at vehicle speed.
+        if let nearAt = wasNearEndAt, fixAt.timeIntervalSince(nearAt) <= 120, distToEnd > 200 {
+            let movingFast = (speed ?? 0) >= 4.0 || (distToEnd > 260 && fixAt.timeIntervalSince(nearAt) <= 60)
+            if movingFast {
+                return .overshot
+            }
+        }
+
+        // Early alighting (surface road modes only — rail/Overground polylines cut wide chords):
+        // requires moving well along the ride, then genuinely walking further away off-route
+        // (rules out stationary traffic or parallel crawling buses on a diversion).
+        let isSurfaceRoad = [.bus, .coach, .tram].contains(leg.mode)
+        let distFromStart = coordinate.distance(to: start)
+        let walkingSpeed = speed.map { $0 >= 0.4 && $0 <= 2.6 } ?? true
+        if isSurfaceRoad, maxAlong >= 150, distFromStart >= 150, progress.distanceFromPath > 90, walkingSpeed {
+            offRoute.removeAll { fixAt.timeIntervalSince($0.at) > 90 }
+            offRoute.append((fixAt, coordinate, progress.distanceFromPath))
+            if offRoute.count >= 3, let first = offRoute.first, fixAt.timeIntervalSince(first.at) >= 18 {
+                let dt = fixAt.timeIntervalSince(first.at)
+                let moved = first.coordinate.distance(to: coordinate)
+                let avgSpeed = moved / max(dt, 1)
+                let diverging = progress.distanceFromPath >= first.distFromPath + 15
+                if moved >= 25, avgSpeed >= 0.5, avgSpeed <= 2.6, diverging {
+                    return .alightedEarly
+                }
+            }
+        } else if progress.distanceFromPath <= 60 || (speed ?? 0) > 2.6 {
+            offRoute.removeAll()
+        }
+        return nil
+    }
+}
+
+/// Confirms arrival at large buildings or indoor venues where the geocoded pin sits 40–90 m inside
+/// the entrance: standing still / lingering near the destination for 30 s completes the trip.
+struct ArrivalDwellDetector: Sendable {
+    static let dwellRadius: Double = 90
+    static let dwellDuration: TimeInterval = 30
+    static let maxDrift: Double = 22
+
+    private var anchor: (at: Date, coordinate: Coordinate)?
+    private var samples = 0
+    private var lastFixAt: Date?
+
+    mutating func reset() {
+        anchor = nil
+        samples = 0
+        lastFixAt = nil
+    }
+
+    mutating func update(coordinate: Coordinate, to target: Coordinate, at fixAt: Date, speed: Double?, accuracy: Double?) -> Bool {
+        if let accuracy, accuracy > 55 { return false }
+        if let lastFixAt, fixAt <= lastFixAt { return false }
+        lastFixAt = fixAt
+
+        guard coordinate.distance(to: target) <= Self.dwellRadius else {
+            anchor = nil
+            samples = 0
+            return false
+        }
+        if let speed, speed >= 0.9 {
+            anchor = (fixAt, coordinate)
+            samples = 1
+            return false
+        }
+        guard let existing = anchor else {
+            anchor = (fixAt, coordinate)
+            samples = 1
+            return false
+        }
+        if existing.coordinate.distance(to: coordinate) > Self.maxDrift {
+            anchor = (fixAt, coordinate)
+            samples = 1
+            return false
+        }
+        samples += 1
+        return samples >= 2 && fixAt.timeIntervalSince(existing.at) >= Self.dwellDuration
+    }
 }
 
 /// What missing a ride does to the whole journey: the next one instead, then each
@@ -346,11 +664,16 @@ struct TripLog: Codable, Equatable, Sendable {
     /// you're aboard (you tap, or it sees you moving), so one that has just left
     /// counts as nearer than one still to come. One that left before `notBefore` can't be
     /// it: you were seen at the stop (or said you missed it) after it had gone.
-    static func departure(boardedAt at: Date, on board: DepartureBoard?, notBefore: Date? = nil) -> Departure? {
+    static func departure(boardedAt at: Date, on board: DepartureBoard?, notBefore: Date? = nil,
+                          preferredLine: String? = nil) -> Departure? {
         guard let board else { return nil }
+        let wanted = preferredLine.map(Journey.normalise)
         let distance = { (departure: Departure) -> TimeInterval in
             let gap = departure.expected.timeIntervalSince(at)
-            return gap > 0 ? gap * 1.5 : -gap
+            let raw = gap > 0 ? gap * 1.5 : -gap
+            // Tie-break gently toward the planned line on shared corridors when two trains leave together.
+            let linePenalty: TimeInterval = wanted.map { Journey.normalise(departure.line) == $0 ? 0 : 20 } ?? 0
+            return raw + linePenalty
         }
         let possible = board.departures.filter { departure in
             !departure.isCancelled && (notBefore.map { departure.expected.addingTimeInterval(30) >= $0 } ?? true)
@@ -470,10 +793,14 @@ struct TripTimeline: Equatable, Sendable {
                  arrival: departure.arrivalThere ?? departure.expected.addingTimeInterval(leg.duration), service: departure)
         }
         let asPlanned = planned.map(timed) ?? Step(departure: leg.departure, arrival: leg.arrival)
-        // Whatever leaves from `from` and gets there first.
+        // Whatever leaves from `from` and gets there first (consistently comparing arrivals).
         let soonest = { (from: Date) -> Step? in
             running.filter { $0.expected >= from }
-                .min { ($0.arrivalThere ?? $0.expected, $0.expected) < ($1.arrivalThere ?? $1.expected, $1.expected) }
+                .min {
+                    let a = $0.arrivalThere ?? $0.expected.addingTimeInterval(leg.duration)
+                    let b = $1.arrivalThere ?? $1.expected.addingTimeInterval(leg.duration)
+                    return (a, $0.expected) < (b, $1.expected)
+                }
                 .map(timed)
         }
         // Nothing known leaves late enough: at least as late as the board reaches. A guess, so to
@@ -520,8 +847,8 @@ struct TripTimeline: Equatable, Sendable {
             if abs(shift) < onPlan, !plannedCancelled {
                 step = asPlanned
             } else if shift < 0 {
-                // Early: whatever you can now make that gets there first.
-                step = soonest(from) ?? asPlanned
+                // Early: whatever you can now make that gets there first (never falling back to a cancelled train).
+                step = soonest(from) ?? (plannedCancelled ? beyond(from) : asPlanned)
             } else if asPlanned.departure >= from, !plannedCancelled {
                 step = asPlanned
             } else {

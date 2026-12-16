@@ -73,6 +73,7 @@ struct RootView: View {
     private func resumeTrip() async {
         guard router.trip == nil, let saved = TripResume.take() else { return }
         let trip = LiveTrip(resuming: saved, location: location, departures: departures, buses: buses,
+                            busAppKey: { [settings] in settings.tflKey },
                             search: ReplanSearch.live(settings: settings), store: .shared)
         router.resume(trip)
         trip.start()
@@ -85,6 +86,6 @@ struct RootView: View {
         try? await Task.sleep(for: .milliseconds(700))
         guard router.trip === trip else { return }
         scene.showJourney(trip.journey, to: trip.query.destination)
-        scene.follow(near: trip.leg.start)
+        scene.follow(trip: trip)
     }
 }

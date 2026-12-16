@@ -40,12 +40,17 @@ struct TripLiveActivity: Widget {
                 DynamicIslandExpandedRegion(.bottom) {
                     VStack(alignment: .leading, spacing: 2) {
                         HStack {
-                            Text(state.detail).lineLimit(1)
+                            Text(context.isStale ? "Open Polaris to update" : state.detail).lineLimit(1)
                             Spacer()
                             Text("Arrive \(state.arrival, format: .dateTime.hour().minute())")
                         }
                         .foregroundStyle(.secondary)
-                        if let detail = state.missDetail {
+                        if !context.isStale, let stops = state.stopsSummary {
+                            Text(stops)
+                                .fontWeight(state.approachingStop ? .semibold : .medium)
+                                .foregroundStyle(state.approachingStop ? Palette.warningOnBlack : .white)
+                                .lineLimit(1)
+                        } else if !context.isStale, let detail = state.missDetail {
                             HStack(spacing: 5) {
                                 if let cost = state.missCostText {
                                     Text("If missed \(cost)")
@@ -76,9 +81,6 @@ struct TripLiveActivity: Widget {
 }
 
 extension TripActivityAttributes.ContentState {
-    /// The trip is over: Go sets this label only on arriving (`LiveTrip.activityState`).
-    var isArrived: Bool { countdownLabel == "Arrived" }
-
     /// A time, not a timer: once arrived, and for a ride whose departure is a guess, where Go gives
     /// the arrival beside the line ("Arrive" with a line is only ever that: `LiveTrip.noCountdown`).
     var showsTime: Bool { isArrived || (countdownLabel == "Arrive" && lineName != nil) }
@@ -156,8 +158,13 @@ private struct LockScreenTrip: View {
                 .frame(minWidth: 64, alignment: .trailing)
             }
             VStack(alignment: .leading, spacing: 3) {
-                // Why it costs what it does.
-                if !isStale, let detail = state.missDetail {
+                // Why it costs what it does, or live stops remaining while riding.
+                if !isStale, let stops = state.stopsSummary {
+                    Text(stops)
+                        .fontWeight(state.approachingStop ? .semibold : .medium)
+                        .foregroundStyle(state.approachingStop ? Palette.warning : Palette.ink)
+                        .minimumScaleFactor(0.85)
+                } else if !isStale, let detail = state.missDetail {
                     Text(detail).fontWeight(.medium).foregroundStyle(Palette.ink).minimumScaleFactor(0.85)
                 }
                 HStack(spacing: 6) {

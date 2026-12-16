@@ -21,6 +21,8 @@ struct PlaceSearchView: View {
     @State private var stations: [StationSearch.Station] = []
     @State private var stationsQuery: String?
     @State private var resolving = false
+    @State private var locationFailed = false
+    @State private var searchError: String?
     /// Every match for a chain or kind of place, to choose between.
     @State private var venues: VenueList?
     /// Apple Maps' card for a venue: hours, photos, reviews, phone, website.
@@ -51,12 +53,16 @@ struct PlaceSearchView: View {
                 } else if search.text.isEmpty {
                     if allowsCurrentLocation {
                         row(icon: "location.fill", tint: .blue, title: "Current Location", subtitle: nil) {
-                            // A fresh fix: the last one the app heard may be where the trip started.
+                            // A fresh fix: never silently invent (0, 0) if location cannot be obtained.
                             Task {
                                 resolving = true
-                                let here = try? await location.current()
+                                let here = (try? await location.current()) ?? location.last
                                 resolving = false
-                                pick(.currentLocation(here ?? location.last ?? .init(latitude: 0, longitude: 0)))
+                                if let here {
+                                    pick(.currentLocation(here))
+                                } else {
+                                    locationFailed = true
+                                }
                             }
                         }
                     }
@@ -70,6 +76,22 @@ struct PlaceSearchView: View {
                         }
                     }
                 } else {
+                    if let searchError {
+                        Label(searchError, systemImage: "exclamationmark.triangle")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    if suggestions.isEmpty, !resolving, !search.searching, search.text.trimmingCharacters(in: .whitespaces).count >= 2 {
+                        if search.failed {
+                            Label("Couldn't search right now. Check your connection.", systemImage: "wifi.slash")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        } else if searchError == nil {
+                            Label("No places found for \"\(search.text.trimmingCharacters(in: .whitespaces))\"", systemImage: "magnifyingglass")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
                     ForEach(suggestions) { suggestion in
                         switch suggestion {
                         case .station(let station):
@@ -87,7 +109,10 @@ struct PlaceSearchView: View {
             .modifier(SearchField(own: ownsField ?? (router?.barIsBeside ?? false), text: $search.text, focused: $focused) {
                 Task { await showVenues(matching: search.text) }
             })
-            .onChange(of: search.text) { venues = nil }
+            .onChange(of: search.text) {
+                venues = nil
+                searchError = nil
+            }
             // Stations once typing pauses: one request per settled query, none for one already asked.
             .task(id: search.text) { await findStations(for: search.text) }
             // Wide open on a Duo this is a page beside the map, so the places listed are pinned on
@@ -104,6 +129,11 @@ struct PlaceSearchView: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel", systemImage: "xmark", role: .cancel) { dismiss(or: paneClose) } }
             }
             .overlay { if resolving { ProgressView().controlSize(.large) } }
+            .alert("Can't find where you are", isPresented: $locationFailed) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(location.isDenied ? "Location is off for Polaris. Type a starting place or enable Location in Settings." : "Couldn't get a location fix. Type a starting place instead.")
+            }
             .mapItemDetailSheet(item: $details, displaysMap: true)
         }
         .onAppear {
@@ -160,7 +190,9 @@ struct PlaceSearchView: View {
     /// into one) opens them as a list.
     private func open(_ completions: [MKLocalSearchCompletion]) async {
         guard let first = completions.first else { return }
+        let querySnapshot = search.text
         resolving = true
+        searchError = nil
         defer { resolving = false }
         var items: [MKMapItem] = []
         for completion in completions {
@@ -169,7 +201,11 @@ struct PlaceSearchView: View {
                 items.append(item)
             }
         }
-        guard !items.isEmpty else { return }
+        guard search.text == querySnapshot else { return }
+        guard !items.isEmpty else {
+            searchError = "Couldn't find details for \(first.title). Try another result."
+            return
+        }
         if items.count == 1 {
             pick(PlaceSearch.place(items[0], title: first.title, subtitle: first.subtitle))
         } else {
@@ -230,12 +266,21 @@ struct PlaceSearchView: View {
     }
 
     private func showVenues(matching text: String) async {
-        let text = text.trimmingCharacters(in: .whitespaces)
-        guard !text.isEmpty else { return }
+        let trimmed = text.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { return }
+        let querySnapshot = search.text
         resolving = true
+        searchError = nil
         defer { resolving = false }
-        guard let items = try? await search.items(matching: text), !items.isEmpty else { return }
-        await list(items, for: text)
+        guard let items = try? await search.items(matching: trimmed), search.text == querySnapshot else {
+            if search.text == querySnapshot { searchError = "Couldn't search right now. Try again." }
+            return
+        }
+        guard !items.isEmpty else {
+            searchError = "No places found for \"\(trimmed)\""
+            return
+        }
+        await list(items, for: trimmed)
     }
 
     private func list(_ items: [MKMapItem], for query: String) async {

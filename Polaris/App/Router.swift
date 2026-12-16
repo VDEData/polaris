@@ -410,13 +410,39 @@ final class MapScene {
         frame([center], margin: 450 * MKMapPointsPerMeterAtLatitude(center.latitude))
     }
 
-    /// Follow you, turning with you, as Go does. Until there's a fix, sit close
-    /// over `near` (where the trip starts) rather than the whole route.
-    func follow(near: Coordinate? = nil) {
+    /// Follow you, turning with you while walking, or north-up while riding/waiting so a turning
+    /// bus or train doesn't spin the map. Until there's a fix, sit close over `near`.
+    func follow(near: Coordinate? = nil, followsHeading: Bool = true) {
         lastFrame = nil
         followAskedAt = .now
         followRetries = 0
+        followUsesHeading = followsHeading
         applyFollow(near: near)
+    }
+
+    /// Unified trip-aware camera policy used across Go start, resume, sheet reappear, and step/phase
+    /// transitions: walking follows heading, riding/waiting stays north-up (or frames your estimated
+    /// dot + alighting stop underground), and arriving frames the destination.
+    func follow(trip: LiveTrip) {
+        if trip.abandoned || trip.phase == .arrived {
+            frame([trip.leg.end ?? trip.query.destination.coordinate], margin: 220)
+            return
+        }
+        switch trip.phase {
+        case .arrived:
+            frame([trip.leg.end ?? trip.query.destination.coordinate], margin: 220)
+        case .riding:
+            if let estimate = trip.estimatedPosition, trip.trustedPosition == nil {
+                let targets = [estimate, trip.leg.end].compactMap { $0 }
+                frame(targets, margin: 400)
+            } else {
+                follow(near: trip.leg.start, followsHeading: false)
+            }
+        case .waiting, .changing, .upcoming:
+            follow(near: trip.leg.start, followsHeading: false)
+        case .walking:
+            follow(near: trip.leg.start, followsHeading: true)
+        }
     }
 
     /// Re-follows when the map dropped it within moments of being asked, which
@@ -429,6 +455,7 @@ final class MapScene {
 
     private var followAskedAt: Date?
     private var followRetries = 0
+    private var followUsesHeading = true
 
     private func applyFollow(near: Coordinate?) {
         // Setting a position equal to the current one does nothing, so a second
@@ -437,7 +464,9 @@ final class MapScene {
         let fallback: MapCameraPosition = near.map {
             .camera(MapCamera(centerCoordinate: $0.clLocation, distance: followNudge ? 900 : 901))
         } ?? .automatic
-        withAnimation(.smooth) { position = .userLocation(followsHeading: Self.headingAvailable, fallback: fallback) }
+        withAnimation(.smooth) {
+            position = .userLocation(followsHeading: Self.headingAvailable && followUsesHeading, fallback: fallback)
+        }
     }
 
     private var followNudge = false

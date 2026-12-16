@@ -220,7 +220,7 @@ struct LiveBusSummary: View {
 
     @ViewBuilder private func card(_ approaching: [LiveBusStore.Approach]) -> some View {
         Group {
-            if let first = approaching.first {
+            if let first = approaching.first, store.isFresh(at: store.now) || store.problem == nil {
                 HStack(spacing: 8) {
                     Label {
                         VStack(alignment: .leading, spacing: 2) {

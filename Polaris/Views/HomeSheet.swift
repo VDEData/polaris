@@ -16,6 +16,8 @@ struct HomeSheet: View {
     @State private var showSetup = false
     @State private var tookFirstRunTurn = false
     @State private var stranded: Place?
+    /// Place currently resolving Current Location before opening Routes, so taps feel responsive.
+    @State private var resolvingID: UUID?
     @State private var didDemo = false
     /// When and where "Leaving near you" last asked for its board (`NearbyRefresh`).
     @State private var nearbyAsked: NearbyRefresh.Asked?
@@ -208,15 +210,20 @@ struct HomeSheet: View {
     private func shortcut(_ title: String, icon: String, place: Place?, set: Picking, clear: @escaping () -> Void) -> some View {
         // The circle grows with the text up to a point; past it two would be wider than the sheet.
         let size = min(shortcutSize, 84)
+        let isResolving = place != nil && resolvingID == place?.id
         return Button {
             if let place { go(to: place) } else { picking = set }
         } label: {
             VStack(spacing: 6) {
-                Image(systemName: icon)
-                    .font(.system(size: size * 0.42, weight: .semibold))
-                    .foregroundStyle(Theme.tint)
-                    .frame(width: size, height: size)
-                    .background(Theme.tint.opacity(0.16), in: .circle)
+                ZStack {
+                    Image(systemName: icon)
+                        .font(.system(size: size * 0.42, weight: .semibold))
+                        .foregroundStyle(Theme.tint)
+                        .opacity(isResolving ? 0 : 1)
+                    if isResolving { ProgressView().tint(Theme.tint) }
+                }
+                .frame(width: size, height: size)
+                .background(Theme.tint.opacity(0.16), in: .circle)
                 VStack(spacing: 1) {
                     Text(title).font(.footnote.weight(.semibold)).foregroundStyle(.primary)
                     Text(place?.name ?? "Add")
@@ -289,7 +296,11 @@ struct HomeSheet: View {
                                     }
                                 }
                                 Spacer(minLength: 8)
-                                Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
+                                if resolvingID == place.id {
+                                    ProgressView().controlSize(.small)
+                                } else {
+                                    Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
+                                }
                             }
                             .padding(.horizontal, 12)
                             .frame(minHeight: 54)
@@ -332,7 +343,10 @@ struct HomeSheet: View {
     /// Plan from where you are (or a chosen start) to a place, straight away.
     private func go(to destination: Place, from origin: Place? = nil) {
         places.remember(destination)
+        guard resolvingID == nil else { return }
+        resolvingID = destination.id
         Task {
+            defer { resolvingID = nil }
             var start = origin
             if start == nil {
                 guard let here = try? await location.current() else {
@@ -476,10 +490,11 @@ struct NearbyRow: View {
     }
 
     /// "Now, 4 min", "2, 8, 15 min", as Maps lists departures: each minute once, the soonest
-    /// few, "min" once at the end.
+    /// few, "min" once at the end. Departures that left more than 30 s ago are dropped rather
+    /// than staying stuck on "Now".
     static func timesText(_ secondsAway: [TimeInterval], limit: Int) -> String {
         var minutes: [Int] = []
-        for seconds in secondsAway {
+        for seconds in secondsAway where seconds >= -30 {
             let minute = max(0, Int(seconds / 60))
             if !minutes.contains(minute) { minutes.append(minute) }
             if minutes.count == limit { break }

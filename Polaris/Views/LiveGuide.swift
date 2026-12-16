@@ -67,6 +67,8 @@ struct GuidanceBanner: View {
         .accessibilityElement(children: .combine)
         .sensoryFeedback(.impact(weight: .medium), trigger: trip.legIndex)
         .sensoryFeedback(.selection, trigger: trip.guidance?.instruction)
+        .sensoryFeedback(.warning, trigger: trip.rideProgress?.approachingIsLive ?? false) { _, approaching in approaching }
+        .sensoryFeedback(.warning, trigger: trip.overshotStop) { _, overshot in overshot }
         .sensoryFeedback(.success, trigger: trip.arrived) { _, arrived in arrived }
         .animation(.snappy, value: trip.legIndex)
         .animation(.snappy, value: trip.phase)
@@ -114,14 +116,36 @@ struct LiveGuide: View {
     var onEnd: () -> Void
     @Environment(Router.self) private var router
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.openURL) private var openURL
+
+    /// True when the top map banner is faded out behind a full-height sheet on phone/cover.
+    private var bannerHidden: Bool { router.foldX == nil && router.detent == .large }
 
     var body: some View {
         let card = trip.card
+        let cardIsUrgent = card?.urgent == true || card?.actions.isEmpty == false
         VStack(alignment: .leading, spacing: 14) {
             LiveGuideHeader(trip: trip, onSettings: onSettings, onEnd: onEnd)
 
-            // A faster way leads, above the step: it's the decision to make now. It takes the
-            // card's place: one card at a time.
+            // When the sheet is dragged to full height, the floating map banner hides behind it:
+            // keep a compact one-row summary of the current instruction right under the header.
+            if bannerHidden, !trip.arrived, !trip.abandoned {
+                compactStepSummary
+            }
+
+            if let undo = trip.undoLabel {
+                undoBar(undo)
+            }
+
+            // Urgent trip-state prompts ("Did you get on?", "Passed your stop?") always come first
+            // so a speculative faster-way offer never buries them.
+            if cardIsUrgent, let card {
+                GoCardView(card: card, onBoarded: { trip.take(.boarded($0)) }, onMissed: trip.missedIt,
+                           onGotOff: { trip.take(.gotOff($0)) }, onFindWay: trip.findFasterFromHere,
+                           onOpenSettings: openAppSettings)
+            }
+
+            // A faster way leads above passive cards: it's the decision to make now.
             if let offer = trip.offer, let message = trip.offerMessage {
                 ReplanCard(model: .offer(message, journey: offer.journey), compact: router.foldX == nil && router.detent == router.goRest,
                            onSwitch: trip.acceptOffer, onKeep: trip.keepRoute)
@@ -131,8 +155,16 @@ struct LiveGuide: View {
             // the card follows it.
             if stepLeads { stepButton }
 
-            if trip.offer == nil, let card {
-                GoCardView(card: card, onBoarded: { trip.take(.boarded($0)) }, onMissed: trip.missedIt)
+            if !cardIsUrgent, trip.offer == nil, let card {
+                GoCardView(card: card, onBoarded: { trip.take(.boarded($0)) }, onMissed: trip.missedIt,
+                           onGotOff: { trip.take(.gotOff($0)) }, onFindWay: trip.findFasterFromHere,
+                           onOpenSettings: openAppSettings)
+            }
+
+            // Live riding progress: stops remaining and next stop while aboard.
+            if trip.phase == .riding, !trip.abandoned, !trip.overshotStop, let progress = trip.rideProgress,
+               let stopsLeft = progress.stopsLeft, !progress.approachingIsLive {
+                rideProgressRow(stopsLeft: stopsLeft, progress: progress)
             }
 
             if let watch = trip.busWatch, trip.nextRide != nil || trip.isWaiting, !trip.isUpcoming {
@@ -156,6 +188,7 @@ struct LiveGuide: View {
             }
         }
         .animation(.snappy, value: card)
+        .animation(.snappy, value: trip.undoLabel)
         // An offer, or a card with buttons on it (did you get on?), raises the sheet so the card
         // and its buttons are whole (wide open it already is).
         .onChange(of: trip.offer?.journey.id) { _, offered in
@@ -164,6 +197,102 @@ struct LiveGuide: View {
         .onChange(of: card?.actions.isEmpty == false) { _, asks in
             if asks { raise() }
         }
+    }
+
+    private func openAppSettings() {
+        if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+    }
+
+    private var compactStepSummary: some View {
+        let banner = trip.banner
+        return HStack(spacing: 10) {
+            switch banner.icon {
+            case .ride(let ride):
+                LinePill(leg: ride, compact: true)
+            case .maneuver(let instruction):
+                Image(systemName: Maneuver.symbol(instruction))
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Theme.tint)
+            case .arrived:
+                FractalStar(size: 18)
+            }
+            VStack(alignment: .leading, spacing: 1) {
+                switch banner.headline {
+                case .text(let text):
+                    Text(text).font(.subheadline.weight(.semibold)).lineLimit(1)
+                case .countdown(let to):
+                    if to > trip.now {
+                        Text(timerInterval: trip.now...to, countsDown: true)
+                            .font(.subheadline.weight(.semibold)).monospacedDigit()
+                    } else {
+                        Text("Now").font(.subheadline.weight(.semibold))
+                    }
+                }
+                Text(banner.detail).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .surface()
+    }
+
+    private func undoBar(_ label: String) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "arrow.uturn.backward.circle.fill")
+                .foregroundStyle(Theme.tint)
+            Text(label)
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            Button("Undo") { trip.undo() }
+                .font(.footnote.weight(.semibold))
+                .buttonStyle(.bordered)
+                .buttonBorderShape(.capsule)
+                .tint(Theme.tint)
+                .controlSize(.small)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .surface()
+    }
+
+    private func rideProgressRow(stopsLeft: Int, progress: LiveTrip.RideProgress) -> some View {
+        let title: String = if stopsLeft == 0 {
+            progress.isEstimated ? "Due at \(trip.leg.toName) soon" : "Arriving at \(trip.leg.toName)"
+        } else if progress.isEstimated {
+            stopsLeft == 1 ? "About 1 stop left to \(trip.leg.toName)" : "About \(stopsLeft) stops left to \(trip.leg.toName)"
+        } else {
+            stopsLeft == 1 ? "1 stop left to \(trip.leg.toName)" : "\(stopsLeft) stops left to \(trip.leg.toName)"
+        }
+        var subtitleParts: [String] = []
+        if !progress.isEstimated, let next = progress.nextStopName, !next.isEmpty, next != trip.leg.toName {
+            subtitleParts.append("Next: \(next)")
+        }
+        if progress.isEstimated {
+            subtitleParts.append(trip.trustedPosition == nil ? "Estimated by timetable" : "Estimated along route")
+        }
+        return HStack(spacing: 10) {
+            if progress.isEstimated {
+                Image(systemName: "clock")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            } else {
+                LiveDot()
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.subheadline.weight(.semibold))
+                if !subtitleParts.isEmpty {
+                    Text(subtitleParts.joined(separator: " · "))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(12)
+        .surface()
     }
 
     private func raise() {
@@ -189,14 +318,25 @@ struct LiveGuide: View {
             }
             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
         case .said(let message):
-            Label {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(message.title).font(.subheadline.weight(.semibold))
-                    Text(message.detail).font(.footnote).foregroundStyle(.secondary)
+            HStack(spacing: 10) {
+                Label {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(message.title).font(.subheadline.weight(.semibold))
+                        Text(message.detail).font(.footnote).foregroundStyle(.secondary)
+                    }
+                } icon: {
+                    Image(systemName: message.title == "No signal" ? "antenna.radiowaves.left.and.right.slash" : "checkmark.circle")
+                        .foregroundStyle(Theme.tint)
                 }
-            } icon: {
-                Image(systemName: message.title == "No signal" ? "antenna.radiowaves.left.and.right.slash" : "checkmark.circle")
-                    .foregroundStyle(Theme.tint)
+                Spacer(minLength: 4)
+                if trip.canFindFaster {
+                    Button("Try again") { trip.findFaster() }
+                        .font(.footnote.weight(.semibold))
+                        .buttonStyle(.bordered)
+                        .buttonBorderShape(.capsule)
+                        .tint(Theme.tint)
+                        .controlSize(.small)
+                }
             }
             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
         default:
@@ -253,6 +393,9 @@ private struct GoCardView: View {
     var card: GoCard
     var onBoarded: (Leg) -> Void
     var onMissed: () -> Void
+    var onGotOff: (Leg) -> Void
+    var onFindWay: () -> Void
+    var onOpenSettings: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -282,18 +425,37 @@ private struct GoCardView: View {
         ForEach(Array(card.actions.enumerated()), id: \.offset) { _, action in
             switch action {
             case .boarded(let ride):
+                let vehicle = [.bus, .coach].contains(ride.mode) ? "bus" : ride.mode == .ferry ? "boat" : "train"
                 Button { onBoarded(ride) } label: {
                     Text("I'm on it").font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity, minHeight: 32)
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(Theme.tint)
-                .accessibilityHint("Go times the trip from the train that left")
+                .accessibilityHint("Go times the trip from the \(vehicle) that left")
             case .missed:
                 Button(action: onMissed) {
                     Text("I missed it").font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity, minHeight: 32)
                 }
                 .buttonStyle(.bordered)
                 .tint(Theme.ink)
+            case .gotOff(let ride):
+                Button { onGotOff(ride) } label: {
+                    Text("I've got off").font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity, minHeight: 32)
+                }
+                .buttonStyle(.bordered)
+                .tint(Theme.ink)
+            case .findWayFromHere:
+                Button(action: onFindWay) {
+                    Text("Find a way from here").font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity, minHeight: 32)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(Theme.tint)
+            case .openSettings:
+                Button(action: onOpenSettings) {
+                    Text("Open Settings").font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity, minHeight: 32)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(Theme.tint)
             }
         }
     }
@@ -315,6 +477,7 @@ struct LiveGuideHeader: View {
     var onSettings: () -> Void
     var onEnd: () -> Void
     @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var confirmEnd = false
 
     var body: some View {
         // At the largest sizes the buttons go under the title, which takes the whole width:
@@ -356,8 +519,8 @@ struct LiveGuideHeader: View {
             .controlSize(.large)
             .tint(Theme.ink)
             .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-        if trip.arrived {
-            // There: nothing to stop, so not red. In End's place, so it's where you'd look.
+        if trip.arrived || trip.abandoned {
+            // There (or silently ended): nothing to stop, so not red. In End's place, so it's where you'd look.
             Button("Done", action: onEnd)
                 .fontWeight(.semibold)
                 .buttonStyle(.glassProminent)
@@ -367,17 +530,23 @@ struct LiveGuideHeader: View {
                 .accessibilityHint("Closes the journey")
                 .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         } else {
-            // Filled red with white text, as Maps' End.
-            Button("End", role: .destructive, action: onEnd)
+            // Filled red with white text, as Maps' End. Confirmed so a stray tap never wipes a live trip.
+            Button("End", role: .destructive) { confirmEnd = true }
                 .fontWeight(.semibold)
                 .foregroundStyle(.white)
                 .buttonStyle(.glassProminent)
                 .tint(.red)
                 .buttonBorderShape(.capsule)
                 .controlSize(.large)
-                .accessibilityHint("Stops following the journey")
+                .accessibilityHint("Asks before stopping the journey")
                 // Bar buttons, as the system sizes them: "End" whole at every text size.
                 .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                .confirmationDialog("End this journey?", isPresented: $confirmEnd, titleVisibility: .visible) {
+                    Button("End Journey", role: .destructive, action: onEnd)
+                    Button("Keep Going", role: .cancel) {}
+                } message: {
+                    Text("Live tracking, get-off alerts and the Lock Screen view will stop.")
+                }
         }
     }
 }
