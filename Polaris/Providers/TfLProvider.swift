@@ -62,7 +62,27 @@ struct TfLProvider: JourneyProvider {
         mode = mode.refined(line: rawLine, agency: nil)
         let line = mode.isTransit ? rawLine : nil
         let path = (l.path?.lineString?.data(using: .utf8)).flatMap { try? JSONDecoder().decode([[Double]].self, from: $0) } ?? []
+        let coords = path.compactMap { $0.count == 2 ? Coordinate(latitude: $0[0], longitude: $0[1]) : nil }
         let realtime = l.scheduledDepartureTime != nil && l.scheduledDepartureTime != l.departureTime
+        // Keep any additional bus/transit routeOptions TfL returned for this same leg.
+        var alternatives: [Leg.AlternativeLine] = []
+        if mode == .bus, let extraOptions = l.routeOptions?.dropFirst(), !extraOptions.isEmpty {
+            var seen = Set(line.map { [Journey.normalise($0)] } ?? [])
+            for extra in extraOptions {
+                guard let name = extra.name, !name.isEmpty else { continue }
+                let key = Journey.normalise(name)
+                guard seen.insert(key).inserted else { continue }
+                alternatives.append(Leg.AlternativeLine(
+                    line: name,
+                    lineColor: LineColors.color(line: extra.lineIdentifier?.id ?? name, mode: mode),
+                    headsign: extra.directions?.first,
+                    fromName: cleanName(l.departurePoint?.commonName),
+                    start: coords.first,
+                    end: coords.last
+                ))
+                if alternatives.count >= 4 { break }
+            }
+        }
         return Leg(
             mode: mode, line: line,
             lineColor: mode.isTransit ? LineColors.color(line: lineID ?? line, mode: mode) : nil,
@@ -72,11 +92,12 @@ struct TfLProvider: JourneyProvider {
             departure: dep, arrival: arr,
             stopCount: mode.isTransit ? l.path?.stopPoints?.count : nil,
             distanceMeters: l.distance,
-            path: path.compactMap { $0.count == 2 ? Coordinate(latitude: $0[0], longitude: $0[1]) : nil },
+            path: coords,
             isRealtime: realtime,
             platform: l.departurePoint?.platformName.flatMap { $0.isEmpty ? nil : $0 },
             // stopPoints ends with the alighting stop.
-            intermediateStops: mode.isTransit ? Array((l.path?.stopPoints ?? []).compactMap { $0.name.map(cleanName) }.dropLast()) : [])
+            intermediateStops: mode.isTransit ? Array((l.path?.stopPoints ?? []).compactMap { $0.name.map(cleanName) }.dropLast()) : [],
+            alternativeLines: alternatives.isEmpty ? nil : alternatives)
     }
 
     static func mode(_ id: String?) -> LegMode {

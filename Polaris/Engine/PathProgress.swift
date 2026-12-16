@@ -296,6 +296,7 @@ struct BoardingDetector {
     private struct Sample {
         var at: Date
         var leg: Int
+        var pathKey: String
         var along: Double
         var speed: Double?
     }
@@ -349,9 +350,12 @@ struct BoardingDetector {
 
     /// The ride you're on, among transit legs in `first...(through ?? last)`, once you've shown it.
     /// Deduplicates repeated reads of the same sensor timestamp (`at`) so stale fixes never distort speed.
+    /// For multi-bus legs, `alternatePaths` supplies the stop-to-stop TfL road paths of acceptable
+    /// alternative lines so catching a bus that uses a different street still auto-boards cleanly.
     mutating func ride(_ journey: Journey, from first: Int, through lastIndex: Int? = nil,
                        coordinate: Coordinate?, at fixAt: Date, speed: Double?, course: Double?,
-                       accuracy: Double?, corroboratedLeg: Int? = nil) -> Int? {
+                       accuracy: Double?, corroboratedLeg: Int? = nil,
+                       alternatePaths: [Int: [(id: String, path: [Coordinate])]] = [:]) -> Int? {
         samples.removeAll { fixAt.timeIntervalSince($0.at) > 120 }
         guard let coordinate, first < journey.legs.count else { return nil }
         if let lastFixAt, fixAt <= lastFixAt { return nil }
@@ -362,23 +366,37 @@ struct BoardingDetector {
 
         for index in first...upper {
             let leg = journey.legs[index]
-            guard leg.mode.isTransit, leg.path.count > 1 else { continue }
+            guard leg.mode.isTransit else { continue }
             if let accuracy, accuracy > Self.maxAccuracy(for: leg.mode) { continue }
-            let pathLength = PathProgress.length(of: leg.path)
-            let minStart = Self.pastStart(for: leg.mode, pathLength: pathLength)
-            guard let progress = PathProgress.locate(coordinate, on: leg.path),
-                  progress.distanceFromPath <= Self.onLineDistance(for: leg.mode),
-                  progress.distanceAlong >= minStart, progress.remaining > 30 else { continue }
+
+            var candidates: [(id: String, path: [Coordinate])] = []
+            if leg.path.count > 1 { candidates.append(("primary", leg.path)) }
+            if let extras = alternatePaths[index] {
+                candidates.append(contentsOf: extras.filter { $0.path.count > 1 })
+            }
+            guard !candidates.isEmpty else { continue }
+
+            let maxDist = Self.onLineDistance(for: leg.mode)
+            let matched: (id: String, path: [Coordinate], progress: PathProgress)? = candidates.compactMap { item in
+                let pathLength = PathProgress.length(of: item.path)
+                let minStart = Self.pastStart(for: leg.mode, pathLength: pathLength)
+                guard let progress = PathProgress.locate(coordinate, on: item.path),
+                      progress.distanceFromPath <= maxDist,
+                      progress.distanceAlong >= minStart, progress.remaining > 30 else { return nil }
+                return (item.id, item.path, progress)
+            }.min { $0.progress.distanceFromPath < $1.progress.distanceFromPath }
+            guard let matched else { continue }
+            let progress = matched.progress
 
             // If we have a reliable moving course, reject movement opposite to the route's direction.
             if let course, course >= 0, (speed ?? 0) >= 1.5,
-               let pathBearing = PathProgress.bearing(along: progress.distanceAlong, on: leg.path),
+               let pathBearing = PathProgress.bearing(along: progress.distanceAlong, on: matched.path),
                PathProgress.angleDifference(course, pathBearing) > 85 {
                 continue
             }
 
-            let prior = samples.filter { $0.leg == index }
-            defer { samples.append(Sample(at: fixAt, leg: index, along: progress.distanceAlong, speed: speed)) }
+            let prior = samples.filter { $0.leg == index && $0.pathKey == matched.id }
+            defer { samples.append(Sample(at: fixAt, leg: index, pathKey: matched.id, along: progress.distanceAlong, speed: speed)) }
 
             // 1. Fast vehicle movement (any mode).
             let speedAllowsFast = speed.map { $0 >= 2.2 } ?? true
@@ -446,8 +464,10 @@ struct AlightingDetector: Sendable {
         offRoute.removeAll()
     }
 
-    mutating func update(leg: Leg, coordinate: Coordinate, at fixAt: Date, speed: Double?, accuracy: Double?) -> Event? {
-        guard leg.mode.isTransit, leg.path.count > 1, let start = leg.start, let end = leg.end else { return nil }
+    mutating func update(leg: Leg, coordinate: Coordinate, at fixAt: Date, speed: Double?, accuracy: Double?,
+                         path: [Coordinate]? = nil) -> Event? {
+        let routePath = (path?.count ?? 0) > 1 ? path! : leg.path
+        guard leg.mode.isTransit, routePath.count > 1, let start = leg.start, let end = leg.end else { return nil }
         if let accuracy, accuracy > 50 { return nil }
         if legID != leg.id {
             reset()
@@ -456,7 +476,7 @@ struct AlightingDetector: Sendable {
         if let lastFixAt, fixAt <= lastFixAt { return nil }
         lastFixAt = fixAt
 
-        guard let progress = PathProgress.locate(coordinate, on: leg.path) else { return nil }
+        guard let progress = PathProgress.locate(coordinate, on: routePath) else { return nil }
         if progress.distanceFromPath <= 85 {
             maxAlong = max(maxAlong, progress.distanceAlong)
         }

@@ -194,23 +194,28 @@ struct LiveBusMarkersLayer: MapContent {
     }
 }
 
-/// The next buses to your stop, in a line: "3 min, 2 stops away · then 9, 15 min".
+/// The next buses to your stop, in a line: "3 min, 2 stops away · then 9, 15 min", or when
+/// multiple acceptable bus lines serve this leg, names each bus ("380 in 3 min · then 244 in 6 min").
 struct LiveBusSummary: View {
     var watch: BusWatch
+    /// Remaining walking minutes to the stop while on the approach walk, so tight earlier buses
+    /// (e.g. 380 in 3 min for a 5 min walk) clearly say they need a run.
+    var walkMinutes: Int? = nil
     var onTap: (() -> Void)? = nil
 
     @Environment(LiveBusStore.self) private var store
 
     var body: some View {
-        if store.watch == watch {
+        if let current = store.watch, current.samePrimary(as: watch) {
             let approaching = store.approaching
+            let multi = current.isMultiLine || Set(approaching.map(\.lineID).filter { !$0.isEmpty }).count > 1
             Group {
                 if let onTap, !approaching.isEmpty {
-                    Button(action: onTap) { card(approaching) }
+                    Button(action: onTap) { card(approaching, current: current, isMulti: multi) }
                         .buttonStyle(.plain)
-                        .accessibilityHint("Shows the next bus on the map")
+                        .accessibilityHint("Shows the next buses on the map")
                 } else {
-                    card(approaching)
+                    card(approaching, current: current, isMulti: multi)
                 }
             }
             // The buses glide on the map; words just change.
@@ -218,14 +223,38 @@ struct LiveBusSummary: View {
         }
     }
 
-    @ViewBuilder private func card(_ approaching: [LiveBusStore.Approach]) -> some View {
+    @ViewBuilder private func card(_ approaching: [LiveBusStore.Approach], current: BusWatch, isMulti: Bool) -> some View {
         Group {
             if let first = approaching.first, store.isFresh(at: store.now) || store.problem == nil {
                 HStack(spacing: 8) {
                     Label {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("Next bus \(Self.when(first, now: store.now))").font(.subheadline.weight(.semibold))
-                            Text(detail(first, later: approaching.dropFirst().prefix(2).map { $0 }))
+                            let tight = walkMinutes.map { max(0, Int(first.due.timeIntervalSince(store.now) / 60)) < $0 } ?? false
+                            if isMulti, !first.lineName.isEmpty {
+                                FlowLayout(spacing: 6) {
+                                    AltLinePill(line: first.lineName,
+                                                color: current.allLines.first { $0.lineID == first.lineID }?.color
+                                                    ?? LineColors.color(line: first.lineName, mode: .bus),
+                                                compact: true)
+                                    Text(Self.when(first, now: store.now).prefix(1).uppercased() + Self.when(first, now: store.now).dropFirst())
+                                        .font(.subheadline.weight(.semibold))
+                                    if tight, let walkMinutes {
+                                        Text("Tight · \(walkMinutes) min walk")
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(Theme.warning)
+                                    }
+                                }
+                            } else {
+                                FlowLayout(spacing: 6) {
+                                    Text("Next bus \(Self.when(first, now: store.now))").font(.subheadline.weight(.semibold))
+                                    if tight, let walkMinutes {
+                                        Text("Tight · \(walkMinutes) min walk")
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(Theme.warning)
+                                    }
+                                }
+                            }
+                            Text(detail(first, later: approaching.dropFirst().prefix(3).map { $0 }, current: current, isMulti: isMulti))
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -250,7 +279,9 @@ struct LiveBusSummary: View {
             } else {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.mini)
-                    Text("Finding the buses").font(.caption).foregroundStyle(.secondary)
+                    Text(current.isMultiLine ? "Finding \(current.allLines.map(\.lineName).joined(separator: ", ")) buses" : "Finding the buses")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
             }
         }
@@ -264,10 +295,37 @@ struct LiveBusSummary: View {
         return minutes < 1 ? "due now" : "in \(minutes) min"
     }
 
-    private func detail(_ first: LiveBusStore.Approach, later: [LiveBusStore.Approach]) -> String {
-        let away = Self.stopsAway(first)
+    private func stopHint(for approach: LiveBusStore.Approach, in current: BusWatch) -> String? {
+        guard current.isMultiLine, approach.lineID != current.lineID else { return nil }
+        let far = approach.stopCoordinate.map { $0.distance(to: current.from) > 40 } ?? false
+        guard far else { return nil }
+        if let letter = approach.stopLetter, !letter.isEmpty { return "Stop \(letter)" }
+        if !approach.stopName.isEmpty { return approach.stopName }
+        return nil
+    }
+
+    private func detail(_ first: LiveBusStore.Approach, later: [LiveBusStore.Approach], current: BusWatch, isMulti: Bool) -> String {
+        var leadParts: [String] = []
+        if let stop = stopHint(for: first, in: current) { leadParts.append("from \(stop)") }
+        leadParts.append(Self.stopsAway(first))
+        let away = leadParts.joined(separator: " · ")
         guard !later.isEmpty else { return away }
-        let minutes = later.map { max(0, Int($0.due.timeIntervalSince(store.now) / 60)) }
+        if isMulti {
+            let items = later.prefix(2).map { approach -> String in
+                let mins = max(0, Int(approach.due.timeIntervalSince(store.now) / 60))
+                let base: String = if approach.lineName.isEmpty {
+                    mins < 1 ? "due" : "\(mins) min"
+                } else {
+                    mins < 1 ? "\(approach.lineName) due" : "\(approach.lineName) in \(mins) min"
+                }
+                if let stop = stopHint(for: approach, in: current) {
+                    return "\(base) (\(stop))"
+                }
+                return base
+            }
+            return "\(away) · then \(items.joined(separator: ", "))"
+        }
+        let minutes = later.prefix(2).map { max(0, Int($0.due.timeIntervalSince(store.now) / 60)) }
         return "\(away) · then \(minutes.map(String.init).joined(separator: ", ")) min"
     }
 

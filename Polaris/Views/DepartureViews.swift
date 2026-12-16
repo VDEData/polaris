@@ -287,6 +287,11 @@ struct BoardSheet: View {
         return departures.board(leg)
     }
 
+    private var extraBusLines: [Leg.AlternativeLine] {
+        guard leg.mode == .bus else { return [] }
+        return boardState?.value?.alternativeBusLines(for: leg) ?? []
+    }
+
     var body: some View {
         ScrollViewReader { reader in
             ScrollView {
@@ -321,7 +326,10 @@ struct BoardSheet: View {
         .navigationBarTitleDisplayMode(.inline)
         .task { await departures.load(leg) }
         .refreshable { await departures.load(leg, force: true) }
-        .onAppear { scene.showBoarding(leg) }
+        .onAppear { scene.showBoarding(leg, extraBusLines: extraBusLines) }
+        .onChange(of: extraBusLines) { _, extras in
+            scene.showBoarding(leg, extraBusLines: extras)
+        }
     }
 
     private var header: some View {

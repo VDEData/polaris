@@ -23,11 +23,28 @@ enum JourneyMerger {
                 for tag in journey.sources where !merged[i].sources.contains(tag) { merged[i].sources.append(tag) }
                 merged[i].fare = merged[i].fare ?? journey.fare
                 merged[i].hasDisruption = merged[i].hasDisruption || journey.hasDisruption
+                mergeAlternatives(into: &merged[i], from: journey)
             } else {
                 merged.append(journey)
             }
         }
         return merged.map { withStops($0, from: ordered) }
+    }
+
+    private static func mergeAlternatives(into target: inout Journey, from donor: Journey) {
+        let targetIndices = target.legs.indices.filter { target.legs[$0].mode.isTransit }
+        let donorLegs = donor.transitLegs
+        guard targetIndices.count == donorLegs.count else { return }
+        for (idx, donorLeg) in zip(targetIndices, donorLegs) {
+            guard let extras = donorLeg.alternativeLines, !extras.isEmpty else { continue }
+            var existing = target.legs[idx].alternativeLines ?? []
+            var seen = Set(target.legs[idx].allLines.map(Journey.normalise))
+            for alt in extras where seen.insert(Journey.normalise(alt.line)).inserted {
+                existing.append(alt)
+                if existing.count >= 4 { break }
+            }
+            if !existing.isEmpty { target.legs[idx].alternativeLines = existing }
+        }
     }
 
     /// Rides with no calling points (Google gives none) take them from another copy of the same

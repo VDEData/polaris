@@ -46,6 +46,31 @@ struct LinePill: View {
     }
 }
 
+/// Compact sibling badge for an acceptable alternative line beside a primary `LinePill`
+/// (e.g. `[bus 244] [380] [178]`), without repeating the mode icon.
+struct AltLinePill: View {
+    var line: String
+    var color: RGB?
+    var compact = false
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let luminance = color?.luminance ?? 0.4
+        Text(LinePill.shortName(line))
+            .lineLimit(1)
+            .font((compact ? Font.caption : .footnote).weight(.semibold))
+            .foregroundStyle(luminance < 0.6 ? Color.white : Color.black)
+            .padding(.horizontal, compact ? 5 : 6)
+            .frame(minHeight: compact ? 20 : 24)
+            .background(color.map(Color.init) ?? .gray, in: .rect(cornerRadius: 6))
+            .overlay {
+                if colorScheme == .dark ? luminance < 0.2 : luminance > 0.7 {
+                    RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.hairline, lineWidth: 0.5)
+                }
+            }
+    }
+}
+
 /// The journey at a glance: its lines in order, plus any walk long enough to
 /// matter (the total walking is spelled out under it).
 struct LegStrip: View {
@@ -87,7 +112,28 @@ struct LegStrip: View {
                     Image(systemName: "chevron.compact.right").font(.footnote).foregroundStyle(.tertiary)
                 }
                 if leg.mode.isTransit {
-                    LinePill(leg: leg)
+                    let alts = leg.alternativeLines ?? []
+                    if alts.isEmpty {
+                        LinePill(leg: leg)
+                    } else {
+                        HStack(spacing: 3) {
+                            LinePill(leg: leg)
+                            ForEach(alts.prefix(2), id: \.self) { alt in
+                                Text("/")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
+                                    .accessibilityHidden(true)
+                                AltLinePill(line: alt.line, color: alt.lineColor ?? leg.lineColor)
+                            }
+                            if alts.count > 2 {
+                                Text("+\(alts.count - 2)")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .accessibilityElement(children: .combine)
+                        .accessibilityLabel(leg.allLines.formatted(.list(type: .or)))
+                    }
                 } else {
                     HStack(spacing: 2) {
                         Image(systemName: "figure.walk")

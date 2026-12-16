@@ -97,6 +97,28 @@ struct DepartureBoard: Hashable, Sendable {
         let mine = planned.arrivalThere ?? planned.expected
         return (other.arrivalThere ?? other.expected).timeIntervalSince(mine)
     }
+
+    /// Other verified bus lines leaving this stop that also call at `leg`'s alighting stop
+    /// (`DepartureProvider.parseBoard` already filters departures to those reaching `leg.toName`).
+    func alternativeBusLines(for leg: Leg) -> [Leg.AlternativeLine] {
+        guard leg.mode == .bus else { return [] }
+        var seen = Set(leg.allLines.map(Journey.normalise))
+        var extras: [Leg.AlternativeLine] = []
+        for dep in running where dep.mode == .bus && !dep.line.isEmpty {
+            let key = Journey.normalise(dep.line)
+            guard seen.insert(key).inserted else { continue }
+            extras.append(Leg.AlternativeLine(
+                line: dep.line,
+                lineColor: dep.lineColor ?? leg.lineColor,
+                headsign: dep.headsign.isEmpty ? nil : dep.headsign,
+                fromName: dep.stopName.isEmpty ? leg.fromName : dep.stopName,
+                start: dep.stopCoordinate,
+                end: leg.end
+            ))
+            if extras.count >= 4 { break }
+        }
+        return extras
+    }
 }
 
 /// Departures within a short walk: one row per line and direction, from its nearest stop.

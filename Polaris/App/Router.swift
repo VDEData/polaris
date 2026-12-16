@@ -364,17 +364,17 @@ final class MapScene {
         frame(journey.legs.flatMap(\.path))
     }
 
-    func focus(_ leg: Leg) {
+    func focus(_ leg: Leg, extraBusLines: [Leg.AlternativeLine] = []) {
         focusedLeg = leg.id
         busStopWatch = nil
-        busWatch = BusWatch(leg: leg)
+        busWatch = BusWatch(leg: leg, extraLines: extraBusLines)
         frame(leg.path)
     }
 
     /// A ride's boarding stop, with its buses coming in.
-    func showBoarding(_ leg: Leg) {
+    func showBoarding(_ leg: Leg, extraBusLines: [Leg.AlternativeLine] = []) {
         busStopWatch = nil
-        busWatch = BusWatch(leg: leg)
+        busWatch = BusWatch(leg: leg, extraLines: extraBusLines)
         if let start = leg.start { frame([start], margin: busWatch == nil ? 250 : 700) }
     }
 
@@ -488,6 +488,7 @@ final class MapScene {
 
     func frame(_ coordinates: [Coordinate], margin: Double = 250) {
         guard !coordinates.isEmpty else { return }
+        followAskedAt = nil
         lastFrame = (coordinates, margin)
         movedByYou = false
         applyFrame()

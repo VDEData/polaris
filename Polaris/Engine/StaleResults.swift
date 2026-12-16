@@ -43,7 +43,10 @@ enum StaleResults {
     static func leading(_ option: RouteOption, in journeys: [Journey], now: Date) -> RouteOption {
         guard isGone(option.journey, now: now) else { return option }
         let later = folded(option, in: journeys).dropFirst().filter { !$0.isBlocked }
-        guard let next = later.first(where: { !isGone($0, now: now) }) ?? later.last else { return option }
+        guard var next = later.first(where: { !isGone($0, now: now) }) ?? later.last else { return option }
+        // Carry over all folded alternative bus lines (including the previous lead bus!) onto the
+        // promoted departure so the card keeps its multi-bus badges and live tracking.
+        copyAlternatives(from: option.journey, into: &next)
         var promoted = option
         promoted.journey = next
         promoted.otherDepartures = option.otherDepartures.filter { $0 > next.departure }
@@ -52,11 +55,42 @@ enum StaleResults {
         return promoted
     }
 
-    /// A card's own journey, then the later ones of the same route folded into it, in order.
+    /// A card's own journey, then the later ones of the same route (or folded corridor alternatives)
+    /// in order.
     static func folded(_ option: RouteOption, in journeys: [Journey]) -> [Journey] {
-        let signature = option.journey.routeSignature
+        var signatures = option.foldedSignatures
+        signatures.insert(option.journey.routeSignature)
         return [option.journey] + option.otherDepartures.filter { $0 > option.journey.departure }.sorted().compactMap { time in
-            journeys.first { $0.departure == time && $0.routeSignature == signature }
+            journeys.first { $0.departure == time && signatures.contains($0.routeSignature) && !$0.isBlocked }
+                ?? journeys.first { $0.departure == time && signatures.contains($0.routeSignature) }
+        }
+    }
+
+    /// Preserves all acceptable bus lines across the old lead journey and the newly promoted
+    /// departure (for instance, promoting a 380 after the 244 leaves keeps 244 as an alternative).
+    private static func copyAlternatives(from previous: Journey, into promoted: inout Journey) {
+        let prevLegs = previous.transitLegs
+        let nextIndices = promoted.legs.indices.filter { promoted.legs[$0].mode.isTransit }
+        guard prevLegs.count == nextIndices.count else { return }
+        for (prevLeg, nextIdx) in zip(prevLegs, nextIndices) {
+            guard prevLeg.mode == .bus, promoted.legs[nextIdx].mode == .bus else { continue }
+            var alts = promoted.legs[nextIdx].alternativeLines ?? []
+            var seen = Set(promoted.legs[nextIdx].allLines.map(Journey.normalise))
+            var pool: [Leg.AlternativeLine] = []
+            if let prevName = prevLeg.line, !prevName.isEmpty {
+                pool.append(Leg.AlternativeLine(
+                    line: prevName, lineColor: prevLeg.lineColor, headsign: prevLeg.headsign,
+                    fromName: prevLeg.fromName.isEmpty ? nil : prevLeg.fromName,
+                    start: prevLeg.start, end: prevLeg.end
+                ))
+            }
+            pool.append(contentsOf: prevLeg.alternativeLines ?? [])
+            for item in pool where alts.count < 4 && seen.insert(Journey.normalise(item.line)).inserted {
+                alts.append(item)
+            }
+            if !alts.isEmpty {
+                promoted.legs[nextIdx].alternativeLines = alts
+            }
         }
     }
 

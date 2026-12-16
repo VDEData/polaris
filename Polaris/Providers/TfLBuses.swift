@@ -64,6 +64,20 @@ enum TfLBuses {
             }
             return Array(stops[startStop...stopIndex].map(\.coordinate))
         }
+
+        /// The stretch of road from your boarding stop (`stopIndex`) to your alighting stop
+        /// (`endIndex`), used for boarding/alighting detection when riding an alternative bus whose
+        /// streets differ from the primary leg's geometry.
+        func legPath(from stopIndex: Int, to endIndex: Int?) -> [Coordinate] {
+            guard stops.indices.contains(stopIndex) else { return [] }
+            let last = min(stops.count - 1, endIndex ?? (stops.count - 1))
+            guard last > stopIndex else { return [] }
+            if let along = stopAlong, along.indices.contains(stopIndex), along.indices.contains(last),
+               along[last] > along[stopIndex] {
+                return Geometry.slice(path, from: along[stopIndex], to: along[last])
+            }
+            return Array(stops[stopIndex...last].map(\.coordinate))
+        }
     }
 
     /// One prediction: this bus at this stop at this time.
@@ -93,6 +107,9 @@ enum TfLBuses {
         var waiting = false
         /// Metres along `route.path`, when snapped to the road, for smooth forward gliding.
         var alongPath: Double? = nil
+        /// TfL's lowercase line id ("380") and display name ("380") when tracked across multiple lines.
+        var lineID: String = ""
+        var lineName: String = ""
     }
 
     /// The lines TfL runs as buses: the name as people say it, in TfL's form ("N25" is "n25").
@@ -107,7 +124,20 @@ enum TfLBuses {
     }
 
     static func arrivalsRequest(_ lineID: String, appKey: String?) -> URLRequest {
-        request("Line/\(lineID)/Arrivals", appKey: appKey)
+        arrivalsRequest(lineIDs: [lineID], appKey: appKey)
+    }
+
+    /// Single batched TfL Countdown arrivals request for one or more bus lines (`Line/244,380/Arrivals`),
+    /// keeping multi-bus live tracking inside the same 1-request-per-30-s budget as single-line tracking.
+    static func arrivalsRequest(lineIDs: [String], appKey: String?) -> URLRequest {
+        var seen = Set<String>()
+        let unique = lineIDs.compactMap { raw -> String? in
+            let id = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard !id.isEmpty, seen.insert(id).inserted else { return nil }
+            return id
+        }
+        let joined = unique.isEmpty ? "" : unique.joined(separator: ",")
+        return request("Line/\(joined)/Arrivals", appKey: appKey)
     }
 
     private static func request(_ path: String, appKey: String?) -> URLRequest {
@@ -238,10 +268,11 @@ enum TfLBuses {
 
     private static func bus(_ vehicle: String, at coordinate: Coordinate, heading: Double?, next: Int,
                             alongPath: Double?, calls: [(stop: Int, at: Date)], route: Route, predictions: [Prediction]) -> Bus {
-        Bus(id: vehicle, coordinate: coordinate, heading: heading, destination: predictions.first?.destination ?? "",
-            nextStop: next, due: Dictionary(calls.filter { $0.stop >= next }.map { (route.stops[$0.stop].id, $0.at) },
-                                            uniquingKeysWith: { a, _ in a }),
-            alongPath: alongPath)
+        let id = lineID(route.lineID) ?? route.lineID.lowercased()
+        return Bus(id: vehicle, coordinate: coordinate, heading: heading, destination: predictions.first?.destination ?? "",
+                   nextStop: next, due: Dictionary(calls.filter { $0.stop >= next }.map { (route.stops[$0.stop].id, $0.at) },
+                                                   uniquingKeysWith: { a, _ in a }),
+                   alongPath: alongPath, lineID: id, lineName: id.uppercased())
     }
 
     // MARK: DTOs

@@ -99,6 +99,9 @@ struct RouteOption: Identifiable, Hashable, Sendable {
     /// it that arrives sooner, the delays that put it below one arriving later, or the fare that
     /// put it above the next route on its list, which nothing else tells apart.
     var reasons: [RouteReason] = []
+    /// Other route signatures folded into this card (e.g. alternative buses on the same corridor),
+    /// so `StaleResults.leading` and `keeping` still match when the lead bus passes.
+    var foldedSignatures: Set<String> = []
     /// Arriving by a time, "+N min" reads "leave N min earlier".
     var arriveBy = false
 
@@ -201,7 +204,7 @@ enum JourneyRanker {
             if a.departure != b.departure { return a.departure > b.departure }
             return a.routeSignature < b.routeSignature
         }
-        let options = Dictionary(grouping: allowed, by: \.routeSignature).values
+        let groupedOptions = Dictionary(grouping: allowed, by: \.routeSignature).values
             .map { group in
                 let sorted = group.sorted(by: precedes)
                 let lead = sorted[0]
@@ -215,6 +218,9 @@ enum JourneyRanker {
                                    providers: lead.providers, arriveBy: arriveBy)
             }
             .sorted { precedes($0.journey, $1.journey) }
+        // Fold equivalent bus-corridor trips (e.g. 244 and 380 between the same/adjacent stops)
+        // into one card with alternative bus badges, as Google Maps does.
+        let options = foldAlternativeBuses(groupedOptions)
 
         // A route earns a card if it's close to the best on the balanced score, or on the chosen
         // order's own terms, or gets you there sooner than the best does (it's never filed under
@@ -243,7 +249,9 @@ enum JourneyRanker {
 
         // The last search's pick stays first while it's nearly as good and nothing it would sit
         // above arrives sooner without a reason the screen can give.
-        if let keeping, let i = ranked.top.firstIndex(where: { $0.journey.routeSignature == keeping }), i > 0 {
+        if let keeping, let i = ranked.top.firstIndex(where: {
+            $0.journey.routeSignature == keeping || $0.foldedSignatures.contains(keeping)
+        }), i > 0 {
             let kept = ranked.top[i]
             if cost(kept.journey) <= cost(ranked.top[0].journey) + keepLeadWithin,
                ranked.top[..<i].allSatisfy({ !mustFollow(kept.journey, $0.journey, arriveBy: arriveBy) }) {
@@ -456,5 +464,111 @@ enum JourneyRanker {
         let noWorse = timeGain >= -timeTolerance && tripGain >= -timeTolerance && a.changes <= b.changes && walkGain >= -walkTolerance
         let better = timeGain > timeTolerance || tripGain > timeTolerance || a.changes < b.changes || walkGain > walkTolerance
         return noWorse && better
+    }
+
+    // MARK: Multi-bus corridor folding
+
+    /// Folds equivalent bus-corridor options (e.g. 244 and 380 serving the same or adjacent stops
+    /// on the same journey shape) into the leading option, attaching each extra bus line onto its
+    /// matching leg so results, the journey detail, Go, and the live bus map show all acceptable
+    /// buses together.
+    static func foldAlternativeBuses(_ options: [RouteOption]) -> [RouteOption] {
+        var kept: [RouteOption] = []
+        for option in options {
+            if let index = kept.firstIndex(where: { canFoldBusOption(option, into: $0) }) {
+                fold(option, into: &kept[index])
+            } else {
+                kept.append(option)
+            }
+        }
+        return kept
+    }
+
+    private static func canFoldBusOption(_ candidate: RouteOption, into leader: RouteOption) -> Bool {
+        let a = leader.journey, b = candidate.journey
+        guard !a.isBlocked, !b.isBlocked, !a.hasDisruption, !b.hasDisruption else { return false }
+        // Never fold a delayed/disrupted bus silently behind a clean one (or vice versa).
+        guard b.notices.allSatisfy({ $0.severity < .delays }),
+              a.notices.allSatisfy({ $0.severity < .delays }) else { return false }
+        let legsA = a.transitLegs, legsB = b.transitLegs
+        guard !legsA.isEmpty, legsA.count == legsB.count else { return false }
+        guard abs(a.walkingTime - b.walkingTime) <= 4 * 60,
+              abs(a.duration - b.duration) <= 10 * 60 else { return false }
+
+        var hasDifferentBus = false
+        for (la, lb) in zip(legsA, legsB) {
+            let lineA = la.line.map(Journey.normalise) ?? ""
+            let lineB = lb.line.map(Journey.normalise) ?? ""
+            if la.mode.family == lb.mode.family && !lineA.isEmpty && lineA == lineB {
+                // Same non-differing leg: must connect essentially the same stops when known.
+                if (la.start != nil && lb.start != nil) || (!la.fromName.isEmpty && !lb.fromName.isEmpty) {
+                    guard sameStopArea(nameA: la.fromName, coordA: la.start, nameB: lb.fromName, coordB: lb.start, maxMeters: 250),
+                          sameStopArea(nameA: la.toName, coordA: la.end, nameB: lb.toName, coordB: lb.end, maxMeters: 250) else {
+                        return false
+                    }
+                }
+                continue
+            }
+            guard la.mode == .bus, lb.mode == .bus, !lineA.isEmpty, !lineB.isEmpty else { return false }
+            guard sameStopArea(nameA: la.fromName, coordA: la.start, nameB: lb.fromName, coordB: lb.start, maxMeters: 220),
+                  sameStopArea(nameA: la.toName, coordA: la.end, nameB: lb.toName, coordB: lb.end, maxMeters: 250),
+                  abs(la.duration - lb.duration) <= 6 * 60 else {
+                return false
+            }
+            // Enforce BusWatch's 4-alternative cap BEFORE folding so we never swallow a bus line
+            // that the resulting card cannot watch live.
+            let existingKeys = Set(la.allLines.map(Journey.normalise))
+            let newKeys = Set(lb.allLines.map(Journey.normalise)).subtracting(existingKeys)
+            guard (la.alternativeLines?.count ?? 0) + newKeys.count <= 4 else { return false }
+            hasDifferentBus = true
+        }
+        return hasDifferentBus
+    }
+
+    private static func sameStopArea(nameA: String, coordA: Coordinate?, nameB: String, coordB: Coordinate?, maxMeters: Double) -> Bool {
+        if let coordA, let coordB {
+            return coordA.distance(to: coordB) <= maxMeters
+        }
+        guard !nameA.isEmpty, !nameB.isEmpty else { return false }
+        return NetworkStatus.stationKey(nameA) == NetworkStatus.stationKey(nameB)
+    }
+
+    private static func fold(_ candidate: RouteOption, into leader: inout RouteOption) {
+        let leadIndices = leader.journey.legs.indices.filter { leader.journey.legs[$0].mode.isTransit }
+        let altLegs = candidate.journey.transitLegs
+        guard leadIndices.count == altLegs.count else { return }
+
+        leader.foldedSignatures.insert(leader.journey.routeSignature)
+        leader.foldedSignatures.insert(candidate.journey.routeSignature)
+        leader.foldedSignatures.formUnion(candidate.foldedSignatures)
+
+        for (legIndex, altLeg) in zip(leadIndices, altLegs) {
+            guard leader.journey.legs[legIndex].mode == .bus, altLeg.mode == .bus else { continue }
+            var existing = leader.journey.legs[legIndex].alternativeLines ?? []
+            var seen = Set(leader.journey.legs[legIndex].allLines.map(Journey.normalise))
+            var incoming: [Leg.AlternativeLine] = []
+            if let name = altLeg.line, !name.isEmpty {
+                incoming.append(Leg.AlternativeLine(
+                    line: name, lineColor: altLeg.lineColor, headsign: altLeg.headsign,
+                    fromName: altLeg.fromName.isEmpty ? nil : altLeg.fromName,
+                    start: altLeg.start, end: altLeg.end
+                ))
+            }
+            incoming.append(contentsOf: altLeg.alternativeLines ?? [])
+            for alt in incoming where existing.count < 4 && seen.insert(Journey.normalise(alt.line)).inserted {
+                existing.append(alt)
+            }
+            if !existing.isEmpty {
+                leader.journey.legs[legIndex].alternativeLines = existing
+            }
+        }
+
+        // Fold distinct departure times onto the card's other departures.
+        let candidates = ([candidate.journey.departure] + candidate.otherDepartures).sorted()
+        for departure in candidates
+        where ([leader.journey.departure] + leader.otherDepartures).allSatisfy({ abs($0.timeIntervalSince(departure)) >= 120 }) {
+            leader.otherDepartures.append(departure)
+        }
+        leader.otherDepartures.sort()
     }
 }

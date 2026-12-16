@@ -87,6 +87,17 @@ struct RGB: Codable, Hashable, Sendable {
 }
 
 struct Leg: Codable, Hashable, Sendable, Identifiable {
+    /// Another transit line that serves this exact same leg (from the same or an adjacent stop),
+    /// e.g. bus 380 alongside bus 244 on a shared London corridor.
+    struct AlternativeLine: Codable, Hashable, Sendable {
+        var line: String
+        var lineColor: RGB? = nil
+        var headsign: String? = nil
+        var fromName: String? = nil
+        var start: Coordinate? = nil
+        var end: Coordinate? = nil
+    }
+
     var id = UUID()
     var mode: LegMode
     /// "Northern", "25", "Thameslink". Nil for walking.
@@ -105,6 +116,23 @@ struct Leg: Codable, Hashable, Sendable, Identifiable {
     var platform: String?
     /// Stops called at between boarding and alighting, in order.
     var intermediateStops: [String] = []
+    /// Other acceptable lines for this same leg (optional so older saved trips decode cleanly).
+    var alternativeLines: [AlternativeLine]? = nil
+
+    /// All acceptable line names for this leg: primary first, then deduplicated alternatives.
+    var allLines: [String] {
+        var names: [String] = []
+        var seen = Set<String>()
+        if let line, !line.isEmpty, seen.insert(Journey.normalise(line)).inserted {
+            names.append(line)
+        }
+        for alt in alternativeLines ?? [] where !alt.line.isEmpty {
+            if seen.insert(Journey.normalise(alt.line)).inserted {
+                names.append(alt.line)
+            }
+        }
+        return names
+    }
 
     var duration: TimeInterval { arrival.timeIntervalSince(departure) }
     /// "platform 2", or for a bus "stop G" (TfL letters its stops), lower case for mid-sentence.

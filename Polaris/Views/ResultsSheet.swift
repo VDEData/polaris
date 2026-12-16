@@ -847,7 +847,10 @@ struct RouteRow: View {
     }
 
     private var spoken: String {
-        let lines = journey.transitLegs.compactMap(\.line).formatted(.list(type: .and))
+        let lines = journey.transitLegs.map { leg -> String in
+            let all = leg.allLines
+            return all.count > 1 ? all.formatted(.list(type: .or)) : (all.first ?? leg.mode.label)
+        }.formatted(.list(type: .and))
         if let notRunning {
             return ["Not running", notRunning.reason(firstSentence: true), journey.duration.minutesText, lines, details].joined(separator: ", ")
         }

@@ -64,6 +64,8 @@ final class LiveTrip {
         var splicedFrom: Int?
         var splicedProvider: ProviderID?
         var chosenBus: (ride: UUID, vehicle: String)?
+        var boardedAlternativeBus: Leg.AlternativeLine?
+        var confirmedBusMatch: (lineName: String, destination: String)?
         var earlyAlightLeg: Int?
     }
 
@@ -159,6 +161,13 @@ final class LiveTrip {
     private(set) var splicedProvider: ProviderID?
     /// The bus you're on, once picked out, so a passing one doesn't take its place.
     private var yourBusID: String?
+    /// Confirmed live bus line for the current boarded bus leg (requires 2 consecutive ticks
+    /// before switching lines on a bunched corridor so the banner never flickers).
+    private var confirmedBusMatch: (lineName: String, destination: String)?
+    private var pendingBusMatch: (lineName: String, destination: String, count: Int)?
+    /// An acceptable alternative bus line you actually boarded (e.g. a board-discovered 380),
+    /// kept in `busWatch` for the remainder of the leg even if later timetable refreshes omit it.
+    private var boardedAlternativeBus: Leg.AlternativeLine?
     /// The bus you're going for, by ride, so two about as near the timetable's time
     /// don't take turns being it as TfL's times shift.
     private var chosenBus: (ride: UUID, vehicle: String)?
@@ -401,10 +410,26 @@ final class LiveTrip {
         return isWaiting ? legIndex : nil
     }
 
-    /// The bus line to show live on the map: the bus you're on or waiting for, or walking to.
+    /// The bus line(s) to show live on the map: the bus you're on or waiting for, or walking to,
+    /// enriched with any other acceptable bus lines from the journey, the stop's departure board,
+    /// and any caught alternative bus so timetable refreshes never drop the bus you're riding.
     var busWatch: BusWatch? {
-        if leg.mode == .bus { return BusWatch(leg: leg) }
-        return nextRide.flatMap(BusWatch.init(leg:))
+        let ride: Leg? = leg.mode == .bus ? leg : nextRide
+        guard let ride, ride.mode == .bus else { return nil }
+        var extras = timetable(ride)?.alternativeBusLines(for: ride) ?? []
+        if leg.mode == .bus, boarded, let caught = boardedAlternativeBus {
+            extras.insert(caught, at: 0)
+        }
+        return BusWatch(leg: ride, extraLines: extras)
+    }
+
+    /// Active road path for the current transit leg: uses the matched live bus's own stop-to-stop
+    /// TfL geometry when riding an alternative bus line, else the planned leg's path.
+    private var activeRidePath: [Coordinate] {
+        if leg.mode == .bus, boarded, let bus = yourBus, let livePath = buses.legPath(for: bus) {
+            return livePath
+        }
+        return leg.path
     }
 
     /// The bus you're on, from TfL's live positions: matched by route progress & proximity, and
@@ -464,13 +489,34 @@ final class LiveTrip {
                             approaching: (stopsLeft == 0) || nearTime, approachingIsLive: false, isEstimated: true)
     }
 
-    /// The leg as displayed when the timeline picked a service on a shared-corridor alternative
-    /// line (e.g. Circle line 18:09 when planned was Metropolitan 18:07), so the banner and Lock
-    /// Screen always name the train you're actually catching.
+    /// The leg as displayed when the timeline or live TfL bus matching picked an acceptable
+    /// alternative line (e.g. Circle line 18:09 when planned was Metropolitan, or bus 380 when
+    /// planned was 244), so the banner and Lock Screen always name what you're actually catching.
     func activeLeg(at index: Int) -> Leg {
         guard journey.legs.indices.contains(index) else { return leg }
         var shown = journey.legs[index]
-        guard shown.mode.isTransit, let service = timeline.steps[safe: index]?.service, !service.line.isEmpty else {
+        guard shown.mode.isTransit else { return shown }
+        if index == legIndex, boarded, shown.mode == .bus {
+            // Give a confirmed live match (or direct live match before any pending hysteresis switch)
+            // precedence for EITHER the primary or an alternative line so banner, Lock Screen, ETA,
+            // and stops-left never contradict each other.
+            let liveMatch: (lineName: String, destination: String)? = if let confirmed = confirmedBusMatch {
+                confirmed
+            } else if pendingBusMatch == nil, let liveBus = yourBus, !liveBus.lineName.isEmpty {
+                (liveBus.lineName, liveBus.destination)
+            } else {
+                nil
+            }
+            if let liveMatch {
+                if let planned = shown.line, Journey.normalise(planned) != Journey.normalise(liveMatch.lineName) {
+                    shown.line = liveMatch.lineName
+                    shown.lineColor = LineColors.color(line: liveMatch.lineName, mode: .bus)
+                    if !liveMatch.destination.isEmpty { shown.headsign = liveMatch.destination }
+                }
+                return shown
+            }
+        }
+        guard let service = timeline.steps[safe: index]?.service, !service.line.isEmpty else {
             return shown
         }
         if let planned = shown.line, Journey.normalise(planned) != Journey.normalise(service.line) {
@@ -571,6 +617,7 @@ final class LiveTrip {
             gone: gone, waitingFor: waitingFor, missedSaid: missedSaid, missedSeenFor: missedSeenFor,
             replan: replan, replanWatch: replanWatch, checkedWaits: checkedWaits, overshotStop: overshotStop,
             splicedFrom: splicedFrom, splicedProvider: splicedProvider, chosenBus: chosenBus,
+            boardedAlternativeBus: boardedAlternativeBus, confirmedBusMatch: confirmedBusMatch,
             earlyAlightLeg: earlyAlightLeg
         )
         undoExpiryTask?.cancel()
@@ -613,6 +660,9 @@ final class LiveTrip {
         splicedFrom = snap.splicedFrom
         splicedProvider = snap.splicedProvider
         chosenBus = snap.chosenBus
+        boardedAlternativeBus = snap.boardedAlternativeBus
+        confirmedBusMatch = snap.confirmedBusMatch
+        pendingBusMatch = nil
         if let earlyLeg = snap.earlyAlightLeg {
             suppressedEarlyAlightLegs.insert(earlyLeg)
         }
@@ -657,7 +707,10 @@ final class LiveTrip {
                 recordBoarding(index)
             }
             // Prefer matching the bus we were waiting for if we just tapped onto it.
-            if leg.mode == .bus, let bus = yourBus { yourBusID = bus.id }
+            if leg.mode == .bus, let bus = yourBus {
+                yourBusID = bus.id
+                captureAlternativeBus(lineName: bus.lineName, destination: bus.destination)
+            }
         case .gotOff(let ride):
             captureUndo("Got off \(GoWords.service(ride))")
             guard legIndex + 1 < journey.legs.count else {
@@ -870,6 +923,10 @@ final class LiveTrip {
         missedSeenFor = nil
         overshotStop = false
         undoSnapshot = nil
+        yourBusID = nil
+        confirmedBusMatch = nil
+        pendingBusMatch = nil
+        boardedAlternativeBus = nil
         walk = nil
         walkProgress = nil
         lastRoute = nil
@@ -1016,11 +1073,12 @@ final class LiveTrip {
         // stop or clearly off this ride's path (a delayed bus past its scheduled ETA on a shared road
         // must never be mistaken for a later parallel bus).
         let accurateFix = trustedFix.flatMap { ($0.accuracy ?? 0) <= 65 ? $0 : nil }
+        let ridePath = activeRidePath
         let canScanAhead: Bool = if !boarded {
             true
         } else if let fix = accurateFix {
             (leg.end.map { fix.coordinate.distance(to: $0) < 250 } ?? false)
-                || (leg.path.count > 1 && (PathProgress.locate(fix.coordinate, on: leg.path)?.distanceFromPath ?? 0) > 150)
+                || (ridePath.count > 1 && (PathProgress.locate(fix.coordinate, on: ridePath)?.distanceFromPath ?? 0) > 150)
         } else {
             now >= rideArrival.addingTimeInterval(-60)
         }
@@ -1034,9 +1092,15 @@ final class LiveTrip {
             } else {
                 nil
             }
+            var altPaths: [Int: [(id: String, path: [Coordinate])]] = [:]
+            if let watch = busWatch, let busIndex, busIndex >= scanFrom {
+                let paths = buses.alternateLegPaths(for: watch)
+                if !paths.isEmpty { altPaths[busIndex] = paths }
+            }
             if let ride = detector.ride(journey, from: scanFrom, through: nil, coordinate: fix.coordinate,
                                         at: fix.at, speed: fix.speed, course: fix.course,
-                                        accuracy: fix.accuracy, corroboratedLeg: corroborated) {
+                                        accuracy: fix.accuracy, corroboratedLeg: corroborated,
+                                        alternatePaths: altPaths) {
                 let refusedDeparture = (ride == legIndex && missedSaid?.leg == legIndex)
                     ? missedSaid?.departure.addingTimeInterval(TripTimeline.catchGrace) : nil
                 if ride != legIndex { moveTo(ride, publish: false) }
@@ -1048,11 +1112,13 @@ final class LiveTrip {
         if boarded {
             if let bus = yourBus {
                 yourBusID = bus.id
+                syncBusMatch(bus)
             }
             // Watch for early alighting or overshooting the alighting stop on surface rides.
             if let fix = trustedFix, let event = alightingDetector.update(leg: leg, coordinate: fix.coordinate,
                                                                           at: fix.at, speed: fix.speed,
-                                                                          accuracy: fix.accuracy) {
+                                                                          accuracy: fix.accuracy,
+                                                                          path: activeRidePath) {
                 switch event {
                 case .alightedEarly:
                     if !suppressedEarlyAlightLegs.contains(legIndex), legIndex + 1 < journey.legs.count {
@@ -1233,16 +1299,85 @@ final class LiveTrip {
         let ride = journey.legs[index]
         let departure = TripLog.departure(boardedAt: at, on: rawBoard(for: ride), notBefore: notBefore, preferredLine: ride.line)
         log.boardings[index] = TripLog.Boarding(at: at, departure: departure)
+        if index == legIndex, ride.mode == .bus, let dep = departure {
+            captureAlternativeBus(lineName: dep.line, destination: dep.headsign, stopName: dep.stopName, stopCoordinate: dep.stopCoordinate)
+        }
         retime()
+    }
+
+    /// Stabilises live bus line switches over two consecutive ticks on bunched corridors and
+    /// retains any confirmed alternative bus line for the rest of the leg.
+    private func syncBusMatch(_ bus: TfLBuses.Bus) {
+        guard !bus.lineName.isEmpty else { return }
+        let key = Journey.normalise(bus.lineName)
+        if let current = confirmedBusMatch {
+            if Journey.normalise(current.lineName) == key {
+                confirmedBusMatch = (bus.lineName, bus.destination.isEmpty ? current.destination : bus.destination)
+                pendingBusMatch = nil
+            } else if let pending = pendingBusMatch, Journey.normalise(pending.lineName) == key {
+                if pending.count + 1 >= 2 {
+                    confirmedBusMatch = (bus.lineName, bus.destination)
+                    pendingBusMatch = nil
+                } else {
+                    pendingBusMatch = (bus.lineName, bus.destination, pending.count + 1)
+                }
+            } else {
+                pendingBusMatch = (bus.lineName, bus.destination, 1)
+            }
+        } else {
+            let referenceLine = yourDeparture?.line ?? leg.line
+            if let referenceLine, !referenceLine.isEmpty, Journey.normalise(referenceLine) != key {
+                if let pending = pendingBusMatch, Journey.normalise(pending.lineName) == key {
+                    confirmedBusMatch = (bus.lineName, bus.destination)
+                    pendingBusMatch = nil
+                } else {
+                    pendingBusMatch = (bus.lineName, bus.destination, 1)
+                }
+            } else {
+                confirmedBusMatch = (bus.lineName, bus.destination)
+                pendingBusMatch = nil
+            }
+        }
+        if let confirmed = confirmedBusMatch {
+            captureAlternativeBus(lineName: confirmed.lineName, destination: confirmed.destination)
+        }
+    }
+
+    /// Remembers a boarded alternative bus line (e.g. a board-only 380) so subsequent timetable
+    /// refreshes that omit 380 never drop it from `busWatch` while you're riding it.
+    private func captureAlternativeBus(lineName: String, destination: String,
+                                       stopName: String? = nil, stopCoordinate: Coordinate? = nil) {
+        guard leg.mode == .bus, !lineName.isEmpty,
+              let planned = leg.line, Journey.normalise(planned) != Journey.normalise(lineName) else { return }
+        let key = Journey.normalise(lineName)
+        if let existing = boardedAlternativeBus, Journey.normalise(existing.line) == key { return }
+        let watchLine = busWatch?.allLines.first { Journey.normalise($0.lineName) == key }
+        boardedAlternativeBus = Leg.AlternativeLine(
+            line: lineName,
+            lineColor: watchLine?.color ?? LineColors.color(line: lineName, mode: .bus),
+            headsign: destination.isEmpty ? watchLine?.headsign : destination,
+            fromName: stopName,
+            start: watchLine?.from ?? stopCoordinate ?? leg.start,
+            end: watchLine?.to ?? leg.end
+        )
     }
 
     /// Go sees you riding some way along: you got on about that much of the ride ago,
     /// not when it noticed (Go started mid-ride, or the train came up into the open).
     private func boardedBefore(_ index: Int) -> Date {
         let ride = journey.legs[index]
-        let length = PathProgress.length(of: ride.path)
-        guard length > 0, let position, let progress = PathProgress.locate(position, on: ride.path) else { return now }
-        return now.addingTimeInterval(-min(1, progress.distanceAlong / length) * ride.duration)
+        guard let position else { return now }
+        var candidates: [[Coordinate]] = []
+        if ride.path.count > 1 { candidates.append(ride.path) }
+        if index == legIndex, ride.mode == .bus, let watch = busWatch {
+            candidates.append(contentsOf: buses.alternateLegPaths(for: watch).map(\.path))
+        }
+        guard let best = candidates.compactMap({ path -> (progress: PathProgress, length: Double)? in
+            let len = PathProgress.length(of: path)
+            guard len > 0, let progress = PathProgress.locate(position, on: path) else { return nil }
+            return (progress, len)
+        }).min(by: { $0.progress.distanceFromPath < $1.progress.distanceFromPath }) else { return now }
+        return now.addingTimeInterval(-min(1, best.progress.distanceAlong / best.length) * ride.duration)
     }
 
     private var needsRoute: Bool {
@@ -1292,6 +1427,9 @@ final class LiveTrip {
         overshotStop = false
         if case .said = replan { replan = .idle }
         yourBusID = nil
+        confirmedBusMatch = nil
+        pendingBusMatch = nil
+        boardedAlternativeBus = nil
         detector.reset()
         alightingDetector.reset()
         dwellDetector.reset()
@@ -1541,6 +1679,9 @@ final class LiveTrip {
             proximityAlerted.removeAll()
             suppressedEarlyAlightLegs.removeAll()
             yourBusID = nil
+            confirmedBusMatch = nil
+            pendingBusMatch = nil
+            boardedAlternativeBus = nil
         }
         journey = Replan.splice(timeline, plan: journey, offer: offer)
         replanWatch.forget(from: offer.origin.resumeAt)

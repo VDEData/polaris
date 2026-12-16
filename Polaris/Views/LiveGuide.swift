@@ -115,6 +115,8 @@ struct LiveGuide: View {
     var onSettings: () -> Void
     var onEnd: () -> Void
     @Environment(Router.self) private var router
+    @Environment(MapScene.self) private var scene
+    @Environment(LiveBusStore.self) private var buses
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.openURL) private var openURL
 
@@ -168,7 +170,20 @@ struct LiveGuide: View {
             }
 
             if let watch = trip.busWatch, trip.nextRide != nil || trip.isWaiting, !trip.isUpcoming {
-                LiveBusSummary(watch: watch)
+                let walkMins: Int? = if trip.nextRide != nil, let remaining = trip.remainingWalk {
+                    max(1, Int((remaining / Connection.walkingSpeed / 60).rounded()))
+                } else {
+                    nil
+                }
+                LiveBusSummary(watch: watch, walkMinutes: walkMins) {
+                    let stopCoord = watch.from
+                    let approaching = buses.approaching
+                    if let first = approaching.first {
+                        let nearby = approaching.prefix(2).filter { $0.bus.coordinate.distance(to: stopCoord) <= 2_500 }
+                        let targets = nearby.isEmpty ? [first.bus.coordinate] : nearby.map(\.bus.coordinate)
+                        scene.frame([stopCoord] + targets, margin: 350)
+                    }
+                }
             }
 
             if !stepLeads { stepButton }

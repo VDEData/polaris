@@ -93,13 +93,19 @@ struct JourneySheet: View {
             #endif
         }
         .sensoryFeedback(.start, trigger: trip != nil) { _, live in live }
-        // A bus ride picked out: once its buses are in, bring the next one into view.
+        // A bus ride picked out: once its buses are in, bring the next approaching buses into view.
         .onChange(of: buses.approaching.first?.id) { _, id in
             guard trip == nil, id != nil, let focused = scene.focusedLeg, framedBusFor != focused,
-                  let leg = journey.legs.first(where: { $0.id == focused }), buses.watch == BusWatch(leg: leg),
-                  let next = buses.approaching.first else { return }
+                  let leg = journey.legs.first(where: { $0.id == focused }),
+                  let legWatch = BusWatch(leg: leg), buses.watch?.samePrimary(as: legWatch) == true,
+                  let first = buses.approaching.first else { return }
             framedBusFor = focused
-            scene.frame(leg.path + [next.bus.coordinate])
+            let nearby = buses.approaching.prefix(2).filter {
+                guard let start = leg.start else { return true }
+                return $0.bus.coordinate.distance(to: start) <= 2_500
+            }
+            let targets = nearby.isEmpty ? [first.bus.coordinate] : nearby.map(\.bus.coordinate)
+            scene.frame(leg.path + targets)
         }
         // A pushed page on a phone; wide open, the picked leg's departures sit under its
         // map, beside the legs.
@@ -617,19 +623,71 @@ private struct LegRow: View {
 
     // MARK: Rides
 
+    /// Alternative acceptable bus lines from both the planned journey and the live departure board.
+    private var extraBoardBusLines: [Leg.AlternativeLine] {
+        (tripBoard ?? departures.board(leg)?.value)?.alternativeBusLines(for: leg) ?? []
+    }
+
+    private var allAlternativeLines: [Leg.AlternativeLine] {
+        var seen = Set(leg.line.map { [Journey.normalise($0)] } ?? [])
+        var list: [Leg.AlternativeLine] = []
+        for alt in (leg.alternativeLines ?? []) + extraBoardBusLines {
+            guard !alt.line.isEmpty, seen.insert(Journey.normalise(alt.line)).inserted else { continue }
+            list.append(alt)
+            if list.count >= 4 { break }
+        }
+        return list
+    }
+
+    private var legBusWatch: BusWatch? {
+        BusWatch(leg: leg, extraLines: extraBoardBusLines)
+    }
+
+    @ViewBuilder private var transitPills: some View {
+        let alts = allAlternativeLines
+        if alts.isEmpty {
+            LinePill(leg: leg, compact: true).fixedSize()
+        } else {
+            let spokenLines = ([leg.line].compactMap { $0 } + alts.map(\.line)).formatted(.list(type: .or))
+            FlowLayout(spacing: 4) {
+                LinePill(leg: leg, compact: true).fixedSize()
+                ForEach(alts, id: \.self) { alt in
+                    Text("/")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                        .accessibilityHidden(true)
+                    AltLinePill(line: alt.line, color: alt.lineColor ?? leg.lineColor, compact: true).fixedSize()
+                }
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel(spokenLines)
+        }
+    }
+
+    private var differentStopNote: String? {
+        let notes = allAlternativeLines.compactMap { alt -> String? in
+            guard let name = alt.fromName, !name.isEmpty else { return nil }
+            let far = alt.start.flatMap { s in leg.start.map { s.distance(to: $0) > 40 } } ?? false
+            let differentName = NetworkStatus.stationKey(name) != NetworkStatus.stationKey(leg.fromName)
+            guard far || differentName else { return nil }
+            return "\(alt.line) from \(name)"
+        }
+        return notes.isEmpty ? nil : notes.joined(separator: " · ")
+    }
+
     @ViewBuilder private var transitTitle: some View {
         let direction = leg.headsign.map { $0.lowercased().hasPrefix("via") ? $0 : "towards \($0)" }
-        Group {
-            if router.isNarrow {
-                // Under 400 pt the line's name stays whole, and the direction goes under it if
-                // the two don't fit on one line.
+        let alts = allAlternativeLines
+        VStack(alignment: .leading, spacing: 3) {
+            if router.isNarrow || !alts.isEmpty {
+                // Keep line pills whole, and put the direction cleanly underneath when multi-bus or narrow.
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 8) {
-                        LinePill(leg: leg, compact: true).fixedSize()
+                        transitPills
                         if let direction { Text(direction).lineLimit(1).fixedSize() }
                     }
                     VStack(alignment: .leading, spacing: 3) {
-                        LinePill(leg: leg, compact: true).fixedSize()
+                        transitPills
                         if let direction { Text(direction).lineLimit(2).fixedSize(horizontal: false, vertical: true) }
                     }
                 }
@@ -638,6 +696,12 @@ private struct LegRow: View {
                     LinePill(leg: leg, compact: true)
                     if let direction { Text(direction).lineLimit(1) }
                 }
+            }
+            if let stopNote = differentStopNote {
+                Text(stopNote)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .font(.footnote)
@@ -693,17 +757,19 @@ private struct LegRow: View {
         .task(id: leg.id) { await loadWalkInstead() }
         walkAlternative
         // During Go the guide above says this, for the ride that matters.
-        if state != .done, router.trip == nil, let watch = BusWatch(leg: leg) {
-            if buses.watch == watch {
+        if state != .done, router.trip == nil, let watch = legBusWatch {
+            if buses.watch?.samePrimary(as: watch) == true {
                 LiveBusSummary(watch: watch) {
-                    if let next = buses.approaching.first, let start = leg.start {
-                        scene.frame([start, next.bus.coordinate], margin: 350)
+                    if let first = buses.approaching.first, let start = leg.start {
+                        let nearby = buses.approaching.prefix(2).filter { $0.bus.coordinate.distance(to: start) <= 2_500 }
+                        let targets = nearby.isEmpty ? [first.bus.coordinate] : nearby.map(\.bus.coordinate)
+                        scene.frame([start] + targets, margin: 350)
                         router.settle(.medium)
                     }
                 }
             } else {
                 Button {
-                    scene.focus(leg)
+                    scene.focus(leg, extraBusLines: extraBoardBusLines)
                     router.settle(.medium)
                 } label: {
                     Label("Where are the buses?", systemImage: "bus")

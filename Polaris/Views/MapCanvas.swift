@@ -29,8 +29,23 @@ struct MapCanvas: View {
     /// The map's own buttons live outside it, in the lane under the clock.
     @Namespace private var mapScope
 
-    /// Go's ride wins over whatever the page asked to show.
-    private var busWatch: BusWatch? { router.trip?.busWatch ?? scene.busWatch }
+    /// Go's ride wins over whatever the page asked to show. When inspecting a journey bus leg,
+    /// enriches the watched line with any other verified bus lines from that stop's departure board
+    /// so all acceptable buses appear live on the map even if the planner only returned one.
+    private var busWatch: BusWatch? {
+        if let tripWatch = router.trip?.busWatch { return tripWatch }
+        if case .journey(let journey, _) = scene.content,
+           let focusedID = scene.focusedLeg,
+           let leg = journey.legs.first(where: { $0.id == focusedID }),
+           leg.mode == .bus,
+           let base = scene.busWatch,
+           let legWatch = BusWatch(leg: leg),
+           base.samePrimary(as: legWatch) {
+            let extras = departures.board(leg)?.value?.alternativeBusLines(for: leg) ?? []
+            return BusWatch(leg: leg, extraLines: extras)
+        }
+        return scene.busWatch
+    }
     /// A pressed bus stop's multi-route watch, active whenever Go isn't overriding the map.
     private var busStopWatch: BusStopWatch? { router.trip == nil ? scene.busStopWatch : nil }
     /// Pages where viewport bus stops can show (kept clear while watching live buses on a pressed
