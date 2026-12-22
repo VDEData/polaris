@@ -19,7 +19,6 @@ struct ResultsSheet: View {
     @State private var showMore = false
     /// Options' state: here, so a fold that rebuilds the sheet as a panel keeps it.
     @State private var options: RouteOptionsModel?
-    @State private var showSources = false
     @State private var editing: Edit?
     /// Pages under the top one stay alive; only the top one drives the map.
     @State private var isOnTop = false
@@ -186,8 +185,6 @@ struct ResultsSheet: View {
                 optionsRow(now: now)
                 // Out of date: first under the options, above the best route.
                 if let stale { staleBar(stale, now: now) }
-                // While routes fill in, or when a source failed, say so up here.
-                if statusLeads && !model.alreadyThere { statusLine(ranked) }
             }
             if model.alreadyThere { alreadyThereState }
             // The best route first, then what's reported on these lines folded into one row
@@ -199,9 +196,12 @@ struct ResultsSheet: View {
             appleHintIfQuicker(reference)
             if !ranked.more.isEmpty { moreSection(ranked.more, now: now) }
             if ranked.hidden > 0 { hiddenNote(ranked.hidden, all: ranked.top.isEmpty && ranked.more.isEmpty) }
-            if ranked.top.isEmpty && ranked.hidden == 0 && !isAsking && !model.alreadyThere { emptyState(noneRunning: !ranked.more.isEmpty) }
-            // Settled: how many and from whom, at the foot, with the sources behind it.
-            if !statusLeads && !model.alreadyThere { statusLine(ranked) }
+            let isEmpty = ranked.top.isEmpty && ranked.hidden == 0 && !isAsking && !model.alreadyThere
+            let nothing: SearchWords.Nothing? = isEmpty ? (ranked.more.isEmpty ? SearchWords.nothing(model.statuses) : .noneRunning) : nil
+            if let nothing { emptyState(nothing) }
+            // How many and from whom, with the sources behind it: always at the foot, so nothing
+            // above moves as it changes. No signal and no answer have said all there is.
+            if !model.alreadyThere, nothing?.speaksForSources != true { statusLine(ranked) }
         }
     }
 
@@ -272,13 +272,6 @@ struct ResultsSheet: View {
 
     /// This page is still in the stack (not popped with Back).
     private var isOnStack: Bool { router.path.contains(.results(opened)) }
-
-    /// Still asking, or a source didn't answer: worth seeing before the routes.
-    private var statusLeads: Bool {
-        isAsking || ProviderID.allCases.contains { provider in
-            if case .failed = model.statuses[provider] { true } else { false }
-        }
-    }
 
     private func openOptions() {
         let model = options ?? RouteOptionsModel(settings: settings)
@@ -354,11 +347,15 @@ struct ResultsSheet: View {
 
     private func compactTripRow(whole: Bool) -> some View {
         HStack(spacing: 8) {
-            compactPlace(label: "From", place: query.origin, isStart: true, whole: whole) { editing = .origin }
-            Image(systemName: "arrow.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
-                .accessibilityHidden(true)
-            compactPlace(label: "To", place: query.destination, isStart: false, whole: whole) { editing = .destination }
-                .layoutPriority(1)
+            // Where both can't be whole they share the row evenly, and a short name leaves its
+            // spare room to the other: a stack of their own, ahead of the spacer.
+            HStack(spacing: 8) {
+                compactPlace(label: "From", place: query.origin, isStart: true, whole: whole) { editing = .origin }
+                Image(systemName: "arrow.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
+                    .accessibilityHidden(true)
+                compactPlace(label: "To", place: query.destination, isStart: false, whole: whole) { editing = .destination }
+            }
+            .layoutPriority(1)
             Spacer(minLength: 0)
             swapButton
         }
@@ -420,11 +417,15 @@ struct ResultsSheet: View {
             HStack(spacing: 8) {
                 optionsSummary(summary).lineLimit(1)
                 Spacer(minLength: 8)
+                searchMark
                 optionsButton
             }
             VStack(alignment: .leading, spacing: 6) {
                 optionsSummary(summary)
-                optionsButton
+                HStack(spacing: 8) {
+                    optionsButton
+                    searchMark
+                }
             }
         }
         .padding(.horizontal, 4)
@@ -442,6 +443,36 @@ struct ResultsSheet: View {
         .accessibilityHint("Opens Options")
     }
 
+    /// How the search is going, in a place of its own above the routes, kept while it's empty so
+    /// nothing beside or below it moves: the star while sources are asked, filling in branch by
+    /// branch as they answer, then a mark if a planner didn't, opening who and why.
+    private var searchMark: some View {
+        ZStack {
+            let missed = SearchWords.missed(model.statuses)
+            if isAsking {
+                FractalStar(size: 22, lit: [ProviderID.google, .tfl, .transitous, .apple].map { provider in
+                    if case .done = model.statuses[provider] { true } else { false }
+                })
+                .accessibilityElement()
+                .accessibilityLabel("Looking for routes")
+            } else if !missed.isEmpty, !model.alreadyThere, !(journeys.isEmpty && SearchWords.nothing(model.statuses) == .offline) {
+                SourcesButton(statuses: model.statuses, estimate: model.appleEstimate) {
+                    Image(systemName: "exclamationmark.circle")
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(Theme.warning)
+                        .frame(width: 44, height: 44)
+                        .contentShape(.rect)
+                }
+                .accessibilityLabel("\(missed.formatted(.list(type: .and))) didn't answer")
+                .accessibilityHint("Shows the sources")
+            }
+        }
+        // As wide to the finger as any button, and drawn no wider than its icon.
+        .frame(width: 44, height: 44)
+        .padding(.horizontal, -8)
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+    }
+
     private var optionsButton: some View {
         Button { openOptions() } label: {
             Label("Options", systemImage: "slider.horizontal.3")
@@ -457,15 +488,11 @@ struct ResultsSheet: View {
     // MARK: Status
 
     private func statusLine(_ ranked: JourneyRanker.Ranked) -> some View {
-        Button { showSources = true } label: {
+        SourcesButton(statuses: model.statuses, estimate: model.appleEstimate) {
             HStack(spacing: 10) {
-                // While sources are still answering, the star fills in branch by branch.
-                if isAsking {
-                    FractalStar(size: 22, lit: [ProviderID.google, .tfl, .transitous, .apple].map { provider in
-                        if case .done = model.statuses[provider] { true } else { false }
-                    })
-                }
-                Text(summary(ranked))
+                // Found, filtered or not: the note above says how many the filters hid.
+                Text(SearchWords.summary(routes: ranked.top.count + ranked.more.count + ranked.hidden, statuses: model.statuses,
+                                         checkingNetwork: model.checkingNetwork, waiting: run.isWaiting))
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
@@ -477,32 +504,6 @@ struct ResultsSheet: View {
             .frame(minHeight: 44)
             .contentShape(.rect)
         }
-        .buttonStyle(.plain)
-        .popover(isPresented: $showSources) {
-            SourcesPanel(statuses: model.statuses, estimate: model.appleEstimate)
-                .presentationCompactAdaptation(.popover)
-        }
-    }
-
-    private func summary(_ ranked: JourneyRanker.Ranked) -> String {
-        // Found, filtered or not: the note under the list says how many the filters hid.
-        let routes = ranked.top.count + ranked.more.count + ranked.hidden
-        let found = "\(routes) route\(routes == 1 ? "" : "s")"
-        // The trip changed and is waiting for where you are: the routes below are the old trip's.
-        if run.isWaiting { return "Finding where you are…" }
-        let asking = ProviderID.allCases.filter { model.statuses[$0] == .loading }.map(\.name)
-        if !asking.isEmpty {
-            return (routes > 0 ? "\(found) so far · " : "") + "asking \(asking.formatted(.list(type: .and)))"
-        }
-        let answered = ProviderID.allCases.filter { provider in
-            if provider != .apple, case .done = model.statuses[provider] { true } else { false }
-        }
-        let failed = ProviderID.allCases.filter { provider in
-            if case .failed = model.statuses[provider] { true } else { false }
-        }
-        var text = answered.isEmpty ? "No source answered" : "\(found) from \(answered.map(\.name).formatted(.list(type: .and)))"
-        if !failed.isEmpty { text += " · \(failed.map(\.name).formatted(.list(type: .and))) didn't answer" }
-        return text
     }
 
     /// Turned tall on a Duo with the sheet at full height there is room for the best route's
@@ -612,37 +613,56 @@ struct ResultsSheet: View {
                 .font(.footnote)
                 .foregroundStyle(.secondary)
             Spacer(minLength: 8)
-            Button("Clear filters") { withAnimation(.snappy) { settings.routeFilter = RouteFilter() } }
-                .font(.footnote.weight(.semibold))
-        }
-        .padding(.horizontal, 4)
-        .frame(minHeight: 44)
-    }
-
-    /// Nothing found, or (`noneRunning`) only routes through a part of the network that's shut.
-    private func emptyState(noneRunning: Bool) -> some View {
-        ContentUnavailableView {
-            Label(noneRunning ? "No route is running" : "No routes found", systemImage: "point.topleft.down.to.point.bottomright.curvepath")
-        } description: {
-            Text(noneRunning ? "Every route found goes through a stretch TfL says has no service." : "Try searching again, check Settings, or open this trip in another app.")
-        } actions: {
-            HStack(spacing: 10) {
-                Button("Try again", systemImage: "arrow.clockwise") {
-                    Task { await search(again: true) }
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(Theme.tint)
-                Menu {
-                    ForEach(OpenIn.allCases) { app in
-                        Button(app.name, systemImage: app.symbol) { app.open(query) }
-                    }
-                } label: {
-                    Label("Other app", systemImage: "arrow.up.forward.app")
-                }
-                .buttonStyle(.bordered)
+            Button { withAnimation(.snappy) { settings.routeFilter = RouteFilter() } } label: {
+                Text("Clear filters")
+                    .font(.footnote.weight(.semibold))
+                    .frame(minHeight: 44)
+                    .contentShape(.rect)
             }
         }
-        .padding(.top, 8)
+        .padding(.horizontal, 4)
+    }
+
+    /// Nothing to show, and why: no signal, no planner answering, a trip nobody serves, or only
+    /// routes through a part of the network that's shut. Short enough that its buttons show with
+    /// the sheet at half height.
+    private func emptyState(_ nothing: SearchWords.Nothing) -> some View {
+        VStack(spacing: 14) {
+            VStack(spacing: 4) {
+                Label(nothing.title, systemImage: nothing.symbol).font(.headline)
+                Text(nothing.advice).font(.subheadline).foregroundStyle(.secondary)
+            }
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityElement(children: .combine)
+            // Side by side while they fit; one above the other in large text.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) { emptyActions(nothing) }
+                VStack(spacing: 10) { emptyActions(nothing) }
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 12)
+        .padding(.top, 12)
+    }
+
+    @ViewBuilder private func emptyActions(_ nothing: SearchWords.Nothing) -> some View {
+        Button { Task { await search(again: true) } } label: {
+            Label("Try again", systemImage: "arrow.clockwise").frame(minHeight: 30)
+        }
+        .buttonStyle(.borderedProminent)
+        .tint(Theme.tint)
+        // Another app has no more signal than this one.
+        if nothing != .offline {
+            Menu {
+                ForEach(OpenIn.allCases) { app in
+                    Button(app.name, systemImage: app.symbol) { app.open(query) }
+                }
+            } label: {
+                Label("Other app", systemImage: "arrow.up.forward.app").frame(minHeight: 30)
+            }
+            .buttonStyle(.bordered)
+        }
     }
 
     /// From and to are the same place: nothing to plan.
@@ -653,6 +673,105 @@ struct ResultsSheet: View {
             Text("The start and the destination are the same place. Change one to plan a trip.")
         }
         .padding(.top, 8)
+    }
+}
+
+/// What the routes page says about its search.
+enum SearchWords {
+    /// The sources that plan routes. Apple only gives an estimate.
+    static let planners: [ProviderID] = [.google, .tfl, .transitous]
+
+    /// Why there is no route to show.
+    enum Nothing: Equatable {
+        case noRoutes, noneRunning, offline
+        /// None of these planners answered.
+        case unreachable([String])
+
+        var title: String {
+            switch self {
+            case .noRoutes: "No routes found"
+            case .noneRunning: "No route is running"
+            case .offline: "You're offline"
+            case .unreachable: "Couldn't reach the planners"
+            }
+        }
+
+        var advice: String {
+            switch self {
+            case .noRoutes: "Try searching again, check Settings, or open this trip in another app."
+            case .noneRunning: "Every route found goes through a stretch TfL says has no service."
+            case .offline: "Finding routes needs a connection. Try again when you have one."
+            case .unreachable(let names): "\(names.formatted(.list(type: .and))) didn't answer. Try again, or open this trip in another app."
+            }
+        }
+
+        var symbol: String {
+            switch self {
+            case .noRoutes, .noneRunning: "point.topleft.down.to.point.bottomright.curvepath"
+            case .offline: "wifi.slash"
+            case .unreachable: "exclamationmark.icloud"
+            }
+        }
+
+        /// It has said what became of the sources, so the status line would only say it again.
+        var speaksForSources: Bool {
+            switch self {
+            case .noRoutes, .noneRunning: false
+            case .offline, .unreachable: true
+            }
+        }
+    }
+
+    /// Decided from the planners alone. One that answered with no routes answered.
+    static func nothing(_ statuses: [ProviderID: ProviderStatus]) -> Nothing {
+        let asked = planners.filter { if case .off? = statuses[$0] { false } else { statuses[$0] != nil } }
+        let missed = missed(statuses)
+        guard !asked.isEmpty, missed.count == asked.count else { return .noRoutes }
+        return asked.allSatisfy { statuses[$0] == .failed(.offline) } ? .offline : .unreachable(missed)
+    }
+
+    /// The planners that should have answered and didn't.
+    static func missed(_ statuses: [ProviderID: ProviderStatus]) -> [String] { didntAnswer(statuses, among: planners) }
+
+    private static func didntAnswer(_ statuses: [ProviderID: ProviderStatus], among sources: [ProviderID]) -> [String] {
+        sources.filter { if case .failed(let why)? = statuses[$0] { why != .noRoutes } else { false } }.map(\.name)
+    }
+
+    /// The line under the routes: who is still being asked, then how many came from whom.
+    static func summary(routes: Int, statuses: [ProviderID: ProviderStatus], checkingNetwork: Bool, waiting: Bool) -> String {
+        let found = "\(routes) route\(routes == 1 ? "" : "s")"
+        // The trip changed and is waiting for where you are: the routes above are the old trip's.
+        if waiting { return "Finding where you are…" }
+        let list = { (names: [String]) in names.formatted(.list(type: .and)) }
+        let asking = ProviderID.allCases.filter { statuses[$0] == .loading }.map(\.name)
+        if !asking.isEmpty { return routes > 0 ? "\(found) so far · asking \(list(asking))" : "Asking \(list(asking))" }
+        // The planners have all answered, but delays can still change the order.
+        if checkingNetwork { return routes > 0 ? "\(found) so far · checking line status" : "Checking line status" }
+        let answered = planners.filter { if case .done? = statuses[$0] { true } else { false } }.map(\.name)
+        let none = planners.filter { statuses[$0] == .failed(.noRoutes) }.map(\.name)
+        var parts: [String] = []
+        if !answered.isEmpty { parts.append("\(found) from \(list(answered))") }
+        else if !none.isEmpty { parts.append("\(list(none)) \(none.count == 1 ? "has" : "have") no routes for this trip") }
+        let missed = didntAnswer(statuses, among: ProviderID.allCases)
+        if !missed.isEmpty { parts.append("\(list(missed)) didn't answer") }
+        return parts.isEmpty ? "No source answered" : parts.joined(separator: " · ")
+    }
+}
+
+/// Opens who answered, who didn't and why.
+private struct SourcesButton<Content: View>: View {
+    var statuses: [ProviderID: ProviderStatus]
+    var estimate: AppleEstimate?
+    @ViewBuilder var label: Content
+    @State private var isShown = false
+
+    var body: some View {
+        Button { isShown = true } label: { label }
+            .buttonStyle(.plain)
+            .popover(isPresented: $isShown) {
+                SourcesPanel(statuses: statuses, estimate: estimate)
+                    .presentationCompactAdaptation(.popover)
+            }
     }
 }
 
@@ -744,25 +863,19 @@ struct RouteRow: View {
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(.secondary)
                     .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
-            } else if notRunning == nil, let boarding {
+            } else if notRunning == nil, let boarding = Self.boarding(journey) {
                 Label(boarding, systemImage: "figure.walk.departure")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
             }
 
             // The facts and the sources on one line; at the largest sizes the sources get their own.
             let factsLayout = typeSize.isAccessibilitySize
                 ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6)) : AnyLayout(HStackLayout(spacing: 6))
             factsLayout {
-                HStack(spacing: 6) {
-                    JourneyMetrics(journey: journey, showsTimes: false)
-                        .font(.footnote)
-                    if journey.hasDisruption && journey.notices.isEmpty {
-                        Image(systemName: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(Theme.warning)
-                            .accessibilityLabel("Disruption")
-                    }
-                }
+                JourneyMetrics(journey: journey, showsTimes: false)
+                    .font(.footnote)
                 if !typeSize.isAccessibilitySize { Spacer(minLength: 8) }
                 // Wrapping where they have a line of their own (the largest sizes); in a row beside
                 // the facts they keep their own width.
@@ -832,10 +945,10 @@ struct RouteRow: View {
     }
 
     /// When and where the first ride leaves.
-    private var boarding: String? {
+    static func boarding(_ journey: Journey) -> String? {
         guard let ride = journey.transitLegs.first else { return nil }
         // The platform before the station's name, which is what gives way when the row is narrow.
-        return [ride.departure.clock, ride.platform.map { ride.standing(at: $0) }, ride.fromName].compactMap { $0 }.joined(separator: " · ")
+        return [ride.departure.clock, ride.platform.map { ride.standing(at: $0) }, StopName.short(ride.fromName)].compactMap { $0 }.joined(separator: " · ")
     }
 
     private var details: String {
@@ -857,7 +970,7 @@ struct RouteRow: View {
         // When to set off, from the clock: "Leave in 3 min", "Was due to leave at 13:04".
         let leave = JourneySheet.leaveText(journey, now: now)
         return [isGone ? "Gone" : nil, isLead ? "Best route" : nil, journey.worstNotice?.title, journey.duration.minutesText, option.spokenNote,
-                "\(leave), arrive \(journey.arrival.clock)", lines, isGone ? nil : boarding, details,
+                "\(leave), arrive \(journey.arrival.clock)", lines, isGone ? nil : Self.boarding(journey), details,
                 journey.isRealtime ? "live times" : nil]
             .compactMap { $0 }.joined(separator: ", ")
     }
@@ -896,7 +1009,8 @@ struct SourcesPanel: View {
         switch status {
         case .loading: "Searching…"
         case .done(let count): provider == .apple ? estimate.map { "Estimates \($0.travelTime.minutesText)" } ?? "Done" : "\(count) found"
-        case .failed(let reason), .off(let reason): reason
+        case .failed(let failure): failure.words
+        case .off(let reason): reason
         }
     }
 

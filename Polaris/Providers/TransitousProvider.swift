@@ -5,7 +5,7 @@ import Foundation
 struct TransitousProvider: JourneyProvider {
     let id = ProviderID.transitous
 
-    func journeys(for query: JourneyQuery, deep: Bool) async throws -> [Journey] {
+    func journeys(for query: JourneyQuery, deep: Bool, onAnswer: @escaping @Sendable ([Journey]) async -> Void) async throws -> [Journey] {
         var components = URLComponents(string: "https://api.transitous.org/api/v5/plan")!
         components.queryItems = [
             URLQueryItem(name: "fromPlace", value: query.origin.coordinate.pair),
@@ -14,8 +14,10 @@ struct TransitousProvider: JourneyProvider {
             URLQueryItem(name: "arriveBy", value: query.time.isArriveBy ? "true" : "false"),
             URLQueryItem(name: "numItineraries", value: deep ? "8" : "5"),
         ]
-        return try Self.parse(try await HTTP.data(for: URLRequest(url: components.url!)),
-                              origin: query.origin.name, destination: query.destination.name)
+        let journeys = try Self.parse(try await HTTP.data(for: URLRequest(url: components.url!)),
+                                      origin: query.origin.name, destination: query.destination.name)
+        await onAnswer(journeys)
+        return journeys
     }
 
     static func parse(_ data: Data, origin: String = "", destination: String = "") throws -> [Journey] {

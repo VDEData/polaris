@@ -4,32 +4,44 @@ protocol JourneyProvider: Sendable {
     var id: ProviderID { get }
     /// `deep` fans the query out over the provider's preference variants
     /// (fewer changes, less walking, mode filters) to surface routes its
-    /// default ranking hides.
-    func journeys(for query: JourneyQuery, deep: Bool) async throws -> [Journey]
+    /// default ranking hides. Each variant's journeys go to `onAnswer` as they
+    /// arrive, so a slow one doesn't hold back the rest; all of them come back at the end.
+    func journeys(for query: JourneyQuery, deep: Bool, onAnswer: @escaping @Sendable ([Journey]) async -> Void) async throws -> [Journey]
 }
 
-/// Runs every query variant concurrently. One failing variant doesn't sink the
-/// rest; only if all fail is the first error thrown.
-func fanOut<V: Sendable>(_ variants: [V], _ fetch: @escaping @Sendable (V) async throws -> [Journey]) async throws -> [Journey] {
-    let results = await withTaskGroup(of: Result<[Journey], any Error>.self) { group in
+extension JourneyProvider {
+    /// Every variant's journeys together, for a caller with nothing to show in between.
+    func journeys(for query: JourneyQuery, deep: Bool) async throws -> [Journey] {
+        try await journeys(for: query, deep: deep, onAnswer: { _ in })
+    }
+}
+
+/// Runs every query variant concurrently, handing each one's journeys to `onAnswer` as it answers.
+/// One failing variant doesn't sink the rest; only if all fail is an error thrown: "no routes" if
+/// any variant was told so, as that one was answered, else the first.
+func fanOut<V: Sendable>(_ variants: [V], onAnswer: @escaping @Sendable ([Journey]) async -> Void,
+                         _ fetch: @escaping @Sendable (V) async throws -> [Journey]) async throws -> [Journey] {
+    try await withThrowingTaskGroup(of: Result<[Journey], any Error>.self) { group in
         for variant in variants {
             group.addTask {
                 do { return .success(try await fetch(variant)) } catch { return .failure(error) }
             }
         }
-        return await group.reduce(into: []) { $0.append($1) }
-    }
-    var journeys: [Journey] = []
-    var firstError: (any Error)?
-    var succeeded = false
-    for result in results {
-        switch result {
-        case .success(let found): journeys += found; succeeded = true
-        case .failure(let error): firstError = firstError ?? error
+        var journeys: [Journey] = []
+        var errors: [any Error] = []
+        var succeeded = false
+        for try await result in group {
+            switch result {
+            case .success(let found):
+                journeys += found
+                succeeded = true
+                await onAnswer(found)
+            case .failure(let error): errors.append(error)
+            }
         }
+        if !succeeded, let error = errors.first(where: { $0 as? ProviderError == .noRoutes }) ?? errors.first { throw error }
+        return journeys
     }
-    if !succeeded, let firstError { throw firstError }
-    return journeys
 }
 
 enum ProviderError: LocalizedError, Equatable {

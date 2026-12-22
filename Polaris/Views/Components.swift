@@ -192,7 +192,7 @@ struct SectionHeader<Trailing: View>: View {
                         Text(title)
                         Image(systemName: "chevron.right").font(.body.weight(.bold)).foregroundStyle(.secondary)
                     }
-                    .contentShape(.rect)
+                    .tapRoom(vertical: 10)
                 }
                 .buttonStyle(.plain)
                 .accessibilityAddTraits(.isHeader)
@@ -205,6 +205,75 @@ struct SectionHeader<Trailing: View>: View {
         .font(.title3.weight(.bold))
         .padding(.horizontal, 4)
         .padding(.top, 8)
+    }
+}
+
+/// Taps land this far outside a view too: room for a finger around something drawn small, with
+/// nothing around it moved.
+private struct TapRoom: Shape {
+    var horizontal: CGFloat
+    var vertical: CGFloat
+    func path(in rect: CGRect) -> Path { Path(rect.insetBy(dx: -horizontal, dy: -vertical)) }
+}
+
+extension View {
+    /// For a button's label: see `TapRoom`.
+    func tapRoom(horizontal: CGFloat = 0, vertical: CGFloat = 0) -> some View {
+        contentShape(TapRoom(horizontal: horizontal, vertical: vertical))
+    }
+}
+
+/// An action as wide as the card it closes ("Show 3 more", "Try again"): all of the row takes the tap.
+struct RowButton: View {
+    var title: String
+    var symbol: String?
+    var action: () -> Void
+
+    init(_ title: String, symbol: String? = nil, action: @escaping () -> Void) {
+        (self.title, self.symbol, self.action) = (title, symbol, action)
+    }
+
+    var body: some View {
+        Button(action: action) {
+            Group {
+                if let symbol { Label(title, systemImage: symbol) } else { Text(title) }
+            }
+            .font(.subheadline.weight(.medium))
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.borderless)
+        .tint(Theme.tint)
+    }
+}
+
+/// Why there are no departures to show, over the button that asks again: greyed until asking
+/// would do anything (`DepartureStore.canLoadNearby`), and a spinner while it is.
+struct AskAgain: View {
+    var why: String
+    var button: String
+    var isAsking: Bool
+    var isReady: () -> Bool
+    var action: () -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Text(why)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+            Divider().padding(.leading, 12)
+            if isAsking {
+                ProgressView().frame(maxWidth: .infinity, minHeight: 44).accessibilityLabel("Finding departures near you")
+            } else {
+                // It becomes ready with the clock, not with anything the page watches.
+                TimelineView(.periodic(from: .now, by: 5)) { _ in
+                    RowButton(button, symbol: "arrow.clockwise", action: action).disabled(!isReady())
+                }
+            }
+        }
     }
 }
 

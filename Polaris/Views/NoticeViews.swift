@@ -9,8 +9,12 @@ enum Notices {
     /// Everything reported about the lines and stations these routes use, worst first, each message
     /// once. The banner sits among the route cards, each of which says its own worst notice, so
     /// what a card on show already says isn't said again; what only routes further down meet stays.
+    /// What came with one ride (`Leg.reports`) is about that route alone: its card and page say it.
     static func shown(for ranked: JourneyRanker.Ranked) -> [ServiceNotice] {
-        var all = (ranked.top + ranked.more).flatMap(\.journey.notices)
+        var all = (ranked.top + ranked.more).flatMap { option in
+            let reported = Set(option.journey.legs.flatMap { $0.reports ?? [] }.map(\.detail))
+            return option.journey.notices.filter { $0.severity != .minor || !reported.contains($0.detail) }
+        }
         #if DEBUG
         if Demo.addsNotices, !ranked.top.isEmpty { all += Demo.notices }
         #endif
@@ -160,10 +164,13 @@ struct NoticeList: View {
                 row(notice)
             }
             Divider().padding(.leading, 40)
-            Button("Hide notices") { withAnimation(.snappy) { showAll = false } }
-                .font(.footnote.weight(.semibold))
-                .padding(.leading, 40)
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            Button { withAnimation(.snappy) { showAll = false } } label: {
+                Text("Hide notices")
+                    .font(.footnote.weight(.semibold))
+                    .padding(.leading, 40)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(.rect)
+            }
         }
         .padding(.vertical, 4)
         .surface()
@@ -313,7 +320,7 @@ struct AlertLine: View {
                 Spacer(minLength: 0)
             }
             .multilineTextAlignment(.leading)
-            .contentShape(.rect)
+            .tapRoom(vertical: 10)
         }
         .buttonStyle(.plain)
         .accessibilityHint(expanded ? "" : "Shows the full message")

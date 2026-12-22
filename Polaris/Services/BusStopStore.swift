@@ -108,13 +108,14 @@ final class BusStopStore {
                 idx += 1
                 continue
             }
-            guard budget.take(appKey: appKey, now: dispatchNow) else {
+            // Pins are only the map filling in: they leave room for the live buses someone asks for.
+            guard budget.take(appKey: appKey, now: dispatchNow, leavingReserve: true) else {
                 if pendingPublish > 0 {
                     version += 1
                     pendingPublish = 0
                 }
                 guard resumeWhenBudgetFrees else { break }
-                let delay = budget.nextAvailableDelay(appKey: appKey, now: dispatchNow)
+                let delay = budget.nextAvailableDelay(appKey: appKey, now: dispatchNow, leavingReserve: true)
                 guard delay > 0 else { break }
                 do {
                     try await sleep(delay)

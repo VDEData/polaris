@@ -98,6 +98,15 @@ struct Leg: Codable, Hashable, Sendable, Identifiable {
         var end: Coordinate? = nil
     }
 
+    /// Something its source said about this ride in the journey itself, in the operator's words.
+    struct Report: Codable, Hashable, Sendable {
+        /// "Planned work on the 73", "Planned work at Bank".
+        var title: String
+        var detail: String
+        /// About its line, rather than a stop on the way.
+        var isLine: Bool
+    }
+
     var id = UUID()
     var mode: LegMode
     /// "Northern", "25", "Thameslink". Nil for walking.
@@ -118,6 +127,8 @@ struct Leg: Codable, Hashable, Sendable, Identifiable {
     var intermediateStops: [String] = []
     /// Other acceptable lines for this same leg (optional so older saved trips decode cleanly).
     var alternativeLines: [AlternativeLine]? = nil
+    /// What was said about this ride (optional, as `alternativeLines`).
+    var reports: [Report]? = nil
 
     /// All acceptable line names for this leg: primary first, then deduplicated alternatives.
     var allLines: [String] {
