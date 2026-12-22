@@ -210,6 +210,9 @@ final class LiveTrip {
     private var catchingUp = false
     /// Resumed with no fix yet: since when Go has waited for the first one, to catch up by it.
     private var awaitingFix: Date?
+    /// Started on a leg past the first by the clock alone, with nothing said or seen yet: the first
+    /// good fix may show you still back on the walk (`stepBackIfStillWalking`).
+    private var startUnchecked = false
     private var lookedForFix = false
     /// Resumed: no re-plan is asked while the boards are still coming in (what they change is
     /// the restore's doing, not an event), for up to a minute.
@@ -302,6 +305,7 @@ final class LiveTrip {
             legIndex = TripProgress.initialLeg(journey, now: now)
         }
         timeline = .plan(saved?.journey ?? journey)
+        startUnchecked = saved == nil && legIndex > 0
         retime()
         self.activeAnchorETA = eta
         // Started (or picked up) at a stop: watch the planned departure, or the next service if the
@@ -736,6 +740,7 @@ final class LiveTrip {
 
     func take(_ step: Step) {
         now = clock()
+        startUnchecked = false
         switch step {
         case .boarded(let ride):
             guard let index = journey.legs.firstIndex(where: { $0.id == ride.id }) else { return }
@@ -885,6 +890,40 @@ final class LiveTrip {
             return fix.coordinate.distance(to: end) < near
         }) else { return }
         moveTo(min(reached + 1, journey.legs.count - 1), publish: false)
+    }
+
+    /// How long after Go starts a first fix can still move it back, and how near a walk's path or
+    /// start says you're on that walk (a home's pin sits off its street).
+    static let startCheckWindow: TimeInterval = 120
+    static let onWalkDistance: Double = 100
+
+    /// Go pressed a few minutes late, still at home: the clock alone put you at the stop, or further
+    /// on. There's no fix yet when Go starts, so the first good one decides, once: near an earlier
+    /// walk, and not at a later ride's stop or on its way, you're still on that walk. Anywhere else,
+    /// or with no fix (underground), the clock's answer stands.
+    private func stepBackIfStillWalking() {
+        guard startUnchecked, !catchingUp else { return }
+        guard log.boardings.isEmpty, now.timeIntervalSince(log.began) <= Self.startCheckWindow else {
+            startUnchecked = false
+            return
+        }
+        guard let fix = fixSource(), now.timeIntervalSince(fix.at) <= Self.rideFixMaxAge, (fix.accuracy ?? 0) <= 65 else { return }
+        startUnchecked = false
+        let here = fix.coordinate
+        let isNear = { (leg: Leg, distance: Double) in
+            (PathProgress.locate(here, on: leg.path)?.distanceFromPath ?? .infinity) <= distance
+        }
+        guard let walk = journey.legs.indices.prefix(legIndex).last(where: { index in
+            let leg = journey.legs[index]
+            return !leg.mode.isTransit && (isNear(leg, Self.onWalkDistance)
+                || (leg.start.map { here.distance(to: $0) <= Self.onWalkDistance } ?? false))
+        }) else { return }
+        let further = journey.legs[(walk + 1)...legIndex].contains { leg in
+            guard leg.mode.isTransit else { return isNear(leg, Self.onWalkDistance) }
+            return isNear(leg, BoardingDetector.onLineDistance(for: leg.mode))
+                || (leg.start.map { here.distance(to: $0) < TripProgress.atStartDistance(for: leg) } ?? false)
+        }
+        if !further { moveTo(walk, publish: false) }
     }
 
     /// Notices when the departure you were at the stop for leaves with no sign you're on it. The
@@ -1124,6 +1163,7 @@ final class LiveTrip {
     func select(_ index: Int) {
         guard !arrived, !abandoned, journey.legs.indices.contains(index), index != legIndex else { return }
         now = clock()
+        startUnchecked = false
         let target = journey.legs[index]
         let label = target.mode.isTransit ? "Jumped to \(GoWords.service(activeLeg(at: index)))" : "Jumped to walk"
         captureUndo(label)
@@ -1175,6 +1215,8 @@ final class LiveTrip {
         // Long background suspension gap (> 90 s): preserve scheduled end times for rides that
         // finished while suspended, just like a relaunch catch-up.
         let resumingGap = !catchingUp && (previousRefresh.map { now.timeIntervalSince($0) > 90 } ?? false)
+
+        stepBackIfStillWalking()
 
         // Already aboard (an earlier bus, crawling London bus, or Go started on it): catch up to that ride.
         // While confidently boarded mid-ride with accurate GPS, only scan ahead once near the alighting

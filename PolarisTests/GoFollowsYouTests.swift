@@ -465,6 +465,79 @@ struct GoFollowsYouTests {
         #expect(!toTheBus.isChange(at: 1))
     }
 
+    // MARK: Go pressed late
+
+    /// The bus journey (walk to B by 10:05, the 25 at 10:07 as it's running, then every eight
+    /// minutes) with Go pressed `seconds` after ten, before there's a fix.
+    static func startedLate(_ seconds: TimeInterval) -> (T.Drive, Journey) {
+        let journey = T.busJourney(startingAt: T.t0)
+        let board = GoBusTests.board([GoBusTests.bus("tfl-X", at: 420), GoBusTests.bus("tfl-Y", at: 900)], planned: "tfl-X")
+        let drive = T.Drive(journey, at: GoBusTests.after(seconds), boards: [journey.legs[1].id: board], fix: nil)
+        GoBusTests.tick(drive, seconds)
+        return (drive, journey)
+    }
+
+    /// Still at home a minute after the walk should have ended: the clock opens Go at the stop, and
+    /// the first fix puts it back on the walk, saying whether you'll make the bus.
+    @Test func pressedLateAtHomeGivesTheWalk() throws {
+        let (drive, _) = Self.startedLate(330)
+        let trip = drive.trip!
+        #expect(trip.legIndex == 1, "by the clock alone, until there's a fix")
+        GoBusTests.tick(drive, 334, at: T.a)
+        #expect(trip.legIndex == 0 && trip.phase == .walking)
+        #expect(Self.headline(trip) == "Walk to B")
+        #expect(trip.card?.title.hasPrefix("At this pace you'll miss the \(GoBusTests.after(420).clock) 25") == true)
+        #expect(trip.gone == nil)
+        // It goes, and the next is the one to walk for: no question about a bus you were never at.
+        GoBusTests.tick(drive, 485, at: T.a)
+        #expect(trip.legIndex == 0 && trip.gone == nil)
+        #expect(trip.nextRideDeparture == GoBusTests.after(900))
+    }
+
+    /// Later still, the clock is on the last walk: from home, it's the first one.
+    @Test func pressedVeryLateAtHomeGivesTheFirstWalk() {
+        let (drive, _) = Self.startedLate(950)
+        #expect(drive.trip.legIndex == 2)
+        GoBusTests.tick(drive, 954, at: T.a)
+        #expect(drive.trip.legIndex == 0)
+    }
+
+    /// Only from home: at the stop, along the bus's road, somewhere else altogether, or with a fix
+    /// too rough to say, Go stays where the clock put it.
+    @Test func pressedLateElsewhereStaysPut() {
+        let elsewhere = Coordinate(latitude: T.a.latitude + 0.01, longitude: T.a.longitude)
+        for place in [T.b, T.alongRide(600), elsewhere] {
+            let (drive, _) = Self.startedLate(330)
+            GoBusTests.tick(drive, 334, at: place)
+            #expect(drive.trip.legIndex == 1)
+            // The first good fix has had its say.
+            GoBusTests.tick(drive, 340, at: T.a)
+            #expect(drive.trip.legIndex == 1)
+        }
+        let (rough, _) = Self.startedLate(330)
+        rough.clock = GoBusTests.after(334)
+        rough.fix = LiveTrip.Fix(coordinate: T.a, at: rough.clock, accuracy: 90)
+        rough.trip.refresh()
+        #expect(rough.trip.legIndex == 1)
+        GoBusTests.tick(rough, 338, at: T.a)
+        #expect(rough.trip.legIndex == 0, "the first good one decides")
+    }
+
+    /// Nor once you've said where you are, or minutes later.
+    @Test func whatYouSaidOutlastsTheFirstFix() {
+        let (tapped, journey) = Self.startedLate(330)
+        tapped.trip.take(.boarded(journey.legs[1]))
+        GoBusTests.tick(tapped, 334, at: T.a)
+        #expect(tapped.trip.legIndex == 1 && tapped.trip.boarded)
+        let (chosen, _) = Self.startedLate(950)
+        chosen.trip.select(1)
+        GoBusTests.tick(chosen, 954, at: T.a)
+        #expect(chosen.trip.legIndex == 1)
+        let (later, _) = Self.startedLate(330)
+        GoBusTests.tick(later, 460, at: T.a)
+        #expect(later.trip.legIndex == 1)
+    }
+
     // MARK: Arrived
 
     /// At One Canada Square: arrived, said once, with Done. Nothing more is alerted, and the Lock
