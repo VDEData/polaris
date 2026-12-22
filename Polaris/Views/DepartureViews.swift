@@ -63,6 +63,12 @@ struct BoardSheet: View {
         }
         // During Go the map is following you.
         .onAppear { if trip == nil { scene.showBoarding(leg) } }
+        // Opened out wide, this page is the panel beside its route.
+        .onChange(of: router.isPane) { _, isPane in
+            guard isPane, paneClose == nil, case .board? = router.path.last else { return }
+            router.boardForPanel = leg
+            router.path.removeLast()
+        }
     }
 
     /// What every departure listed has in common is said once, over the list, and left off its rows.

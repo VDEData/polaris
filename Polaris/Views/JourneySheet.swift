@@ -129,6 +129,8 @@ struct JourneySheet: View {
         }
         .onAppear {
             showRoute()
+            if let leg = router.boardForPanel, router.isPane { boardLeg = leg }
+            router.boardForPanel = nil
             #if DEBUG
             if Demo.startsTrip || Demo.offline, !didDemo, router.trip == nil {
                 didDemo = true
@@ -145,12 +147,6 @@ struct JourneySheet: View {
             guard notWide, let leg = boardLeg else { return }
             boardLeg = nil
             router.path.append(.board(leg, of: journey, leaving: query.time))
-        }
-        // Opened out again, that page is the panel beside the route.
-        .onChange(of: router.isPane) { _, isPane in
-            guard isPane, case .board(let leg, let of, _)? = router.path.last, of.id == journey.id else { return }
-            router.path.removeLast()
-            boardLeg = leg
         }
         // The panel closed: the map goes back from that stop to the route.
         .onChange(of: boardLeg == nil) { _, closed in if closed, trip == nil { showRoute() } }

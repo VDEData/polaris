@@ -88,6 +88,9 @@ final class Router {
     var isPane: Bool { foldX != nil && detent != Self.low }
     /// What the sheet rested at before it became a pane, to go back to when the phone folds.
     private var foldedDetent: PresentationDetent?
+    /// A ride's departures open as a page as the phone was opened out: the route's page, back in
+    /// front, shows them on the map half instead.
+    @ObservationIgnored var boardForPanel: Leg?
     /// On the map half, wide open: a board, filters or a time. One at a time.
     private(set) var panel: PaneItem?
     /// Pages laid over the pane, wide open, where a phone opens a second sheet: search,
