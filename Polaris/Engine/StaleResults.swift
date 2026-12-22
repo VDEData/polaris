@@ -94,36 +94,6 @@ enum StaleResults {
         }
     }
 
-    /// The board a card shows for `ride`, the first ride of the departure it leads with: its own
-    /// once loaded, or else one loaded for another of the card's departures (`rides`), pointed at
-    /// this train (`board(_:pointedAt:)`), the nearest in time first. A card the clock moves on
-    /// keeps a board this way without anything being fetched for it.
-    static func boardState(for ride: Leg, among rides: [Leg],
-                           lookup: (Leg) -> Loadable<DepartureBoard>?) -> Loadable<DepartureBoard>? {
-        let own = lookup(ride)
-        if own?.value != nil { return own }
-        let borrowed = rides.filter { $0.id != ride.id }
-            .sorted { abs($0.departure.timeIntervalSince(ride.departure)) < abs($1.departure.timeIntervalSince(ride.departure)) }
-            .compactMap { lookup($0)?.value }.first
-        return borrowed.map { .loaded(board($0, pointedAt: ride)) } ?? own
-    }
-
-    /// A board loaded for a card's first ride, pointed at another departure of that ride: the
-    /// train a card leads with once its own has gone, matched as the board matched the first (the
-    /// same line, within 150 s). Nothing is fetched for it; a train past what the board holds
-    /// leaves it with none marked.
-    static func board(_ board: DepartureBoard, pointedAt leg: Leg) -> DepartureBoard {
-        let line = leg.line.map(Journey.normalise)
-        let match = board.departures
-            .filter { line == nil || Journey.normalise($0.line) == line }
-            .map { ($0, min(abs($0.scheduled.timeIntervalSince(leg.departure)), abs($0.expected.timeIntervalSince(leg.departure)))) }
-            .filter { $0.1 <= 150 }
-            .min { $0.1 < $1.1 }?.0
-        var pointed = board
-        pointed.plannedID = match?.id
-        return pointed
-    }
-
     /// Why the list is out of date, or nil while it still holds. Never true just after a search:
     /// a best route already gone when found, or no fix at the time, would bring the bar back after
     /// its own tap.
@@ -160,6 +130,30 @@ enum StaleResults {
         case .leadGone(let at): "The best route was due to leave at \(at.clock)"
         case .old(let minutes): "Found \(minutes) min ago"
         case .moved: "You've moved since these were found"
+        }
+    }
+}
+
+extension RouteOption {
+    /// The same card with its route at its live times.
+    func moved(to live: Journey) -> RouteOption {
+        var option = self
+        option.journey = live
+        option.otherDepartures = otherDepartures.filter { $0 > live.departure }
+        return option
+    }
+
+    /// Each card's "+N min" against the soonest there of those you can still take, as the cards now
+    /// stand, between the clock times they show. The order of the list doesn't change under your finger.
+    static func compared(_ options: [RouteOption], now: Date) -> [RouteOption] {
+        let isOpen = { (option: RouteOption) in !option.journey.isBlocked && !StaleResults.isGone(option.journey, now: now) }
+        guard let soonest = options.filter(isOpen).map(\.journey.arrival).min() else { return options }
+        return options.map { option in
+            guard !option.journey.isBlocked else { return option }
+            var option = option
+            guard isOpen(option) else { option.minutesLater = 0; return option }
+            option.minutesLater = max(0, JourneyRanker.minute(option.journey.arrival) - JourneyRanker.minute(soonest))
+            return option
         }
     }
 }

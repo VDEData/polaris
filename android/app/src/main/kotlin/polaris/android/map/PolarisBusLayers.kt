@@ -9,6 +9,8 @@ import android.graphics.Path
 import android.graphics.PointF
 import android.graphics.RectF
 import android.graphics.Typeface
+import androidx.compose.ui.graphics.Color as ComposeColor
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.toArgb
 import androidx.core.content.ContextCompat
 import kotlinx.serialization.json.JsonArray
@@ -35,6 +37,7 @@ import polaris.engine.BusStopVisibility
 import polaris.engine.Coordinate
 import polaris.engine.LiveBusStore
 import polaris.engine.distance
+import polaris.engine.Strip
 import java.time.Instant
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -105,6 +108,13 @@ internal object PolarisBusLayers {
 
     private const val BUS_RED_DAY = 0xFFDC241F.toInt()
     private const val BUS_RED_NIGHT = 0xFFEF4444.toInt()
+    /** How far a bus's colour fades to the map's paper once TfL has gone quiet. */
+    private const val STALE_FADE = 0.45f
+    private const val ETA_TEXT_DP = 10.5f
+    /** How far below a bus's middle its minutes start, in lines of them, by [etaClearanceTier]. */
+    private val ETA_OFFSETS = floatArrayOf(1.45f, 2.05f, 2.65f)
+    /** The height of the minutes, in lines of them: over a bus they end where they'd have started under it. */
+    private const val ETA_LINE = 1.2f
     private const val GROUP_STOPS = "stops"
     private const val GROUP_BUSES = "buses"
     private const val GROUP_SHARED = "shared"
@@ -134,7 +144,8 @@ internal object PolarisBusLayers {
      * - Approach corridors sit below `polaris-casing` so journey lines stay crisp on top.
      * - Bus stop pins sit below `polaris-stop` so journey boarding/alighting markers and the
      *   destination star are never covered by muted stops.
-     * - Live moving buses (rotated chevron + route pill + native GPU ETA label) sit at the top.
+     * - Live moving buses (rotated chevron + route pill + native GPU ETA label) sit at the top, under
+     *   the destination star only: where you're going is never covered.
      */
     fun install(context: Context, style: Style, cache: StyleImageCache, colors: PolarisColors) {
         val busRed = if (colors.isNight) BUS_RED_NIGHT else BUS_RED_DAY
@@ -153,6 +164,7 @@ internal object PolarisBusLayers {
 
         val belowJourneyLines = if (style.getLayer("polaris-casing") != null) "polaris-casing" else null
         val belowJourneyStops = if (style.getLayer("polaris-stop") != null) "polaris-stop" else null
+        val belowDestination = if (style.getLayer("polaris-destination") != null) "polaris-destination" else null
 
         fun addLayerOrdered(layer: org.maplibre.android.style.layers.Layer, belowId: String?) {
             if (belowId != null) style.addLayerBelow(layer, belowId) else style.addLayer(layer)
@@ -209,8 +221,7 @@ internal object PolarisBusLayers {
             belowJourneyStops,
         )
 
-        // Live moving buses sit on top of everything else.
-        style.addLayer(
+        addLayerOrdered(
             SymbolLayer(BUSES_CHEVRONS_LAYER, BUSES_SOURCE)
                 .withFilter(Expression.eq(Expression.get("hasHeading"), Expression.literal(true)))
                 .withProperties(
@@ -220,10 +231,12 @@ internal object PolarisBusLayers {
                     PropertyFactory.iconAllowOverlap(true),
                     PropertyFactory.iconIgnorePlacement(true),
                     PropertyFactory.iconAnchor(Property.ICON_ANCHOR_CENTER),
+                    PropertyFactory.iconOpacity(Expression.get("opacity")),
                     PropertyFactory.symbolSortKey(Expression.get("priority")),
                 ),
+            belowDestination,
         )
-        style.addLayer(
+        addLayerOrdered(
             SymbolLayer(BUSES_PILLS_LAYER, BUSES_SOURCE).withProperties(
                 PropertyFactory.iconImage(Expression.get("icon")),
                 PropertyFactory.iconAllowOverlap(true),
@@ -231,22 +244,21 @@ internal object PolarisBusLayers {
                 PropertyFactory.iconAnchor(Property.ICON_ANCHOR_CENTER),
                 PropertyFactory.symbolSortKey(Expression.get("priority")),
             ),
+            belowDestination,
         )
-        style.addLayer(
+        addLayerOrdered(
             SymbolLayer(BUSES_ETAS_LAYER, BUSES_SOURCE)
                 .withFilter(Expression.neq(Expression.get("eta"), Expression.literal("")))
                 .withProperties(
                     PropertyFactory.textField(Expression.get("eta")),
                     PropertyFactory.textFont(arrayOf("Noto Sans Bold")),
-                    PropertyFactory.textSize(10.5f),
+                    PropertyFactory.textSize(ETA_TEXT_DP),
                     PropertyFactory.textAnchor(Property.TEXT_ANCHOR_TOP),
                     PropertyFactory.textOffset(
-                        Expression.switchCase(
-                            Expression.eq(Expression.get("etaTier"), Expression.literal(2)),
-                            Expression.literal(arrayOf(0f, 2.65f)),
-                            Expression.eq(Expression.get("etaTier"), Expression.literal(1)),
-                            Expression.literal(arrayOf(0f, 2.05f)),
-                            Expression.literal(arrayOf(0f, 1.45f)),
+                        Expression.match(
+                            Expression.toNumber(Expression.get("etaTier")),
+                            Expression.literal(arrayOf(0f, etaOffset(0))),
+                            *ETA_TIERS.map { Expression.stop(it, Expression.literal(arrayOf(0f, etaOffset(it)))) }.toTypedArray(),
                         ),
                     ),
                     PropertyFactory.textColor(if (colors.isNight) Color.WHITE else PolarisColors.Navy.toArgb()),
@@ -256,6 +268,7 @@ internal object PolarisBusLayers {
                     PropertyFactory.textIgnorePlacement(false),
                     PropertyFactory.symbolSortKey(Expression.get("priority")),
                 ),
+            belowDestination,
         )
     }
 
@@ -341,17 +354,22 @@ internal object PolarisBusLayers {
         buses: List<LiveBusStore.DrawnBus>,
         positions: Map<String, Coordinate>,
         now: Instant,
+        degreesPerDp: Double = 0.0,
+        isRoute: Boolean = false,
+        stop: Coordinate? = null,
     ) {
         val source = style.getSourceAs<GeoJsonSource>(BUSES_SOURCE) ?: return
-        if (buses.isEmpty()) {
+        val shown = if (isRoute) clearOfNamed(buses, positions, degreesPerDp) else buses
+        if (shown.isEmpty()) {
             cache.setActive(GROUP_BUSES, emptySet())
             source.setGeoJson(EMPTY_FC)
             return
         }
         val activeKeys = mutableSetOf<String>()
-        val prepared = buses.map { bus ->
+        val prepared = shown.map { bus ->
             val highlighted = bus.isSelected || bus.isYours
-            val key = "lbus:${bus.lineName}:${if (highlighted) 1 else 0}:${if (bus.isSelected) 1 else 0}:${if (colors.isNight) 1 else 0}"
+            val key = if (bus.isDot) "lbusdot:${if (bus.isStale) 1 else 0}:${if (colors.isNight) 1 else 0}"
+            else "lbus:${bus.lineName}:${if (highlighted) 1 else 0}:${if (bus.isSelected) 1 else 0}:${if (bus.isStale) 1 else 0}:${if (colors.isNight) 1 else 0}"
             activeKeys += key
             Triple(bus, highlighted, key)
         }
@@ -359,15 +377,18 @@ internal object PolarisBusLayers {
 
         val features = prepared.map { (bus, highlighted, key) ->
             val coord = positions[bus.id] ?: bus.coordinate
-            val heading = bus.heading?.takeIf { !bus.waiting }
-            val etaLabel = formatEtaLabel(context, bus.etaSeconds(now))
+            val heading = headingShown(bus)
+            val tier = etaTier(coord, heading, stop, degreesPerDp)
+            val etaLabel = if (bus.isDot || !bus.saysDue || minutesCoverYours(bus, shown, positions, degreesPerDp, stop)) "" else formatEtaLabel(context, bus.dueAtBoarding?.let { Strip.minutesLeft(now, it) })
             cache.ensure(style, key) {
-                liveBusPillBitmap(
+                if (bus.isDot) liveBusDotBitmap(context, colors, bus.isStale)
+                else liveBusPillBitmap(
                     context = context,
                     colors = colors,
                     lineName = bus.lineName,
                     highlighted = highlighted,
                     selected = bus.isSelected,
+                    stale = bus.isStale,
                 )
             }
             val priority = when {
@@ -387,12 +408,56 @@ internal object PolarisBusLayers {
                     put("hasHeading", heading != null)
                     put("heading", heading ?: 0.0)
                     put("eta", etaLabel)
-                    put("etaTier", etaClearanceTier(heading))
+                    put("etaTier", tier)
                     put("priority", priority)
+                    // The arrow of a bus shown where it was when TfL went quiet; its pill fades by its fill.
+                    put("opacity", if (bus.isStale) 1f - STALE_FADE else 1f)
                 },
             )
         }
         source.setGeoJson(featureCollection(features))
+    }
+
+    /** A route's buses as they're drawn at this scale ([LiveBusStore.marks]), without any that would cover yours. */
+    internal fun clearOfNamed(buses: List<LiveBusStore.DrawnBus>, positions: Map<String, Coordinate>, degreesPerDp: Double): List<LiveBusStore.DrawnBus> {
+        val marks = LiveBusStore.marks(
+            buses, yours = buses.firstOrNull { it.isYours && !it.isDot }?.id, selected = buses.firstOrNull { it.isSelected }?.id,
+            isWholeRoute = buses.any { it.isDot }, degreesPerDp = degreesPerDp,
+        ) { positions[it.id] ?: it.coordinate }
+        return buses.mapNotNull { bus ->
+            val mark = marks[bus.id] ?: return@mapNotNull null
+            bus.copy(isDot = mark == LiveBusStore.Mark.dot, saysDue = mark == LiveBusStore.Mark.due)
+        }
+    }
+
+    private fun headingShown(bus: LiveBusStore.DrawnBus): Double? = bus.heading?.takeIf { !bus.waiting && !bus.isDot }
+
+    /**
+     * Whether the minutes under this bus would print over the pill of yours, or of the one you tapped:
+     * every bus's minutes are drawn above every pill, and "476" with "3 min" on it says neither.
+     */
+    internal fun minutesCoverYours(
+        bus: LiveBusStore.DrawnBus, buses: List<LiveBusStore.DrawnBus>, positions: Map<String, Coordinate>, degreesPerDp: Double, stop: Coordinate? = null,
+    ): Boolean {
+        if (bus.isYours || bus.isSelected || degreesPerDp <= 0) return false
+        val at = positions[bus.id] ?: bus.coordinate
+        val below = (etaOffset(etaTier(at, headingShown(bus), stop, degreesPerDp)) + ETA_LINE / 2) * ETA_TEXT_DP
+        return buses.any { other ->
+            if (!other.isYours && !other.isSelected) return@any false
+            val pill = positions[other.id] ?: other.coordinate
+            val across = (at.longitude - pill.longitude) * cos(Math.toRadians(pill.latitude)) / degreesPerDp
+            val down = (pill.latitude - at.latitude) / degreesPerDp + below
+            kotlin.math.abs(across) < 42 && kotlin.math.abs(down) < 18
+        }
+    }
+
+    /** The map's scale in the middle of the view, north to south. */
+    fun degreesPerDp(map: MapLibreMap, widthPx: Int, heightPx: Int, density: Float): Double {
+        if (widthPx <= 0 || heightPx <= 0 || density <= 0f) return 0.0
+        val centre = PointF(widthPx / 2f, heightPx / 2f)
+        val north = map.projection.fromScreenLocation(centre).latitude
+        val south = map.projection.fromScreenLocation(PointF(centre.x, centre.y + 100f * density)).latitude
+        return ((north - south) / 100.0).coerceAtLeast(0.0)
     }
 
     /** Computes the exact uncovered [BusStopVisibility.VisibleRegion] in dp, clear of sheets and side cards. */
@@ -507,6 +572,20 @@ internal object PolarisBusLayers {
         }
     }
 
+    /**
+     * Where a bus's minutes go: under it, clear of its arrow, or from [ETA_ABOVE] over it, where its
+     * stop (and you, waiting there) would be on top of them.
+     */
+    internal fun etaTier(at: Coordinate, heading: Double?, stop: Coordinate?, degreesPerDp: Double): Int =
+        if (stop != null && LiveBusStore.isMinutesPlace(at, stop, degreesPerDp)) ETA_ABOVE + etaClearanceTier(heading?.plus(180.0))
+        else etaClearanceTier(heading)
+
+    /** Where a bus's minutes start from its middle, down, in lines of them. */
+    internal fun etaOffset(tier: Int): Float = if (tier < ETA_ABOVE) ETA_OFFSETS[tier] else -(ETA_OFFSETS[tier - ETA_ABOVE] + ETA_LINE)
+
+    internal const val ETA_ABOVE = 3
+    internal val ETA_TIERS = 0..5
+
     /** Linearly interpolates bus positions between ticks (teleporting across large jumps > 400 m). */
     fun interpolatePositions(
         previous: Map<String, Coordinate>,
@@ -531,9 +610,9 @@ internal object PolarisBusLayers {
         }
     }
 
-    private fun formatEtaLabel(context: Context, seconds: Double?): String {
-        seconds ?: return ""
-        val mins = (seconds / 60.0).roundToInt()
+    /** Whole minutes left, as the page and its list count them. */
+    private fun formatEtaLabel(context: Context, mins: Int?): String {
+        mins ?: return ""
         return when {
             mins <= 0 -> context.getString(R.string.bus_stop_due)
             mins <= 59 -> context.getString(R.string.bus_stop_minutes, mins.toString())
@@ -660,13 +739,32 @@ internal object PolarisBusLayers {
         return bitmap
     }
 
-    /** Compact route pill `[🚌 380]` cached per line only (no heading or ETA baked in). */
+    /**
+     * Compact route pill `[🚌 380]` cached per line only (no heading or ETA baked in). A stale one
+     * is paler but still solid, so the road under it never runs through its number.
+     */
+    private fun liveBusDotBitmap(context: Context, colors: PolarisColors, stale: Boolean): Bitmap {
+        val d = context.resources.displayMetrics.density
+        val size = (18f * d).roundToInt()
+        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        val centre = size / 2f
+        val red = if (colors.isNight) BUS_RED_NIGHT else BUS_RED_DAY
+        fun disc(radius: Float, fill: Int, down: Float = 0f) =
+            canvas.drawCircle(centre, centre + down, radius, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = fill; style = Paint.Style.FILL })
+        disc(7f * d, Color.argb(72, 0, 0, 0), down = d)
+        disc(7f * d, Color.WHITE)
+        disc(5.5f * d, if (stale) lerp(ComposeColor(red), colors.paper, STALE_FADE).toArgb() else red)
+        return bitmap
+    }
+
     private fun liveBusPillBitmap(
         context: Context,
         colors: PolarisColors,
         lineName: String,
         highlighted: Boolean,
         selected: Boolean,
+        stale: Boolean,
     ): Bitmap {
         val d = context.resources.displayMetrics.density
         val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -693,7 +791,7 @@ internal object PolarisBusLayers {
             highlighted -> colors.here.toArgb()
             colors.isNight -> BUS_RED_NIGHT
             else -> BUS_RED_DAY
-        }
+        }.let { if (stale) lerp(ComposeColor(it), colors.paper, STALE_FADE).toArgb() else it }
 
         val rect = RectF(cx - pillW / 2f, cy - pillH / 2f, cx + pillW / 2f, cy + pillH / 2f)
         val corner = pillH / 2f

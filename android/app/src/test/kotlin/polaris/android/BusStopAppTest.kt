@@ -71,6 +71,37 @@ class BusStopAppTest {
         assertEquals(far.latitude, mid["V2"]!!.latitude, 1e-6)
     }
 
+    /** Zoomed out, the dot of the bus behind yours is left out rather than drawn over yours; zoomed in, both show. */
+    @Test fun aDotOnYourBusIsLeftOut() {
+        val stop = Coordinate(51.5300, -0.1200)
+        val behind = Coordinate(51.5290, -0.1200)
+        fun bus(id: String, at: Coordinate, yours: Boolean) = LiveBusStore.DrawnBus(id, "73", "73", at, 0.0, "", null, 2, yours, false, false, isDot = !yours)
+        val buses = listOf(bus("yours", stop, true), bus("behind", behind, false))
+        val at = buses.associate { it.id to it.coordinate }
+        assertEquals(listOf("yours"), PolarisBusLayers.clearOfNamed(buses, at, 0.0001).map { it.id })
+        assertEquals(listOf("yours", "behind"), PolarisBusLayers.clearOfNamed(buses, at, 0.00001).map { it.id })
+        assertEquals(2, PolarisBusLayers.clearOfNamed(buses.map { it.copy(isDot = true) }, at, 0.0001).size, "with none named every dot shows")
+        // Close in on the stop, the one behind is its line alone: only yours says when it's due.
+        val close = PolarisBusLayers.clearOfNamed(buses.map { it.copy(isDot = false) }, at, 0.00001)
+        assertEquals(listOf(true to false, false to false), close.map { it.saysDue to it.isDot })
+    }
+
+    /** The minutes under a bus just up the road from yours would print over your bus's number: they wait until there is room. */
+    @Test fun anotherBussMinutesNeverCoverYourBus() {
+        val yours = LiveBusStore.DrawnBus("yours", "476", "476", Coordinate(51.5300, -0.1200), 0.0, "", null, 2, true, false, false)
+        fun next(up: Double, across: Double, heading: Double? = null) =
+            yours.copy(id = "next", coordinate = Coordinate(51.5300 + up * 0.0001, -0.1200 + across * 0.00016), isYours = false, heading = heading)
+        fun covers(bus: LiveBusStore.DrawnBus, scale: Double = 0.0001) = PolarisBusLayers.minutesCoverYours(bus, listOf(bus, yours), emptyMap(), scale)
+        assertTrue(covers(next(up = 20.0, across = 25.0)))
+        assertTrue(!covers(next(up = 20.0, across = 60.0)), "beside it")
+        assertTrue(!covers(next(up = -20.0, across = 0.0)), "below it")
+        assertTrue(!covers(next(up = 45.0, across = 0.0)), "well above it")
+        assertTrue(covers(next(up = 35.0, across = 0.0, heading = 180.0)), "lower still under an arrow pointing down")
+        assertTrue(!covers(next(up = 20.0, across = 25.0), scale = 0.00001), "zoomed in there is room for both")
+        assertTrue(!covers(next(up = 20.0, across = 25.0).copy(isSelected = true)), "the one you tapped keeps its own")
+        assertTrue(!covers(yours))
+    }
+
     @Test fun imageLruCacheProtectsActiveStopImagesAcross300BusUpdates() {
         val tracker = ImageLruTracker(maxEntries = 32)
         val activeStops = setOf("bstop:K:1:0:1", "bstop:M:0:0:1", "bstop::0:0:1")
@@ -90,6 +121,20 @@ class BusStopAppTest {
             assertFalse(k in evictedAll, "active stop image $k must never be evicted")
         }
         assertTrue(tracker.size <= 32, "cache size must stay bounded, was ${tracker.size}")
+    }
+
+    /** A bus just short of its stop says when it's due over itself: the stop's ring and your dot are under it. */
+    @Test fun aBusesMinutesGoOverItWhereItsStopIsUnderIt() {
+        val stop = Coordinate(51.53, -0.12)
+        val scale = 0.0001
+        fun tier(up: Double, heading: Double?, at: Coordinate? = stop) = PolarisBusLayers.etaTier(Coordinate(51.53 + up * scale, -0.12), heading, at, scale)
+        assertEquals(PolarisBusLayers.ETA_ABOVE, tier(25.0, 180.0), "coming down the map, its arrow is under it")
+        assertEquals(PolarisBusLayers.ETA_ABOVE + 2, tier(0.0, 0.0), "clear of an arrow that points up")
+        assertEquals(2, tier(80.0, 180.0))
+        assertEquals(2, tier(25.0, 180.0, at = null), "a stop's own map keeps them under")
+        // The same gap over the pill as under it.
+        assertEquals(-(PolarisBusLayers.etaOffset(0) + 1.2f), PolarisBusLayers.etaOffset(PolarisBusLayers.ETA_ABOVE))
+        assertEquals(6, PolarisBusLayers.ETA_TIERS.map(PolarisBusLayers::etaOffset).distinct().size)
     }
 
     @Test fun etaClearanceTierClearsSouthboundHeadingChevron() {

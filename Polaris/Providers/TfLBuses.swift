@@ -161,7 +161,7 @@ enum TfLBuses {
             let stops = sequence.stopPoint.compactMap { stop -> Route.Stop? in
                 guard let lat = stop.lat, let lon = stop.lon else { return nil }
                 // Bus stop names are already as the flag says ("Stratford City Bus Station").
-                return Route.Stop(id: stop.id, name: stop.name.trimmingCharacters(in: .whitespaces),
+                return Route.Stop(id: stop.id, name: StopName.tidy(stop.name),
                                   letter: stop.stopLetter.flatMap { $0.isEmpty || $0.hasPrefix("->") ? nil : $0 },
                                   coordinate: Coordinate(latitude: lat, longitude: lon))
             }

@@ -115,6 +115,43 @@ class TripRestoreTest {
         assertNull(scratch.store.load())
     }
 
+    /**
+     * A trip saved by the version before this one, word for word, picks and all: it opens as it was
+     * saved, going for the same bus.
+     */
+    @Test fun aTripSavedByTheVersionBeforeStillOpens() = runTest {
+        val without = """
+            {"version":1,"journey":{"id":"journey","departure":1800000060000,"arrival":1800001200000,"legs":[
+            {"id":"walk","mode":"walk","from":"Home","to":"Stop A","departure":1800000060000,"arrival":1800000360000,"path":[51.49,0.06,51.491,0.065],"realtime":false,"calls":[],"alternatives":[],"reports":[]},
+            {"id":"bus","mode":"bus","line":"244","headsign":"Abbey Wood","from":"Stop A","to":"Abbey Wood","departure":1800000360000,"arrival":1800001080000,"path":[51.491,0.065,51.491,0.085],"realtime":false,"calls":[],"alternatives":[],"reports":[]},
+            {"id":"on","mode":"walk","from":"Abbey Wood","to":"Work","departure":1800001080000,"arrival":1800001200000,"path":[51.491,0.085,51.49,0.06],"realtime":false,"calls":[],"alternatives":[],"reports":[]}],"sources":[],"disrupted":false,"notices":[]},
+            "query":{"origin":{"id":"cd862e81-a14f-44b8-aa0d-01eaf719a821","name":"Home","coordinate":{"latitude":51.49,"longitude":0.06},"isCurrentLocation":false},"destination":{"id":"abfae385-69c4-488b-b703-2a815519ff30","name":"Work","coordinate":{"latitude":51.491,"longitude":0.085},"isCurrentLocation":false},"time":"now"},
+            "legIndex":0,"began":1800000000000,"boardings":[],"ended":[],"watch":{"searches":0,"failures":0,"google":0,"settled":[]},"checkedWaits":[],"arrival":1800001740000,
+            "picks":[],"nudged":[]}
+        """
+        val with = without.replace(""""picks":[]""", """
+            "waitingFor":{"leg":1,"departure":1800000900000,"service":{"id":"tfl-B","line":"244","mode":"bus","headsign":"Abbey Wood","stop":"Stop A","lat":51.491,"lon":0.065,"scheduled":1800000900000,"expected":1800000900000,"realtime":true,"cancelled":false,"there":1800001620000}},
+            "picks":[{"ride":"bus","departure":{"id":"tfl-B","line":"244","mode":"bus","headsign":"Abbey Wood","stop":"Stop A","lat":51.491,"lon":0.065,"scheduled":1800000900000,"expected":1800000900000,"realtime":true,"cancelled":false,"there":1800001620000},"byYou":true,"seen":1800000000000}]
+        """)
+        val plain = assertNotNull(SavedTrip.decode(without))
+        assertEquals(emptyMap(), plain.picks)
+        assertEquals(PlannedTripFixture.bus(), plain.journey)
+        val saved = assertNotNull(SavedTrip.decode(with))
+        val tapped = PlannedTripFixture.departure("tfl-B", at = 15)
+        assertEquals(mapOf("bus" to DeparturePick(tapped, byYou = true, seen = PlannedTripFixture.t0)), saved.picks)
+        assertEquals(Waited(1, PlannedTripFixture.at(15), tapped), saved.waitingFor)
+        // Picked up again with no signal, and with a board that has missed your bus out.
+        val others = PlannedTripFixture.board(listOf(PlannedTripFixture.departure("tfl-A", at = 9)), planned = "tfl-A")
+        for (board in listOf(null, others)) {
+            val trip = LiveTrip(saved.journey, saved.query, this, { PlannedTripFixture.t0 }, { null }, { board }, {}, RecordedAlerts(), isOnline = { false }, saved = saved)
+            trip.catchUp()
+            assertEquals("tfl-B", trip.timeline.steps[1].service?.id)
+        }
+        val fresh = LiveTrip(plain.journey, plain.query, this, { PlannedTripFixture.t0 }, { null }, { others }, {}, RecordedAlerts(), isOnline = { false }, saved = plain)
+        fresh.catchUp()
+        assertEquals("tfl-A", fresh.timeline.steps[1].service?.id)
+    }
+
     /** Saved when something happens (a boarding), not on every tick. */
     @Test fun savesOnEventsNotTicks() = runTest {
         withStore { scratch ->
@@ -488,6 +525,68 @@ class TripRestoreTest {
         assertEquals(saved.journey.legs[saved.legIndex].arrival, departure.arrivalThere)
         assertEquals(saved.log.began, back.log.began)
         assertNull(SavedTrip.decode("{not json"))
+    }
+
+    /** Saying you missed it is kept, and a fix that then shows you moving is the next one, not the one you missed. */
+    @Test fun explicitMissSurvivesSaveAndIsRespectedByAutoBoarding() = runTest {
+        val journey = Go.bakerloo
+        val drive = Drive(this, journey, at("06:38:00"), Go.bakerlooBoards(journey), Go.paddington)
+        drive.tick("06:38:00", Go.paddington)
+        drive.steady("06:42:10")
+        val trip = drive.trip
+        trip.missedIt()
+        assertTrue(trip.saidMissed && trip.missedRide)
+        val back = assertNotNull(SavedTrip.decode(SavedTrip.encode(trip.saved)))
+        assertEquals(trip.gone, back.gone)
+        assertEquals(trip.missedSaid, back.missedSaid)
+        val line = journey.legs[1].path
+        for (i in 0..4) drive.see(at("06:42:20").plusSeconds(i * 3L), PathProgress.point(130.0 + i * 28, line)!!, 9.0)
+        assertTrue(trip.boarded)
+        assertEquals(at("06:44:00"), trip.yourDeparture?.scheduled)
+    }
+
+    @Test fun gpsConfirmedMissSurvivesSaveAndRelaunchWithoutReAsking() = runTest {
+        val journey = Go.bakerloo
+        val drive = Drive(this, journey, at("06:38:00"), Go.bakerlooBoards(journey), Go.paddington)
+        drive.tick("06:38:00", Go.paddington)
+        drive.steady("06:42:20")
+        drive.tick("06:42:20", Go.paddington)
+        assertTrue(drive.trip.missedRide && drive.trip.missedSeenFor != null)
+        // Opened again a little way from the stop.
+        val back = assertNotNull(SavedTrip.decode(SavedTrip.encode(drive.trip.saved)))
+        val again = Drive(this, journey, at("06:43:00"), Go.bakerlooBoards(journey), null, saved = back,
+            savedFix = LiveTrip.Fix(PathProgress.point(260.0, journey.legs[1].path)!!, at("06:43:00")))
+        again.trip.catchUp()
+        assertTrue(again.trip.missedRide)
+        assertNull(again.trip.asking)
+    }
+
+    /** Asked about, then the phone lets Polaris go: opened again, it's still the same question about the same train. */
+    @Test fun theQuestionSurvivesARelaunch() = runTest {
+        val journey = Go.bakerloo
+        val drive = Drive(this, journey, at("06:38:00"), Go.bakerlooBoards(journey), Go.paddington)
+        drive.steady("06:42:30")
+        assertEquals(at("06:41:00"), drive.trip.asking?.departure)
+        val back = assertNotNull(SavedTrip.decode(SavedTrip.encode(drive.trip.saved)))
+        val again = Drive(this, journey, at("06:47:00"), Go.bakerlooBoards(journey), null, saved = back)
+        again.start()
+        again.tick("06:47:02")
+        assertEquals(at("06:41:00"), again.trip.asking?.departure)
+        again.trip.take(LiveTrip.Step.Boarded(journey.legs[1]))
+        assertEquals(at("06:41:00"), again.trip.yourDeparture?.expected)
+    }
+
+    /** Polaris let go while you waited, and opened after the train had left: it asks about that one. */
+    @Test fun aTrainThatLeftWhilePolarisWasClosedIsAskedAbout() = runTest {
+        val journey = Go.bakerloo
+        val drive = Drive(this, journey, at("06:38:00"), Go.bakerlooBoards(journey), Go.paddington)
+        drive.tick("06:38:00", Go.paddington)
+        val back = assertNotNull(SavedTrip.decode(SavedTrip.encode(drive.trip.saved)))
+        val again = Drive(this, journey, at("06:45:10"), Go.bakerlooBoards(journey), null, saved = back)
+        again.start()
+        again.tick("06:45:12")
+        assertEquals(1, again.trip.legIndex)
+        assertEquals(at("06:41:00"), again.trip.asking?.departure)
     }
 
     /** A recorded TfL journey (the shared fixture), mid-ride, as Go would save it. */

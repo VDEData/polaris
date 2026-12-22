@@ -46,6 +46,24 @@ class JourneyMapTest {
         for (a in drawing.stops) for (b in drawing.stops) if (a !== b) assertTrue(JourneyMap.metres(a.coordinate, b.coordinate) >= 40)
     }
 
+    /** Where you get on and off, each in its line's colour, as the route's page has them; the star has the destination to itself. */
+    @Test fun everyRideHasARingAtEachEndInItsLinesColour() {
+        val rings = JourneyMap.drawing(journey, night = false).rings
+        assertEquals(listOf("#F3A9BB", "#F3A9BB", "#6950A1", "#6950A1"), rings.map { JourneyMap.hex(it.color) })
+        assertEquals(journey.transitLegs.flatMap { listOf(it.path.first(), it.path.last()) }, rings.map { it.coordinate })
+        val stop = Coordinate(51.4910, 0.0720)
+        val end = Coordinate(51.4900, 0.0690)
+        val bus = Leg(mode = LegMode.bus, line = "380", lineColor = LineColors.color("380", LegMode.bus), fromName = "Carronade Place", toName = "Woolwich Arsenal",
+            departure = Instant.EPOCH, arrival = Instant.EPOCH.plusSeconds(480), path = listOf(stop, end))
+        // From your door to your door: the stop you start at is still a ring, and the one you end at is the star's.
+        val direct = JourneyMap.drawing(journey.copy(legs = listOf(bus)), night = false)
+        assertEquals(listOf(stop to "380"), direct.rings.map { it.coordinate to it.busLine })
+        val points = HTTP.json.parseToJsonElement(JourneyMap.stopsGeoJson(direct)).jsonObject["features"]!!.jsonArray.map { it.jsonObject["properties"]!!.jsonObject }
+        assertEquals(mapOf("origin" to "true", "destination" to "false"), points.associate { it["kind"]!!.jsonPrimitive.content to it["ringed"]!!.jsonPrimitive.content })
+        val ring = HTTP.json.parseToJsonElement(JourneyMap.ringsGeoJson(direct)).jsonObject["features"]!!.jsonArray.single().jsonObject["properties"]!!.jsonObject
+        assertEquals(JourneyMap.hex(bus.lineColor!!), ring["color"]!!.jsonPrimitive.content)
+    }
+
     @Test fun theCameraFitsEveryPointOfTheJourney() {
         val drawing = JourneyMap.drawing(journey, night = false)
         val bounds = assertNotNull(drawing.bounds)
@@ -88,5 +106,20 @@ class JourneyMapTest {
         assertEquals(drawing.lines[1].points.first().longitude, first[0].jsonPrimitive.content.toDouble())
         val stops = HTTP.json.parseToJsonElement(JourneyMap.stopsGeoJson(drawing)).jsonObject["features"]!!.jsonArray
         assertEquals(drawing.stops.map { it.kind.name }, stops.map { it.jsonObject["properties"]!!.jsonObject["kind"]!!.jsonPrimitive.content })
+    }
+
+    /** A route's page makes room for the bus coming to its stop, but not for one across town. */
+    @Test fun theViewWidensForABusNearEnough() {
+        val stop = Coordinate(51.4910, 0.0650)
+        val close = JourneyMap.around(stop)
+        assertEquals(stop.latitude, close.centre.latitude, 1e-9)
+        assertEquals(600.0, JourneyMap.metres(Coordinate(close.south, stop.longitude), Coordinate(close.north, stop.longitude)), 1.0)
+        val coming = Coordinate(51.4910, 0.0500)
+        assertEquals(coming.longitude, close.takingIn(coming).west)
+        assertEquals(close.east, close.takingIn(coming).east)
+        assertEquals(close, close.takingIn(Coordinate(51.4910, 0.0100)))
+        // A longer route has more room to give.
+        val route = JourneyMap.Bounds(51.49, 0.0600, 51.50, 0.1400)
+        assertEquals(0.0200, route.takingIn(Coordinate(51.4910, 0.0200)).west)
     }
 }

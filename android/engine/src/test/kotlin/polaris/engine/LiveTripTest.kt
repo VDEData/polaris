@@ -38,6 +38,21 @@ internal object Go {
             sources = listOf(SourceTag(ProviderID.tfl, "Fastest")))
     }
 
+    /** Walk A→B, the 25 bus B→C (about 1.8 km east), walk C→D. */
+    fun busJourney(t0: Instant = this.t0): Journey {
+        val journey = journey(t0)
+        return journey.copy(legs = journey.legs.mapIndexed { i, leg -> if (i == 1) leg.copy(mode = LegMode.bus, line = "25", platform = null) else leg })
+    }
+
+    /** [metres] east of B, on the bus's road. */
+    fun alongRide(metres: Double) = east(b, metres)
+
+    /** [metres] east of [from]. */
+    fun east(from: Coordinate, metres: Double) = Coordinate(from.latitude, from.longitude + metres / (111_320 * cos(from.latitude * Math.PI / 180)))
+
+    /** [metres] south of [from]. */
+    fun south(from: Coordinate, metres: Double) = Coordinate(from.latitude - metres / 110_540, from.longitude)
+
     // DepartureTests.swift's recorded Northern line from King's Cross.
     val kingsCross = Coordinate(51.5306, -0.1240)
     val bank = Coordinate(51.5133, -0.0886)
@@ -111,6 +126,9 @@ internal class RecordedAlerts : TripAlertScheduling {
     override fun schedule(alerts: List<TripAlert>) { pending = alerts; schedules += 1 }
     override fun cancel() { pending = emptyList() }
     override fun offer(message: ReplanMessage?) { offered = message }
+    /** The ones shown at once, in order. */
+    val immediate = mutableListOf<TripAlert>()
+    override fun notifyNow(alert: TripAlert) { immediate += alert }
     fun time(id: String): Instant? = pending.firstOrNull { it.id == id }?.date
     fun kind(id: String): TripAlert.Kind? = pending.firstOrNull { it.id == id }?.kind
 }
@@ -140,8 +158,12 @@ internal class Drive(
     saved: SavedTrip? = null,
     savedFix: LiveTrip.Fix? = null,
     val store: TripStore? = null,
+    live: LiveRides = LiveRides.None,
+    picks: Map<String, DeparturePick> = emptyMap(),
 ) {
     var clock: Instant = start
+    /** Whether the phone lets Go see where you are. */
+    var locationAllowed = true
     var fix: LiveTrip.Fix? = savedFix ?: fix?.let { LiveTrip.Fix(it, start) }
     var boards: MutableMap<String, DepartureBoard> = boards.toMutableMap()
     val alerts = RecordedAlerts()
@@ -163,6 +185,7 @@ internal class Drive(
             journey = saved?.journey ?: journey, query = saved?.query ?: query, scope = scope,
             clock = { clock }, fixSource = { this.fix }, timetable = { this.boards[it.id] }, loadBoard = { loaded += it.id; onLoad(it) },
             alerts = alerts, search = search, isOnline = { online }, presenter = presenter, store = store, saved = saved,
+            live = live, locationAllowed = { locationAllowed }, picks = picks,
         )
     }
 
@@ -183,13 +206,28 @@ internal class Drive(
         lastLook = clock
     }
 
+    /** The clock moves on to [at], with a fix taken then at [place]. */
+    fun see(at: Instant, place: Coordinate, speed: Double? = null, course: Double? = null, accuracy: Double? = 10.0) {
+        clock = at
+        fix = LiveTrip.Fix(place, at, speed, accuracy, course)
+        refresh()
+    }
+
+    /** The clock moves on to [at] with no fix at all: underground. */
+    fun lose(at: Instant) {
+        clock = at
+        fix = null
+        refresh()
+    }
+
     /**
      * The app's own ticks, a minute apart at most (Android stops them only in the background), from
      * the last look up to [until], the fix unchanged. Swift's tests jump minutes between looks,
      * which Android's [LiveTrip.GAP_SECONDS] rule takes for the app coming back from the background.
      */
-    fun steady(until: String) {
-        val end = Go.at(until)
+    fun steady(until: String) = steady(Go.at(until))
+
+    fun steady(end: Instant) {
         // Never back before the clock (a tap may have moved it on since the last look).
         var t = maxOf((lastLook ?: clock).plusSeconds(60), clock)
         while (t < end) {
@@ -250,6 +288,18 @@ class LiveTripTest {
         val end = route.guidance(150.0)
         assertNull(end.first)
         assertEquals(50.0, end.second)
+    }
+
+    /** With no turns to name, the sign and the sheet say the same walk, whatever length its source gave it. */
+    @Test fun theRestOfTheWalkIsOneFigure() = runTest {
+        val plan = Go.journey()
+        val longer = plan.copy(legs = plan.legs.mapIndexed { i, leg -> if (i == 0) leg.copy(distanceMeters = 420.0) else leg })
+        val drive = Drive(this, longer, Go.t0, emptyMap(), fix = Go.a)
+        drive.start()
+        drive.see(Go.t0.plusSeconds(60), Coordinate((Go.a.latitude * 2 + Go.b.latitude) / 3, (Go.a.longitude * 2 + Go.b.longitude) / 3))
+        val left = assertNotNull(drive.trip.remainingWalk)
+        assertTrue(left > 50 && left < PathProgress.length(longer.legs[0].path), "$left")
+        assertEquals(left, drive.trip.guidance?.second)
     }
 
     @Test fun connectionVerdicts() {
@@ -393,16 +443,70 @@ class LiveTripTest {
         assertTrue(miss.copy(cost = 30, costIsFloor = true, losesConnection = false).isCostly)
     }
 
-    // Already aboard
+    /**
+     * The times beside yours say what each does to the whole trip, as the card's advice does and as
+     * the route's page did before Go: not just when it reaches the change.
+     */
+    @Test fun theOtherDeparturesAreComparedOverTheWholeTrip() = runTest {
+        val journey = Go.bakerloo
+        val first = journey.legs[1]
+        val second = journey.legs[3]
+        val drive = Drive(this, journey, at("06:36:00"), Go.bakerlooBoards(journey), Go.start)
+        val trip = drive.trip
+        drive.tick("06:36:00")
+        // Three minutes later at Baker Street misses the 06:55 Jubilee, and the next is four after it.
+        assertEquals(4, trip.differences(first)["Bakerloo-06:44:00"])
+        assertEquals(8, trip.differences(first)["Bakerloo-06:48:00"])
+        val missed = assertNotNull(trip.ifMissed)
+        assertEquals("Bakerloo-06:44:00", missed.next.id)
+        assertEquals(4, missed.cost)
+        // Yours isn't compared with itself, and one that has gone isn't offered.
+        assertNull(trip.differences(first)["Bakerloo-06:41:00"])
+        assertNull(trip.differences(first)["Bakerloo-06:22:00"])
+        // The train after the change too.
+        assertEquals(4, trip.differences(second)["Jubilee-06:59:00"])
+        assertEquals(at("06:52:00"), trip.ready(second))
 
-    /** Walk A→B, the 25 bus B→C (about 1.8 km east), walk C→D. */
-    private fun busJourney(t0: Instant): Journey {
-        val journey = Go.journey(t0)
-        return journey.copy(legs = journey.legs.mapIndexed { i, leg -> if (i == 1) leg.copy(mode = LegMode.bus, line = "25", platform = null) else leg })
+        // You set off at 06:36, not 06:34, with five minutes to walk; early, it's by what's left too.
+        assertTrue(assertNotNull(trip.ready(first)) <= at("06:41:00"))
+        val sooner = Drive(this, journey, at("06:28:00"), Go.bakerlooBoards(journey), Go.start)
+        val early = sooner.trip
+        sooner.tick("06:28:00")
+        assertTrue(assertNotNull(early.ready(first)) <= at("06:33:00"))
+        assertNotNull(early.differences(first)["Bakerloo-06:34:00"])
+
+        // Taking one moves the comparison to it.
+        trip.pick(assertNotNull(trip.board(first)?.departures?.firstOrNull { it.id == "Bakerloo-06:44:00" }), first)
+        assertEquals(at("07:24:00"), trip.eta)
+        assertEquals(-4, trip.differences(first)["Bakerloo-06:41:00"])
+
+        // On it, there's nothing left to choose.
+        drive.tick("06:44:10", Go.paddington)
+        trip.take(LiveTrip.Step.Boarded(first))
+        assertTrue(trip.differences(first).isEmpty())
+        assertTrue(trip.differences(second).isNotEmpty())
     }
 
-    /** [metres] east of B, on the bus's road. */
-    private fun alongRide(metres: Double) = Coordinate(b.latitude, b.longitude + metres / (111_320 * cos(b.latitude * Math.PI / 180)))
+    /** Past what the later ride's departures cover there's no trip to compare, so it's how long till it leaves. */
+    @Test fun aDepartureWithNoTripToCompareSaysWhenItLeaves() = runTest {
+        val journey = Go.bakerloo
+        val first = journey.legs[1]
+        val boards = Go.bakerlooBoards(journey)
+        boards.computeIfPresent(journey.legs[3].id) { _, board -> board.copy(departures = board.departures.filter { it.expected <= at("06:59:00") }) }
+        val drive = Drive(this, journey, at("06:36:00"), boards, Go.start)
+        drive.tick("06:36:00")
+        val trip = drive.trip
+        val shown = DepartureChoices.make(trip.board(first), first, assertNotNull(trip.ready(first)), trip.now, trip.differences(first), room = 5).choices.associateBy { it.departure.id }
+        assertEquals(DepartureChoices.Caption.Change(4), shown["Bakerloo-06:44:00"]?.caption)
+        val far = assertNotNull(shown["Bakerloo-06:48:00"])
+        assertEquals(DepartureChoices.Caption.In(12), far.caption)
+        assertTrue(far.isWait)
+    }
+
+    // Already aboard
+
+    private fun busJourney(t0: Instant) = Go.busJourney(t0)
+    private fun alongRide(metres: Double) = Go.alongRide(metres)
 
     @Test fun noticesYoureAlreadyOnTheBus() {
         val journey = busJourney(t0)
@@ -824,7 +928,7 @@ class LiveTripTest {
         val busy = Recording { HttpResponse(503, ByteArray(0)) }
         drive(busy)
         val busyGaps = busy.gaps().values.maxBy { it.size }
-        assertTrue(busyGaps.all { it >= DepartureStore.MIN_SECONDS }, "$busyGaps")
+        assertTrue(busyGaps.all { it >= DepartureStore.BUSY_SECONDS }, "$busyGaps")
         assertTrue(busyGaps.size >= 30, "it keeps trying: ${busyGaps.size}")
     }
 

@@ -39,6 +39,20 @@ struct ProviderParsingTests {
         #expect(journeys.contains { $0.transitLegs.map(\.mode) == [.rail, .elizabeth] })
     }
 
+    /// TfL's line for the 73 from King's Cross starts 48 m along the road from stop E: the map's stop, the
+    /// walk's end and the bus's own stop have to be one place.
+    @Test func aBusLineReachesItsStops() {
+        func at(_ latitude: Double, _ longitude: Double) -> Coordinate { .init(latitude: latitude, longitude: longitude) }
+        let stop = at(51.530497, -0.123072), off = at(51.549647, -0.087162)
+        let line = [at(51.530746, -0.122471), at(51.5320, -0.1100), at(51.549624, -0.087024)]
+        #expect(TfLProvider.reaching(line, from: stop, to: off) == [stop] + line)
+        // It ends at the other stop near enough, passes this one, or is nowhere near: as TfL drew it.
+        #expect(TfLProvider.reaching(line, from: at(51.5320, -0.1101), to: nil) == line)
+        #expect(TfLProvider.reaching(line, from: at(51.5250, -0.1300), to: nil) == line)
+        #expect(TfLProvider.reaching(line, from: nil, to: at(51.5500, -0.0865)) == line + [at(51.5500, -0.0865)])
+        #expect(TfLProvider.reaching([], from: stop, to: off).isEmpty)
+    }
+
     @Test func google() throws {
         let query = JourneyQuery(
             origin: Place(name: "King's Cross", coordinate: .init(latitude: 51.5308, longitude: -0.1238)),

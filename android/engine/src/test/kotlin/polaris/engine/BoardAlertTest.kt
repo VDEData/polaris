@@ -38,4 +38,18 @@ class BoardAlertTest {
             assertEquals(1, DepartureProvider.parseBoard(stopTimes(leg, words), leg).alerts.size, leg.fromName)
         }
     }
+
+    /** A closed stop is not the line's status, so TfL's word on the line doesn't hide it. */
+    @Test fun aStopsOwnAlertShowsBesideTheLinesStatus() {
+        val delays = ServiceNotice(title = "Minor delays on the Jubilee", detail = "Train cancellations.",
+            severity = ServiceNotice.Severity.delays, source = ProviderID.tfl, leg = "ride")
+        val board = DepartureBoard("Stop", emptyList(), alerts = listOf(
+            ServiceAlert("Jubilee line: minor delays"), ServiceAlert("Train cancellations"), ServiceAlert("No lift to platform 3"),
+        ))
+        assertEquals("Jubilee line: minor delays", board.alert(emptyList(), "Jubilee")?.header)
+        assertEquals("No lift to platform 3", board.alert(listOf(delays), "Jubilee")?.header)
+        // A bus's number is a word, not any digit in one.
+        val bus = DepartureBoard("Stop", emptyList(), alerts = listOf(ServiceAlert("Stop closed until 17 March")))
+        assertEquals("Stop closed until 17 March", bus.alert(listOf(delays), "7")?.header)
+    }
 }

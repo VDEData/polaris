@@ -10,6 +10,8 @@ struct ResultsSheet: View {
     @Environment(MapScene.self) private var scene
     @Environment(LocationService.self) private var location
     @Environment(DepartureStore.self) private var departures
+    @Environment(TripPlanner.self) private var planner
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var model = SearchModel()
     /// Which trip the routes are for, and whether a newer one is waiting to be searched.
@@ -19,7 +21,6 @@ struct ResultsSheet: View {
     @State private var showMore = false
     /// Options' state: here, so a fold that rebuilds the sheet as a panel keeps it.
     @State private var options: RouteOptionsModel?
-    @State private var showSources = false
     @State private var editing: Edit?
     /// Pages under the top one stay alive; only the top one drives the map.
     @State private var isOnTop = false
@@ -52,7 +53,14 @@ struct ResultsSheet: View {
         // The route that led this trip's last search a few minutes ago keeps the lead while it's
         // still about as good, so the top pick doesn't swap on a small change.
         return JourneyRanker.rank(journeys, arriveBy: query.time.isArriveBy, sort: settings.sortOrder, filter: settings.routeFilter,
-                                  keeping: SearchModel.lastLead(for: query, sort: settings.sortOrder))
+                                  keeping: SearchModel.lastLead(for: query, sort: settings.sortOrder), asOf: startsFrom)
+    }
+
+    /// The soonest you could set off on this list's routes: when it was found, or the later time asked for.
+    private var startsFrom: Date? {
+        guard let found = model.searchedAt else { return nil }
+        if case .departAt(let asked) = run.listed(query).time { return max(found, asked) }
+        return found
     }
 
     init(query: JourneyQuery) {
@@ -80,6 +88,7 @@ struct ResultsSheet: View {
             .animation(.snappy, value: ranked)
         }
         .scrollIndicators(.hidden)
+        .heldUnderBar()
         .navigationTitle("Routes")
         .lowRestBar()
         .navigationBarTitleDisplayMode(.inline)
@@ -115,6 +124,11 @@ struct ResultsSheet: View {
             if RouteOptions.hasPassed(query.time, now: .now) { query.time = .leaveNow } else { await search(again: true) }
         }
         .task(id: query) { await search() }
+        // The first buses of the routes at the top, once they've settled, while the list is in front.
+        .task(id: LiveCards(routes: ranked.top.map(\.journey.id), isShown: isOnTop && scenePhase == .active && !isAsking)) {
+            guard isOnTop, scenePhase == .active, !isAsking else { return }
+            await planner.followFirstBuses(ranked.top.map(\.journey)) { [settings] in settings.tflKey }
+        }
         // A route opened with Options up (the panel stays beside the list on the open Duo): the
         // time chosen applies, as closing Options would.
         .onChange(of: router.path.count) { old, new in
@@ -162,6 +176,11 @@ struct ResultsSheet: View {
         #endif
     }
 
+    private struct LiveCards: Equatable {
+        var routes: [UUID]
+        var isShown: Bool
+    }
+
     /// Searches from where you are now when the trip starts (or ends) at Current
     /// Location: the fix saved with the trip may be from before you moved.
     private func search(again: Bool = false) async {
@@ -179,37 +198,46 @@ struct ResultsSheet: View {
     }
 
     private func list(_ ranked: JourneyRanker.Ranked, reference: Date?, now: Date) -> some View {
-        let stale = staleness(ranked, now: now)
+        let all = cards(ranked.top + ranked.more, now: now)
+        let cards = Array(all.prefix(ranked.top.count)), more = Array(all.dropFirst(ranked.top.count))
+        let gone = isOnTop && scenePhase == .active && !isAsking && !query.time.isArriveBy
+            ? cards.filter { StaleResults.isGone($0.option.journey, now: now) && !$0.planned.isBlocked }.map(\.planned) : []
+        let stale = staleness(lead: cards.first?.option.journey, now: now)
         return VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 8) {
                 if isTight { compactTripEditor } else { tripEditor }
                 optionsRow(now: now)
                 // Out of date: first under the options, above the best route.
                 if let stale { staleBar(stale, now: now) }
-                // While routes fill in, or when a source failed, say so up here.
-                if statusLeads && !model.alreadyThere { statusLine(ranked) }
             }
             if model.alreadyThere { alreadyThereState }
             // The best route first, then what's reported on these lines folded into one row
             // (it opens on a tap), then the rest: the best way is always in the first screenful.
-            if let lead = ranked.top.first { routeCard(lead, isLead: true, now: now) }
+            if let lead = cards.first { routeCard(lead, isLead: true, now: now) }
             let notices = Notices.shown(for: ranked)
             if !notices.isEmpty { NoticeList(notices: notices) }
-            ForEach(ranked.top.dropFirst()) { routeCard($0, isLead: false, now: now) }
+            ForEach(Array(zip(cards, ranked.top).dropFirst()), id: \.1.id) { routeCard($0.0, isLead: false, now: now) }
             appleHintIfQuicker(reference)
-            if !ranked.more.isEmpty { moreSection(ranked.more, now: now) }
+            if !more.isEmpty { moreSection(ranked.more, cards: more, now: now) }
             if ranked.hidden > 0 { hiddenNote(ranked.hidden, all: ranked.top.isEmpty && ranked.more.isEmpty) }
-            if ranked.top.isEmpty && ranked.hidden == 0 && !isAsking && !model.alreadyThere { emptyState(noneRunning: !ranked.more.isEmpty) }
-            // Settled: how many and from whom, at the foot, with the sources behind it.
-            if !statusLeads && !model.alreadyThere { statusLine(ranked) }
+            let isEmpty = ranked.top.isEmpty && ranked.hidden == 0 && !isAsking && !model.alreadyThere
+            let nothing: SearchWords.Nothing? = isEmpty ? (ranked.more.isEmpty ? SearchWords.nothing(model.statuses) : .noneRunning) : nil
+            if let nothing { emptyState(nothing) }
+            // How many and from whom, with the sources behind it: always at the foot, so nothing
+            // above moves as it changes. No signal and no answer have said all there is.
+            if !model.alreadyThere, nothing?.speaksForSources != true { statusLine(ranked) }
+        }
+        // A route whose time has gone moves on to its next departures, asked for once: "Gone" beside a
+        // line with a train every two minutes is no use to anybody.
+        .task(id: gone.map(\.id)) {
+            for route in gone.prefix(3) { await planner.loadDepartures(route) }
         }
     }
 
     /// Why the list is out of date, once its search is in: never while asking.
-    private func staleness(_ ranked: JourneyRanker.Ranked, now: Date) -> StaleResults.Reason? {
+    /// - Parameter lead: the best card's route as it stands now.
+    private func staleness(lead: Journey?, now: Date) -> StaleResults.Reason? {
         guard !isAsking, !model.alreadyThere else { return nil }
-        // The best card as it leads now: its next departure once its own has gone (`StaleResults.leading`).
-        let lead = ranked.top.first.map { StaleResults.leading($0, in: journeys, now: now).journey }
         return StaleResults.reason(time: query.time, lead: lead, searchedAt: model.searchedAt,
                                    startsHere: query.origin.isCurrentLocation, searchedFrom: searchedFrom,
                                    here: location.last, now: now)
@@ -251,6 +279,7 @@ struct ResultsSheet: View {
             Button { refresh(reason) } label: {
                 Text(reason == .timePassed ? "Leave now" : "Refresh")
                     .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Theme.tintInk)
                     .frame(minHeight: 30)
             }
             .buttonStyle(.bordered)
@@ -272,13 +301,6 @@ struct ResultsSheet: View {
 
     /// This page is still in the stack (not popped with Back).
     private var isOnStack: Bool { router.path.contains(.results(opened)) }
-
-    /// Still asking, or a source didn't answer: worth seeing before the routes.
-    private var statusLeads: Bool {
-        isAsking || ProviderID.allCases.contains { provider in
-            if case .failed = model.statuses[provider] { true } else { false }
-        }
-    }
 
     private func openOptions() {
         let model = options ?? RouteOptionsModel(settings: settings)
@@ -325,16 +347,18 @@ struct ResultsSheet: View {
     }
 
     private var swapButton: some View {
-        Button {
+        let isSame = query.destination.isCurrentLocation && query.origin.isCurrentLocation
+        return Button {
             withAnimation(.snappy) { (query.origin, query.destination) = (query.destination, query.origin) }
         } label: {
             Image(systemName: "arrow.up.arrow.down").font(.subheadline.weight(.semibold))
+                .foregroundStyle(isSame ? AnyShapeStyle(.tertiary) : AnyShapeStyle(Theme.tintInk))
                 .frame(width: 30, height: 30)
         }
         .buttonStyle(.bordered)
         .buttonBorderShape(.circle)
         .tint(Theme.tint)
-        .disabled(query.destination.isCurrentLocation && query.origin.isCurrentLocation)
+        .disabled(isSame)
         .accessibilityLabel("Swap start and destination")
     }
 
@@ -354,11 +378,15 @@ struct ResultsSheet: View {
 
     private func compactTripRow(whole: Bool) -> some View {
         HStack(spacing: 8) {
-            compactPlace(label: "From", place: query.origin, isStart: true, whole: whole) { editing = .origin }
-            Image(systemName: "arrow.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
-                .accessibilityHidden(true)
-            compactPlace(label: "To", place: query.destination, isStart: false, whole: whole) { editing = .destination }
-                .layoutPriority(1)
+            // Where both can't be whole they share the row evenly, and a short name leaves its
+            // spare room to the other: a stack of their own, ahead of the spacer.
+            HStack(spacing: 8) {
+                compactPlace(label: "From", place: query.origin, isStart: true, whole: whole) { editing = .origin }
+                Image(systemName: "arrow.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
+                    .accessibilityHidden(true)
+                compactPlace(label: "To", place: query.destination, isStart: false, whole: whole) { editing = .destination }
+            }
+            .layoutPriority(1)
             Spacer(minLength: 0)
             swapButton
         }
@@ -420,11 +448,15 @@ struct ResultsSheet: View {
             HStack(spacing: 8) {
                 optionsSummary(summary).lineLimit(1)
                 Spacer(minLength: 8)
+                searchMark
                 optionsButton
             }
             VStack(alignment: .leading, spacing: 6) {
                 optionsSummary(summary)
-                optionsButton
+                HStack(spacing: 8) {
+                    optionsButton
+                    searchMark
+                }
             }
         }
         .padding(.horizontal, 4)
@@ -442,10 +474,41 @@ struct ResultsSheet: View {
         .accessibilityHint("Opens Options")
     }
 
+    /// How the search is going, in a place of its own above the routes, kept while it's empty so
+    /// nothing beside or below it moves: the star while sources are asked, filling in branch by
+    /// branch as they answer, then a mark if a planner didn't, opening who and why.
+    private var searchMark: some View {
+        ZStack {
+            let missed = SearchWords.missed(model.statuses)
+            if isAsking {
+                FractalStar(size: 22, lit: [ProviderID.google, .tfl, .transitous, .apple].map { provider in
+                    if case .done = model.statuses[provider] { true } else { false }
+                })
+                .accessibilityElement()
+                .accessibilityLabel("Looking for routes")
+            } else if !missed.isEmpty, !model.alreadyThere, !(journeys.isEmpty && SearchWords.nothing(model.statuses) == .offline) {
+                SourcesButton(statuses: model.statuses, estimate: model.appleEstimate) {
+                    Image(systemName: "exclamationmark.circle")
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(Theme.warning)
+                        .frame(width: 44, height: 44)
+                        .contentShape(.rect)
+                }
+                .accessibilityLabel("\(missed.formatted(.list(type: .and))) didn't answer")
+                .accessibilityHint("Shows the sources")
+            }
+        }
+        // As wide to the finger as any button, and drawn no wider than its icon.
+        .frame(width: 44, height: 44)
+        .padding(.horizontal, -8)
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+    }
+
     private var optionsButton: some View {
         Button { openOptions() } label: {
             Label("Options", systemImage: "slider.horizontal.3")
                 .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Theme.tintInk)
                 .frame(minHeight: 30)
                 .contentShape(.capsule)
         }
@@ -457,15 +520,11 @@ struct ResultsSheet: View {
     // MARK: Status
 
     private func statusLine(_ ranked: JourneyRanker.Ranked) -> some View {
-        Button { showSources = true } label: {
+        SourcesButton(statuses: model.statuses, estimate: model.appleEstimate) {
             HStack(spacing: 10) {
-                // While sources are still answering, the star fills in branch by branch.
-                if isAsking {
-                    FractalStar(size: 22, lit: [ProviderID.google, .tfl, .transitous, .apple].map { provider in
-                        if case .done = model.statuses[provider] { true } else { false }
-                    })
-                }
-                Text(summary(ranked))
+                // Found, filtered or not: the note above says how many the filters hid.
+                Text(SearchWords.summary(routes: ranked.top.count + ranked.more.count + ranked.hidden, statuses: model.statuses,
+                                         checkingNetwork: model.checkingNetwork, waiting: run.isWaiting))
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
@@ -477,32 +536,6 @@ struct ResultsSheet: View {
             .frame(minHeight: 44)
             .contentShape(.rect)
         }
-        .buttonStyle(.plain)
-        .popover(isPresented: $showSources) {
-            SourcesPanel(statuses: model.statuses, estimate: model.appleEstimate)
-                .presentationCompactAdaptation(.popover)
-        }
-    }
-
-    private func summary(_ ranked: JourneyRanker.Ranked) -> String {
-        // Found, filtered or not: the note under the list says how many the filters hid.
-        let routes = ranked.top.count + ranked.more.count + ranked.hidden
-        let found = "\(routes) route\(routes == 1 ? "" : "s")"
-        // The trip changed and is waiting for where you are: the routes below are the old trip's.
-        if run.isWaiting { return "Finding where you are…" }
-        let asking = ProviderID.allCases.filter { model.statuses[$0] == .loading }.map(\.name)
-        if !asking.isEmpty {
-            return (routes > 0 ? "\(found) so far · " : "") + "asking \(asking.formatted(.list(type: .and)))"
-        }
-        let answered = ProviderID.allCases.filter { provider in
-            if provider != .apple, case .done = model.statuses[provider] { true } else { false }
-        }
-        let failed = ProviderID.allCases.filter { provider in
-            if case .failed = model.statuses[provider] { true } else { false }
-        }
-        var text = answered.isEmpty ? "No source answered" : "\(found) from \(answered.map(\.name).formatted(.list(type: .and)))"
-        if !failed.isEmpty { text += " · \(failed.map(\.name).formatted(.list(type: .and))) didn't answer" }
-        return text
     }
 
     /// Turned tall on a Duo with the sheet at full height there is room for the best route's
@@ -510,15 +543,28 @@ struct ResultsSheet: View {
     /// The best route only: one board as it is shown, kept a minute (`DepartureStore`).
     private var showsLeadBoard: Bool { router.foldY != nil && !router.inTablePose && router.detent == .large }
 
-    /// - Parameter rides: the first rides of all the card's departures. Once the clock moves the
-    ///   card on, the board loaded when it appeared is pointed at the new train
-    ///   (`StaleResults.boardState`): nothing more is fetched.
-    private func leadBoard(_ ride: Leg, rides: [Leg], reach: Reach, notRunningShown: Bool) -> some View {
-        DepartureStrip(leg: ride, state: StaleResults.boardState(for: ride, among: rides, lookup: departures.board),
-                       reach: reach, linksToBoard: false, notRunningShown: notRunningShown)
-            .padding(.horizontal, 16)
-            .padding(.bottom, 14)
-            .task { await departures.load(ride) }
+    /// The control its own page has: a tap takes another, and the card goes with it.
+    @ViewBuilder private func leadBoard(_ card: Card, of listed: JourneyQuery, now: Date) -> some View {
+        if let ride = card.planned.transitLegs.first, !card.planned.isBlocked {
+            let plan = planner.plan(card.planned, leaving: listed.time, at: now, comparing: true)
+            VStack(spacing: 0) {
+                if let board = plan.board(ride), !board.departures.isEmpty {
+                    DeparturePicker(board: board, ride: ride, ready: plan.ready[ride.id] ?? now, now: now,
+                                    differences: plan.differences[ride.id],
+                                    isShared: !(ride.alternativeLines ?? []).isEmpty) { departure in
+                        planner.take(departure, for: ride, of: card.planned, leaving: listed.time)
+                    } onAll: {
+                        router.path += [.journey(card.planned, listed), .board(ride, of: card.planned, leaving: listed.time)]
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 14)
+                } else if departures.board(ride)?.isLoading ?? true {
+                    DeparturePickerWaiting().padding(.horizontal, 16).padding(.bottom, 14)
+                }
+            }
+            // The rides after it too: what another departure does to when you get there is up to them.
+            .task(id: card.planned.id) { await planner.loadDepartures(card.planned) }
+        }
     }
 
     /// The quickest on the list, which Apple's estimate has to beat to be worth a line.
@@ -529,25 +575,51 @@ struct ResultsSheet: View {
     // MARK: Routes
 
     /// One route in its own card, as Maps lists them; the whole card opens the journey.
-    private func routeCard(_ option: RouteOption, isLead: Bool, now: Date) -> some View {
+    /// What a card shows: by its live bus while TfL is following one, or else its own departure, then
+    /// the next it folds in that can still be caught. And the route as planned, for its page to work
+    /// from the same way.
+    private func card(_ option: RouteOption, now: Date) -> Card {
+        let time = run.listed(query).time
+        if let live = planner.live(option.journey, leaving: time, at: now) {
+            return Card(option: option.moved(to: live), planned: option.journey)
+        }
+        let leading = StaleResults.leading(option, in: journeys, now: now)
+        guard leading.journey.id != option.journey.id, let live = planner.live(leading.journey, leaving: time, at: now) else {
+            return Card(option: leading, planned: leading.journey)
+        }
+        return Card(option: leading.moved(to: live), planned: leading.journey)
+    }
+
+    private struct Card {
+        var option: RouteOption
+        var planned: Journey
+    }
+
+    /// The cards as they stand. The "+N min" on each was worked out between the times the search found:
+    /// as live times move them, and the quickest goes, it's worked out again. The order stays.
+    private func cards(_ options: [RouteOption], now: Date) -> [Card] {
+        let cards = options.map { card($0, now: now) }
+        guard !query.time.isArriveBy else { return cards }
+        let moved = RouteOption.compared(cards.map(\.option), now: now)
+        return zip(cards, moved).map { card, option in
+            var card = card
+            card.option = option
+            return card
+        }
+    }
+
+    private func routeCard(_ card: Card, isLead: Bool, now: Date) -> some View {
         // The trip these routes were searched for, which the trip above can run ahead of while a
         // new search waits to start (`RouteSearchRun.listed`).
         let listed = run.listed(query)
-        // Its own departure gone, the card leads with the next it folds in that can still be
-        // caught. Worked out here, inside the row, so the row keeps its place on the list.
-        let shown = StaleResults.leading(option, in: journeys, now: now)
-        return NavigationLink(value: Page.journey(shown.journey, listed)) {
-            VStack(alignment: .leading, spacing: 0) {
-                RouteRow(option: shown, isLead: isLead, now: now)
-                if isLead, showsLeadBoard, let ride = shown.journey.transitLegs.first {
-                    leadBoard(ride, rides: StaleResults.folded(option, in: journeys).compactMap(\.transitLegs.first),
-                              reach: Reach.forRide(ride, of: shown.journey, leaving: listed.time),
-                              notRunningShown: shown.journey.notRunning != nil)
-                }
+        return VStack(alignment: .leading, spacing: 0) {
+            NavigationLink(value: Page.journey(card.planned, listed)) {
+                RouteRow(option: card.option, isLead: isLead, now: now, hasDepartures: isLead && showsLeadBoard)
             }
-            .surface()
+            .buttonStyle(.plain)
+            if isLead, showsLeadBoard { leadBoard(card, of: listed, now: now) }
         }
-        .buttonStyle(.plain)
+        .surface()
     }
 
     @ViewBuilder private func appleHintIfQuicker(_ reference: Date?) -> some View {
@@ -578,7 +650,7 @@ struct ResultsSheet: View {
         .buttonStyle(.plain)
     }
 
-    private func moreSection(_ more: [RouteOption], now: Date) -> some View {
+    private func moreSection(_ more: [RouteOption], cards: [Card], now: Date) -> some View {
         VStack(spacing: 12) {
             Button {
                 withAnimation(.snappy) { showMore.toggle() }
@@ -594,7 +666,7 @@ struct ResultsSheet: View {
             .buttonStyle(.borderless)
             .tint(Theme.tint)
             if showMore {
-                ForEach(more) { routeCard($0, isLead: false, now: now) }
+                ForEach(Array(zip(cards, more)), id: \.1.id) { routeCard($0.0, isLead: false, now: now) }
             }
         }
     }
@@ -612,37 +684,56 @@ struct ResultsSheet: View {
                 .font(.footnote)
                 .foregroundStyle(.secondary)
             Spacer(minLength: 8)
-            Button("Clear filters") { withAnimation(.snappy) { settings.routeFilter = RouteFilter() } }
-                .font(.footnote.weight(.semibold))
-        }
-        .padding(.horizontal, 4)
-        .frame(minHeight: 44)
-    }
-
-    /// Nothing found, or (`noneRunning`) only routes through a part of the network that's shut.
-    private func emptyState(noneRunning: Bool) -> some View {
-        ContentUnavailableView {
-            Label(noneRunning ? "No route is running" : "No routes found", systemImage: "point.topleft.down.to.point.bottomright.curvepath")
-        } description: {
-            Text(noneRunning ? "Every route found goes through a stretch TfL says has no service." : "Try searching again, check Settings, or open this trip in another app.")
-        } actions: {
-            HStack(spacing: 10) {
-                Button("Try again", systemImage: "arrow.clockwise") {
-                    Task { await search(again: true) }
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(Theme.tint)
-                Menu {
-                    ForEach(OpenIn.allCases) { app in
-                        Button(app.name, systemImage: app.symbol) { app.open(query) }
-                    }
-                } label: {
-                    Label("Other app", systemImage: "arrow.up.forward.app")
-                }
-                .buttonStyle(.bordered)
+            Button { withAnimation(.snappy) { settings.routeFilter = RouteFilter() } } label: {
+                Text("Clear filters")
+                    .font(.footnote.weight(.semibold))
+                    .frame(minHeight: 44)
+                    .contentShape(.rect)
             }
         }
-        .padding(.top, 8)
+        .padding(.horizontal, 4)
+    }
+
+    /// Nothing to show, and why: no signal, no planner answering, a trip nobody serves, or only
+    /// routes through a part of the network that's shut. Short enough that its buttons show with
+    /// the sheet at half height.
+    private func emptyState(_ nothing: SearchWords.Nothing) -> some View {
+        VStack(spacing: 14) {
+            VStack(spacing: 4) {
+                Label(nothing.title, systemImage: nothing.symbol).font(.headline)
+                Text(nothing.advice).font(.subheadline).foregroundStyle(.secondary)
+            }
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityElement(children: .combine)
+            // Side by side while they fit; one above the other in large text.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) { emptyActions(nothing) }
+                VStack(spacing: 10) { emptyActions(nothing) }
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 12)
+        .padding(.top, 12)
+    }
+
+    @ViewBuilder private func emptyActions(_ nothing: SearchWords.Nothing) -> some View {
+        Button { Task { await search(again: true) } } label: {
+            Label("Try again", systemImage: "arrow.clockwise").frame(minHeight: 30)
+        }
+        .buttonStyle(.borderedProminent)
+        .tint(Theme.tint)
+        // Another app has no more signal than this one.
+        if nothing != .offline {
+            Menu {
+                ForEach(OpenIn.allCases) { app in
+                    Button(app.name, systemImage: app.symbol) { app.open(query) }
+                }
+            } label: {
+                Label("Other app", systemImage: "arrow.up.forward.app").frame(minHeight: 30)
+            }
+            .buttonStyle(.bordered)
+        }
     }
 
     /// From and to are the same place: nothing to plan.
@@ -656,12 +747,113 @@ struct ResultsSheet: View {
     }
 }
 
+/// What the routes page says about its search.
+enum SearchWords {
+    /// The sources that plan routes. Apple only gives an estimate.
+    static let planners: [ProviderID] = [.google, .tfl, .transitous]
+
+    /// Why there is no route to show.
+    enum Nothing: Equatable {
+        case noRoutes, noneRunning, offline
+        /// None of these planners answered.
+        case unreachable([String])
+
+        var title: String {
+            switch self {
+            case .noRoutes: "No routes found"
+            case .noneRunning: "No route is running"
+            case .offline: "You're offline"
+            case .unreachable: "Couldn't reach the planners"
+            }
+        }
+
+        var advice: String {
+            switch self {
+            case .noRoutes: "Try searching again, check Settings, or open this trip in another app."
+            case .noneRunning: "Every route found goes through a stretch TfL says has no service."
+            case .offline: "Finding routes needs a connection. Try again when you have one."
+            case .unreachable(let names): "\(names.formatted(.list(type: .and))) didn't answer. Try again, or open this trip in another app."
+            }
+        }
+
+        var symbol: String {
+            switch self {
+            case .noRoutes, .noneRunning: "point.topleft.down.to.point.bottomright.curvepath"
+            case .offline: "wifi.slash"
+            case .unreachable: "exclamationmark.icloud"
+            }
+        }
+
+        /// It has said what became of the sources, so the status line would only say it again.
+        var speaksForSources: Bool {
+            switch self {
+            case .noRoutes, .noneRunning: false
+            case .offline, .unreachable: true
+            }
+        }
+    }
+
+    /// Decided from the planners alone. One that answered with no routes answered.
+    static func nothing(_ statuses: [ProviderID: ProviderStatus]) -> Nothing {
+        let asked = planners.filter { if case .off? = statuses[$0] { false } else { statuses[$0] != nil } }
+        let missed = missed(statuses)
+        guard !asked.isEmpty, missed.count == asked.count else { return .noRoutes }
+        return asked.allSatisfy { statuses[$0] == .failed(.offline) } ? .offline : .unreachable(missed)
+    }
+
+    /// The planners that should have answered and didn't.
+    static func missed(_ statuses: [ProviderID: ProviderStatus]) -> [String] { didntAnswer(statuses, among: planners) }
+
+    private static func didntAnswer(_ statuses: [ProviderID: ProviderStatus], among sources: [ProviderID]) -> [String] {
+        sources.filter { if case .failed(let why)? = statuses[$0] { why != .noRoutes } else { false } }.map(\.name)
+    }
+
+    /// The line under the routes: who is still being asked, then how many came from whom.
+    static func summary(routes: Int, statuses: [ProviderID: ProviderStatus], checkingNetwork: Bool, waiting: Bool) -> String {
+        let found = "\(routes) route\(routes == 1 ? "" : "s")"
+        // The trip changed and is waiting for where you are: the routes above are the old trip's.
+        if waiting { return "Finding where you are…" }
+        let list = { (names: [String]) in names.formatted(.list(type: .and)) }
+        let asking = ProviderID.allCases.filter { statuses[$0] == .loading }.map(\.name)
+        if !asking.isEmpty { return routes > 0 ? "\(found) so far · asking \(list(asking))" : "Asking \(list(asking))" }
+        // The planners have all answered, but delays can still change the order.
+        if checkingNetwork { return routes > 0 ? "\(found) so far · checking line status" : "Checking line status" }
+        let answered = planners.filter { if case .done? = statuses[$0] { true } else { false } }.map(\.name)
+        let none = planners.filter { statuses[$0] == .failed(.noRoutes) }.map(\.name)
+        var parts: [String] = []
+        if !answered.isEmpty { parts.append("\(found) from \(list(answered))") }
+        else if !none.isEmpty { parts.append("\(list(none)) \(none.count == 1 ? "has" : "have") no routes for this trip") }
+        let missed = didntAnswer(statuses, among: ProviderID.allCases)
+        if !missed.isEmpty { parts.append("\(list(missed)) didn't answer") }
+        return parts.isEmpty ? "No source answered" : parts.joined(separator: " · ")
+    }
+}
+
+/// Opens who answered, who didn't and why.
+private struct SourcesButton<Content: View>: View {
+    var statuses: [ProviderID: ProviderStatus]
+    var estimate: AppleEstimate?
+    @ViewBuilder var label: Content
+    @State private var isShown = false
+
+    var body: some View {
+        Button { isShown = true } label: { label }
+            .buttonStyle(.plain)
+            .popover(isPresented: $isShown) {
+                SourcesPanel(statuses: statuses, estimate: estimate)
+                    .presentationCompactAdaptation(.popover)
+            }
+    }
+}
+
 /// One route on the list: how long, which lines, when the first one leaves.
 struct RouteRow: View {
     var option: RouteOption
     var isLead: Bool
     /// The clock the card is read against: what's gone and what "leave" says.
     var now: Date = .now
+    /// Its departures are under it, to take one of: no need to list them too.
+    var hasDepartures = false
     @Environment(\.dynamicTypeSize) private var typeSize
 
     private var journey: Journey { option.journey }
@@ -744,36 +936,27 @@ struct RouteRow: View {
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(.secondary)
                     .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
-            } else if notRunning == nil, let boarding {
+            } else if notRunning == nil, let boarding = Self.boarding(journey) {
                 Label(boarding, systemImage: "figure.walk.departure")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
             }
 
-            // The facts and the sources on one line; at the largest sizes the sources get their own.
-            let factsLayout = typeSize.isAccessibilitySize
-                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6)) : AnyLayout(HStackLayout(spacing: 6))
-            factsLayout {
-                HStack(spacing: 6) {
-                    JourneyMetrics(journey: journey, showsTimes: false)
-                        .font(.footnote)
-                    if journey.hasDisruption && journey.notices.isEmpty {
-                        Image(systemName: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(Theme.warning)
-                            .accessibilityLabel("Disruption")
-                    }
-                }
-                if !typeSize.isAccessibilitySize { Spacer(minLength: 8) }
-                // Wrapping where they have a line of their own (the largest sizes); in a row beside
-                // the facts they keep their own width.
-                if typeSize.isAccessibilitySize {
-                    FlowLayout(spacing: 6) { ForEach(option.providers, id: \.self) { SourceBadge(provider: $0) } }
-                } else {
-                    HStack(spacing: 6) { ForEach(option.providers, id: \.self) { SourceBadge(provider: $0) } }.fixedSize()
+            // The facts and the sources on one line, or the sources on their own where both don't fit:
+            // two of them on a narrow card, and at the largest sizes.
+            let facts = JourneyMetrics(journey: journey, showsTimes: false).font(.footnote)
+            let sources = FlowLayout(spacing: 6) { ForEach(option.providers, id: \.self) { SourceBadge(provider: $0) } }
+            if typeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 6) { facts; sources }
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 6) { facts.fixedSize(); Spacer(minLength: 8); sources.fixedSize() }
+                    VStack(alignment: .leading, spacing: 8) { facts; sources }
                 }
             }
 
-            if !laterDepartures.isEmpty {
+            if !laterDepartures.isEmpty, !hasDepartures {
                 Text("Or leave at \(laterDepartures.prefix(3).map(\.clock).formatted(.list(type: .or)))")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
@@ -782,7 +965,7 @@ struct RouteRow: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 14)
         // Gone: greyed as Go greys a step done, still there to open.
-        .opacity(isGone ? 0.45 : 1)
+        .opacity(isGone ? 0.6 : 1)
         .contentShape(.rect)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(spoken)
@@ -832,10 +1015,10 @@ struct RouteRow: View {
     }
 
     /// When and where the first ride leaves.
-    private var boarding: String? {
+    static func boarding(_ journey: Journey) -> String? {
         guard let ride = journey.transitLegs.first else { return nil }
         // The platform before the station's name, which is what gives way when the row is narrow.
-        return [ride.departure.clock, ride.platform.map { ride.standing(at: $0) }, ride.fromName].compactMap { $0 }.joined(separator: " · ")
+        return [ride.departure.clock, ride.platform.map { ride.standing(at: $0) }, StopName.short(ride.fromName)].compactMap { $0 }.joined(separator: " · ")
     }
 
     private var details: String {
@@ -857,7 +1040,7 @@ struct RouteRow: View {
         // When to set off, from the clock: "Leave in 3 min", "Was due to leave at 13:04".
         let leave = JourneySheet.leaveText(journey, now: now)
         return [isGone ? "Gone" : nil, isLead ? "Best route" : nil, journey.worstNotice?.title, journey.duration.minutesText, option.spokenNote,
-                "\(leave), arrive \(journey.arrival.clock)", lines, isGone ? nil : boarding, details,
+                "\(leave), arrive \(journey.arrival.clock)", lines, isGone ? nil : Self.boarding(journey), details,
                 journey.isRealtime ? "live times" : nil]
             .compactMap { $0 }.joined(separator: ", ")
     }
@@ -896,7 +1079,8 @@ struct SourcesPanel: View {
         switch status {
         case .loading: "Searching…"
         case .done(let count): provider == .apple ? estimate.map { "Estimates \($0.travelTime.minutesText)" } ?? "Done" : "\(count) found"
-        case .failed(let reason), .off(let reason): reason
+        case .failed(let failure): failure.words
+        case .off(let reason): reason
         }
     }
 

@@ -1,23 +1,30 @@
 package polaris.engine
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.time.Duration
 import java.time.Instant
 import java.util.Locale
-import kotlin.coroutines.coroutineContext
 import kotlin.math.abs
 import kotlin.math.max
-import kotlin.math.min
 
-/** What live bus tracking is watching for a single line (Journey, Line screen, or Go). */
+/**
+ * What live bus tracking is watching for a ride (Journey, Line screen, or Go): the planned line,
+ * and the other buses that would do just as well.
+ */
 data class BusWatch(
     val lineID: String,
     val lineName: String,
@@ -27,9 +34,32 @@ data class BusWatch(
     val boardingName: String? = null,
     val plannedDeparture: Instant? = null,
     val isGoMode: Boolean = false,
+    /** At most [Leg.MAX_ALTERNATIVES], always in the same order, so a departure board listed another way is the same watch. */
+    val alternatives: List<WatchedLine> = emptyList(),
 ) {
+    /** One line to look out for, with its own stops when it leaves from one nearby. */
+    data class WatchedLine(
+        val lineID: String,
+        val lineName: String,
+        val lineColor: RGB? = null,
+        val directionHint: String? = null,
+        val boarding: Coordinate? = null,
+        val alighting: Coordinate? = null,
+    )
+
+    /** The planned line, then the others. */
+    val allLines: List<WatchedLine>
+        get() = listOf(WatchedLine(lineID, lineName, null, directionHint, boarding, alighting)) + alternatives
+
+    val isMultiLine: Boolean get() = alternatives.isNotEmpty()
+
+    /** Whether [other] is the same ride, even if one of them knows more lines that would do. */
+    fun samePrimary(other: BusWatch): Boolean =
+        lineID == other.lineID && boarding == other.boarding && alighting == other.alighting
+
     companion object {
-        fun fromLeg(leg: Leg, isGoMode: Boolean = false): BusWatch? {
+        /** [extraLines] are other buses known from elsewhere, such as the stop's departure board. */
+        fun fromLeg(leg: Leg, isGoMode: Boolean = false, extraLines: List<Leg.AlternativeLine> = emptyList()): BusWatch? {
             if (leg.mode != LegMode.bus) return null
             val rawLine = leg.line?.trim()?.takeIf { it.isNotEmpty() } ?: return null
             val id = TfLBuses.lineID(rawLine) ?: return null
@@ -44,6 +74,18 @@ data class BusWatch(
                 boardingName = leg.fromName.takeIf { it.isNotBlank() },
                 plannedDeparture = leg.departure,
                 isGoMode = isGoMode,
+                alternatives = (leg.alternativeLines + extraLines).mapNotNull { other ->
+                    val otherID = TfLBuses.lineID(other.line)?.takeIf { it != id } ?: return@mapNotNull null
+                    WatchedLine(
+                        lineID = otherID,
+                        lineName = other.line.trim(),
+                        lineColor = other.lineColor,
+                        directionHint = other.headsign,
+                        boarding = other.start ?: start,
+                        alighting = other.end ?: leg.end,
+                    )
+                }.distinctBy { it.lineID }.take(Leg.MAX_ALTERNATIVES)
+                    .sortedWith { a, b -> TfLBusStops.naturalLineComparator.compare(a.lineName, b.lineName) },
             )
         }
 
@@ -79,12 +121,17 @@ data class BusStopWatch(
  * - [polylines]: static approach/route corridors (updated only on watch or route changes).
  * - [sheet]: arrivals, approaching summary, selection, loading & error state for Compose sheets
  *   (updated on polls, filter/selection changes, or coarse 15 s ETA ticks — never on motion ticks).
+ *
+ * Reading TfL's answers and placing the buses happen on [dispatcher], so callers may be on the main thread.
  */
 class LiveBusStore(
     private val http: HTTP,
     private val budget: TfLRequestBudget = TfLRequestBudget.shared,
     private val clock: () -> Instant = Instant::now,
     private val sleeper: suspend (Long) -> Unit = { delay(it) },
+    private val dispatcher: CoroutineDispatcher = Dispatchers.Default,
+    /** Shared by whoever else follows buses, so TfL is asked once. */
+    private val feed: TfLBusFeed = TfLBusFeed(http, budget, clock, dispatcher),
 ) {
     data class RouteOverlay(
         val id: String,
@@ -106,14 +153,40 @@ class LiveBusStore(
         val isYours: Boolean,
         val isSelected: Boolean,
         val waiting: Boolean,
-    ) {
-        fun etaSeconds(at: Instant): Double? = dueAtBoarding?.let { it since at }
-    }
+        /** Where it was when TfL's times ran out: it stays put, with no minutes, until TfL answers again. */
+        val isStale: Boolean = false,
+        /** Shown without its name and time: the whole route is in view, where buses a stop apart would sit on top of each other. */
+        val isDot: Boolean = false,
+        /** Says when it's due under its name: on a route's map, only the one you're going for and one you've tapped. */
+        val saysDue: Boolean = true,
+    )
+
+    /** Which of a ride's buses matter to whoever is showing them, where they know better than the plan's own time. */
+    data class Marks(
+        /** The bus it's going for, or you're on, by its registration. */
+        val yours: String? = null,
+        /** Planning a route: only the buses still coming to its stop. */
+        val onlyComing: Boolean = false,
+        /** All of the route is in view: yours (and one you've tapped) is named, the others are dots. */
+        val isWholeRoute: Boolean = false,
+        /** On the way to a bus: when the soonest you could catch is due ([LiveBusStore.from]). */
+        val from: Instant? = null,
+    )
+
+    /** What a bus on a route's map is drawn as: its line with when it's due under it, its line alone, or a dot. */
+    @Suppress("EnumEntryName")
+    enum class Mark { due, line, dot }
 
     data class RenderedState(
         val buses: List<DrawnBus> = emptyList(),
         val isGoMode: Boolean = false,
         val updatedAt: Instant = Instant.EPOCH,
+        /** They're a route's or Go's, so [marks] says what each is drawn as. A stop's own map says when every bus is due. */
+        val isRoute: Boolean = false,
+        /** The stop a route's or Go's are coming to. */
+        val stop: Coordinate? = null,
+        /** The road they come in by is worth drawing ([LiveBusStore.showsRoad]). */
+        val showsRoad: Boolean = true,
     )
 
     data class ApproachingSummary(
@@ -122,9 +195,16 @@ class LiveBusStore(
         val lineName: String,
         val destination: String,
         val due: Instant,
+        /** 1 when your stop is its next, 0 when it's due there now. */
         val stopsAway: Int?,
         val isYours: Boolean,
-    )
+        val lineColor: RGB? = null,
+        /** The stop it leaves from, when that isn't the one the ride was planned from. */
+        val otherStop: TfLBuses.Route.Stop? = null,
+    ) {
+        /** Its whole minutes left are fewer than the walk to the stop: it would take a run. */
+        fun isTight(walkMinutes: Int, now: Instant): Boolean = maxOf(0, Duration.between(now, due).toMinutes()) < walkMinutes
+    }
 
     data class SheetState(
         val isLoading: Boolean = false,
@@ -174,34 +254,25 @@ class LiveBusStore(
     }
     private data class CachedPredictions(val predictions: List<TfLBuses.Prediction>, val fetchedAt: Instant, val sequence: Long)
     private data class CachedStopArrivals(val arrivals: List<TfLBusStops.StopArrival>, val fetchedAt: Instant, val sequence: Long)
-    private data class LineRoutesResult(
-        val routes: List<TfLBuses.Route>,
-        val missingRateLimited: Boolean = false,
-        val missingFailed: Boolean = false,
-    )
 
     private val lock = Any()
-    private val routesCache = mutableMapOf<RouteKey, TfLBuses.Route>()
-    /** Directions ("inbound" / "outbound") confirmed fetched for each normalised line ID. */
-    private val fetchedDirections = mutableMapOf<String, MutableSet<String>>()
-    private val linePredictionsCache = mutableMapOf<String, CachedPredictions>()
     private val vehiclePredictionsCache = mutableMapOf<String, CachedPredictions>()
     private val stopArrivalsCache = mutableMapOf<String, CachedStopArrivals>()
     private val motion = BusMotionTracker()
 
     private var watchGeneration = 0L
     private var requestSequence = 0L
+    private var reader: TfLBusFeed.Reader? = null
     private var activeStopID: String? = null
     private var selectedBusID: String? = null
     private var pinnedSelectionAcrossFilterSwitch = false
+    /** Something the sheet shows has changed: the next motion tick tells it. */
+    private var sheetIsBehind = false
 
-    // Active line-mode snapshot
-    private var lineWatch: BusWatch? = null
-    private var activeRoute: TfLBuses.Route? = null
-    private var activeBoardingIndex: Int? = null
-    private var activeLinePredictions: List<TfLBuses.Prediction> = emptyList()
-    private var activeLineObservedAt: Instant? = null
-    private var activeLineProblem: String? = null
+    /** A new one each time something changes, so a frame never mixes two. */
+    private var activeRide: BusRide? = null
+    /** The found lines whose roads are on the map. */
+    private var drawnRoads: Map<String, BusSnapshot.Line>? = null
 
     // Active stop-mode snapshot
     private var stopWatch: BusStopWatch? = null
@@ -210,6 +281,8 @@ class LiveBusStore(
     private var activeStopPredictions: Map<String, List<TfLBuses.Prediction>> = emptyMap() // keyed by vehicleID
     private var activeStopObservedAt: Instant? = null
     private var activeStopProblem: String? = null
+    /** The wait until the stop is asked about again, while there is one. */
+    private var stopPause: Job? = null
 
     private val _rendered = MutableStateFlow(RenderedState())
     val rendered: StateFlow<RenderedState> = _rendered.asStateFlow()
@@ -220,15 +293,33 @@ class LiveBusStore(
     private val _sheet = MutableStateFlow(SheetState())
     val sheet: StateFlow<SheetState> = _sheet.asStateFlow()
 
-    /** Selects or clears a focused bus on the map and sheet. */
-    fun selectBus(vehicleID: String?) {
-        val gen: Long
-        synchronized(lock) {
-            selectedBusID = vehicleID
-            pinnedSelectionAcrossFilterSwitch = false
-            gen = watchGeneration
-        }
-        republishCurrent(gen, updateSheet = true)
+    private val _ride = MutableStateFlow<BusSnapshot?>(null)
+
+    /** What TfL last said for the ride being watched, on every line that would do; null until it has. */
+    val ride: StateFlow<BusSnapshot?> = _ride.asStateFlow()
+
+    /** Every bus on the watched ride's roads, before [marks] says which of them to show. */
+    private var onTheRoads: List<DrawnBus> = emptyList()
+    private var marks: Marks? = null
+
+    /**
+     * Says which buses matter: the page's own pick, which moves without the ride being followed
+     * changing. Null leaves it to the plan's time, as on a line's page.
+     */
+    fun mark(marks: Marks?) = synchronized(lock) {
+        if (marks == this.marks) return@synchronized
+        this.marks = marks
+        if (activeRide != null) _rendered.value = ofRoute(_rendered.value.copy(buses = marked(onTheRoads)))
+    }
+
+    /** Selects or clears a focused bus on the map and sheet. One that isn't drawn yet is from the next motion tick. */
+    fun selectBus(vehicleID: String?) = synchronized(lock) {
+        selectedBusID = vehicleID
+        pinnedSelectionAcrossFilterSwitch = false
+        sheetIsBehind = true
+        val drawn = marked(if (activeRide != null) onTheRoads else _rendered.value.buses)
+        _rendered.value = _rendered.value.copy(buses = drawn)
+        _sheet.value = _sheet.value.copy(selectedBusID = vehicleID, selectedBus = drawn.firstOrNull { it.isSelected })
     }
 
     /**
@@ -242,25 +333,28 @@ class LiveBusStore(
         }
     }
 
+    /** Asks about the stop now rather than when the next round is due ("Try again"), within TfL's limit as ever. */
+    fun askAgain() = synchronized(lock) {
+        val pause = stopPause?.takeIf { it.isActive && stopWatch != null } ?: return@synchronized
+        stopPause = null
+        _sheet.value = _sheet.value.copy(isLoading = true)
+        pause.cancel()
+    }
+
     /** Clears all live bus state when leaving every live bus screen. */
     fun clear() {
         synchronized(lock) {
-            watchGeneration += 1
+            startOver()
+            reader = null
             activeStopID = null
             selectedBusID = null
             pinnedSelectionAcrossFilterSwitch = false
-            lineWatch = null
-            activeRoute = null
-            activeBoardingIndex = null
-            activeLinePredictions = emptyList()
-            activeLineObservedAt = null
-            activeLineProblem = null
+            activeRide = null
+            onTheRoads = emptyList()
+            drawnRoads = null
+            _ride.value = null
             stopWatch = null
-            activeStopArrivals = emptyList()
-            activeStopRoutes = emptyMap()
-            activeStopPredictions = emptyMap()
-            activeStopObservedAt = null
-            activeStopProblem = null
+            forgetStop()
             motion.reset()
             _rendered.value = RenderedState()
             _polylines.value = emptyList()
@@ -268,81 +362,74 @@ class LiveBusStore(
         }
     }
 
-    /** Runs live bus tracking for a single line (Journey, Line screen, or Go). */
-    suspend fun run(watch: BusWatch, appKey: () -> String?) = coroutineScope {
+    /** Ends whatever was being watched: nothing it still has on the way will be shown. Call with the lock held. */
+    private fun startOver(): Long {
+        reader?.close()
+        sheetIsBehind = false
+        return ++watchGeneration
+    }
+
+    private fun forgetStop() {
+        activeStopArrivals = emptyList()
+        activeStopRoutes = emptyMap()
+        activeStopPredictions = emptyMap()
+        activeStopObservedAt = null
+        activeStopProblem = null
+    }
+
+    /**
+     * Runs live bus tracking for a ride (Journey, Line screen, or Go). Run again for the same ride
+     * with more lines, it carries on: the buses on the map stay while the others are looked for.
+     */
+    suspend fun run(watch: BusWatch, appKey: () -> String?) {
+        // Claimed before leaving the caller's thread, so a clear() called after this always comes after it.
+        val listener = feed.reader()
         val gen = synchronized(lock) {
-            watchGeneration += 1
-            val g = watchGeneration
+            val g = startOver()
+            reader = listener
             activeStopID = null
-            selectedBusID = null
             pinnedSelectionAcrossFilterSwitch = false
             stopWatch = null
-            lineWatch = watch
-            activeRoute = null
-            activeBoardingIndex = null
-            activeLinePredictions = emptyList()
-            activeLineObservedAt = null
-            activeLineProblem = null
-            motion.reset()
+            val before = activeRide?.takeIf { it.watch.samePrimary(watch) }
+            val ride = before?.continuing(watch) ?: BusRide(watch)
+            activeRide = ride
+            if (before == null) {
+                selectedBusID = null
+                motion.reset()
+                drawnRoads = null
+                _ride.value = null
+                _polylines.value = emptyList()
+                _rendered.value = RenderedState(isGoMode = watch.isGoMode, updatedAt = clock())
+                _sheet.value = SheetState(isLoading = true, lineID = watch.lineID, countdownTick = clock())
+            }
             g
         }
-        _polylines.value = emptyList()
-        _rendered.value = RenderedState(isGoMode = watch.isGoMode, updatedAt = clock())
-        _sheet.value = SheetState(
-            isLoading = true,
-            lineID = watch.lineID,
-            countdownTick = clock(),
-        )
-
-        val poller = launch {
-            while (true) {
-                coroutineContext.ensureActive()
-                pollLine(watch, appKey(), gen)
-                sleeper(POLL_INTERVAL_MS)
-            }
-        }
-
-        val ticker = launch {
-            val tickMs = if (watch.isGoMode) GO_TICK_MS else BROWSE_TICK_MS
-            var lastSheetTick = clock()
-            while (true) {
-                sleeper(tickMs)
-                coroutineContext.ensureActive()
-                val now = clock()
-                val bumpSheet = (now since lastSheetTick) >= SHEET_COUNTDOWN_TICK_SECONDS
-                if (bumpSheet) lastSheetTick = now
-                republishLine(gen, updateSheet = bumpSheet, now = now)
-            }
-        }
-
-        try {
-            poller.join()
-        } finally {
-            poller.cancel()
-            ticker.cancel()
+        follow(listener, gen, if (watch.isGoMode) GO_TICK_MS else BROWSE_TICK_MS, draw = { updateSheet, now ->
+            republishRide(gen, updateSheet, now)
+        }) {
+            republishRide(gen, updateSheet = true, now = clock())
+            val lookups = mutableMapOf<String, Job>()
+            while (isCurrent(gen)) sleeper(pollLine(watch, appKey(), gen, listener, lookups))
         }
     }
 
     /** Runs live bus tracking for a pressed TfL bus stop (all approaching routes or one filtered line). */
-    suspend fun runStop(watch: BusStopWatch, appKey: () -> String?) = coroutineScope {
+    suspend fun runStop(watch: BusStopWatch, appKey: () -> String?) {
         if (!watch.stop.isTfL) {
             clear()
-            return@coroutineScope
+            return
         }
-        val sameStop: Boolean
+        val listener = feed.reader()
+        val isCarryingOn: Boolean
         val gen = synchronized(lock) {
-            watchGeneration += 1
-            val g = watchGeneration
-            sameStop = activeStopID == watch.stop.id
+            val g = startOver()
+            reader = listener
+            val sameStop = activeStopID == watch.stop.id
             activeStopID = watch.stop.id
             if (!sameStop) {
                 selectedBusID = null
                 pinnedSelectionAcrossFilterSwitch = false
-                activeStopArrivals = emptyList()
-                activeStopRoutes = emptyMap()
-                activeStopPredictions = emptyMap()
-                activeStopObservedAt = null
-                activeStopProblem = null
+                forgetStop()
                 motion.reset()
             } else if (!pinnedSelectionAcrossFilterSwitch) {
                 // Keep selected bus if it matches the new filter; otherwise clear it.
@@ -355,107 +442,118 @@ class LiveBusStore(
             } else {
                 pinnedSelectionAcrossFilterSwitch = false
             }
-            lineWatch = null
+            activeRide = null
+            drawnRoads = null
+            _ride.value = null
             stopWatch = watch
+            isCarryingOn = sameStop && activeStopArrivals.isNotEmpty()
+            if (!isCarryingOn) {
+                val now = clock()
+                _polylines.value = emptyList()
+                _rendered.value = RenderedState(updatedAt = now)
+                _sheet.value = SheetState(
+                    isLoading = true,
+                    stopID = watch.stop.id,
+                    lineFilter = watch.normalisedFilter,
+                    selectedBusID = selectedBusID,
+                    countdownTick = now,
+                )
+            }
             g
         }
-
-        val now = clock()
-        if (sameStop && activeStopArrivals.isNotEmpty()) {
+        follow(listener, gen, BROWSE_TICK_MS, draw = { updateSheet, now ->
+            republishStop(gen, updateSheet = updateSheet, updatePolylines = false, now = now)
+        }) {
             // Immediately reflect the new filter from cached state while fresh poll runs concurrently.
-            republishStop(gen, updateSheet = true, updatePolylines = true, now = now, isLoadingOverride = false)
-        } else {
-            _polylines.value = emptyList()
-            _rendered.value = RenderedState(updatedAt = now)
-            _sheet.value = SheetState(
-                isLoading = true,
-                stopID = watch.stop.id,
-                lineFilter = watch.normalisedFilter,
-                selectedBusID = synchronized(lock) { selectedBusID },
-                countdownTick = now,
-            )
-        }
-
-        val poller = launch {
-            while (true) {
-                coroutineContext.ensureActive()
-                pollStop(watch, appKey(), gen)
-                sleeper(POLL_INTERVAL_MS)
+            if (isCarryingOn) republishStop(gen, updateSheet = true, updatePolylines = true, now = clock(), isLoadingOverride = false)
+            while (isCurrent(gen)) {
+                pollStop(watch, appKey(), gen, listener)
+                val pause = launch(start = CoroutineStart.LAZY) { sleeper(POLL_INTERVAL_MS) }
+                synchronized(lock) { if (watchGeneration == gen) stopPause = pause }
+                pause.join()
             }
         }
+    }
 
-        val ticker = launch {
-            var lastSheetTick = clock()
-            while (true) {
-                sleeper(BROWSE_TICK_MS)
-                coroutineContext.ensureActive()
-                val tickNow = clock()
-                val bumpSheet = (tickNow since lastSheetTick) >= SHEET_COUNTDOWN_TICK_SECONDS
-                if (bumpSheet) lastSheetTick = tickNow
-                republishStop(gen, updateSheet = bumpSheet, updatePolylines = false, now = tickNow)
-            }
-        }
-
+    /** Runs [poll] with the markers moving alongside it, until it ends or another watch takes over. */
+    private suspend fun follow(
+        listener: TfLBusFeed.Reader,
+        gen: Long,
+        tickMs: Long,
+        draw: (updateSheet: Boolean, now: Instant) -> Unit,
+        poll: suspend CoroutineScope.() -> Unit,
+    ) {
         try {
-            poller.join()
+            withContext(dispatcher) {
+                val ticker = launch {
+                    var lastSheetTick = clock()
+                    while (true) {
+                        sleeper(tickMs)
+                        if (!isCurrent(gen)) break
+                        val now = clock()
+                        val isBehind = synchronized(lock) { sheetIsBehind.also { sheetIsBehind = false } }
+                        val bumpSheet = isBehind || (now since lastSheetTick) >= SHEET_COUNTDOWN_TICK_SECONDS
+                        if (bumpSheet) lastSheetTick = now
+                        draw(bumpSheet, now)
+                    }
+                }
+                val poller = launch(block = poll)
+                try {
+                    poller.join()
+                } finally {
+                    poller.cancel()
+                    ticker.cancel()
+                }
+            }
         } finally {
-            poller.cancel()
-            ticker.cancel()
+            listener.close()
         }
     }
 
-    private suspend fun pollLine(watch: BusWatch, appKey: String?, gen: Long) {
-        if (!isCurrent(gen)) return
-        val routesRes = ensureLineRoutes(watch.lineID, appKey)
-        if (!isCurrent(gen)) return
-
-        val missingDirection = routesRes.missingRateLimited || routesRes.missingFailed
-        val picked = pickBestRoute(routesRes.routes, watch, requireAlightingMatch = missingDirection)
-        val route = picked?.first
-        val boardingIdx = picked?.second
-
-        val predsResult = fetchLinePredictions(watch.lineID, appKey, forceRefresh = false, gen = gen)
-        if (!isCurrent(gen)) return
-
-        val now = clock()
-        val overlays = synchronized(lock) {
-            if (watchGeneration != gen) return
-            if (route != null) {
-                activeRoute = route
-                activeBoardingIndex = boardingIdx
-            }
-            val routeProblem = when {
-                activeRoute != null -> null
-                routesRes.missingRateLimited -> PROBLEM_RATE_LIMITED
-                routesRes.missingFailed -> PROBLEM_UNREACHABLE
-                else -> PROBLEM_UNREACHABLE
-            }
-            when (predsResult) {
-                is FetchResult.Ok -> {
-                    activeLinePredictions = predsResult.value
-                    activeLineObservedAt = now
-                    activeLineProblem = routeProblem
-                }
-                FetchResult.RateLimited -> {
-                    activeLineProblem = PROBLEM_RATE_LIMITED
-                }
-                FetchResult.Failed -> {
-                    activeLineProblem = routeProblem ?: PROBLEM_UNREACHABLE
-                }
-            }
-            val r = activeRoute
-            val idx = activeBoardingIndex
-            if (r != null) {
-                val pts = if (idx != null && idx > 0) r.approachPath(idx, stopsBack = 10) else r.path
-                if (pts.size >= 2) {
-                    listOf(RouteOverlay("${r.lineID}|${r.direction}", r.lineID, r.direction, pts, isDashed = false))
-                } else emptyList()
-            } else emptyList()
+    /**
+     * Looks for the lines not found yet, asks for every line's times, and shows each as it comes.
+     * The planned line's route goes first, then the times, then the other lines side by side:
+     * if TfL's limit is reached part way, it's the others that wait.
+     *
+     * @return how long to wait before the next round, in milliseconds.
+     */
+    private suspend fun CoroutineScope.pollLine(
+        watch: BusWatch, appKey: String?, gen: Long, reader: TfLBusFeed.Reader, lookups: MutableMap<String, Job>,
+    ): Long {
+        val ride = synchronized(lock) { activeRide.takeIf { watchGeneration == gen } } ?: return POLL_INTERVAL_MS
+        val (planned, others) = ride.missing.filter { lookups[it.lineID]?.isActive != true }.partition { it.lineID == watch.lineID }
+        fun lookFor(line: BusWatch.WatchedLine) {
+            lookups[line.lineID] = launch(start = CoroutineStart.UNDISPATCHED) { findLine(line, appKey, gen, reader) }
         }
-        republishLine(gen, updateSheet = true, now = now, isLoadingOverride = false, overlays = overlays)
+        planned.forEach(::lookFor)
+        val asking = async(start = CoroutineStart.UNDISPATCHED) {
+            reader.times(watch.allLines.map { it.lineID }.filter { it !in ride.noMatch }, appKey)
+        }
+        others.forEach(::lookFor)
+        val times = asking.await()
+        change(gen) { it.hearing(times) }
+        republishRide(gen, updateSheet = true, now = clock())
+        return (times.nextInSeconds * 1000).toLong()
     }
 
-    private suspend fun pollStop(watch: BusStopWatch, appKey: String?, gen: Long) {
+    private suspend fun findLine(line: BusWatch.WatchedLine, appKey: String?, gen: Long, reader: TfLBusFeed.Reader) {
+        val known = reader.routes(line.lineID, appKey)
+        change(gen) { it.looking(line, known) }
+        republishRide(gen, updateSheet = true, now = clock())
+    }
+
+    private fun change(gen: Long, change: (BusRide) -> BusRide) = synchronized(lock) {
+        if (watchGeneration == gen) activeRide = activeRide?.let(change)
+    }
+
+    private fun words(ride: BusRide): String? = ride.problem?.let(::words) ?: PROBLEM_NO_TIMES.takeIf { ride.isElsewhere }
+
+    private fun words(problem: TfLBusFeed.Problem): String = when (problem) {
+        TfLBusFeed.Problem.rateLimited -> PROBLEM_RATE_LIMITED
+        TfLBusFeed.Problem.unreachable -> PROBLEM_UNREACHABLE
+    }
+
+    private suspend fun pollStop(watch: BusStopWatch, appKey: String?, gen: Long, reader: TfLBusFeed.Reader) {
         if (!isCurrent(gen)) return
         val now = clock()
 
@@ -506,16 +604,24 @@ class LiveBusStore(
         val tracked = selectTrackedVehicles(usable, pinnedVehicleID)
 
         // 3. Fetch predictions (single Line/Arrivals when filtered, or batched Vehicle/Arrivals for All).
+        var observedAt: Instant? = null
         val predOutcome: FetchResult<Map<String, List<TfLBuses.Prediction>>> = when {
             filter != null -> {
-                when (val res = fetchLinePredictions(filter, appKey, forceRefresh = false, gen = gen)) {
-                    is FetchResult.Ok -> FetchResult.Ok(res.value.groupBy { it.vehicleID })
-                    FetchResult.RateLimited -> FetchResult.RateLimited
-                    FetchResult.Failed -> FetchResult.Failed
-                }
+                val times = reader.times(listOf(filter), appKey)
+                val answer = times.answers[filter]
+                if (times.problem != null) problem = words(times.problem)
+                if (answer != null) {
+                    observedAt = answer.at
+                    val byVehicle = answer.predictions.groupBy { it.vehicleID }
+                    remember(byVehicle, answer.at, gen)
+                    val passed = answer.passed.groupBy { it.vehicleID }
+                    FetchResult.Ok(byVehicle.mapValues { (id, list) -> list + passed[id].orEmpty() })
+                } else FetchResult.Failed
             }
-            tracked.isEmpty() -> FetchResult.Ok(emptyMap())
-            else -> fetchVehiclePredictions(tracked.map { it.vehicleID }.distinct(), appKey, gen = gen)
+            tracked.isNotEmpty() -> fetchVehiclePredictions(tracked.map { it.vehicleID }.distinct(), appKey, gen = gen)
+            // Nothing to ask about because the stop's own times ran out isn't news about any bus.
+            arrivalResult is FetchResult.Ok -> FetchResult.Ok(emptyMap())
+            else -> FetchResult.Failed
         }
         if (!isCurrent(gen)) return
 
@@ -533,49 +639,18 @@ class LiveBusStore(
         if (filter != null && neededKeys.isEmpty() && directionlessLines.isEmpty()) {
             directionlessLines += filter
         }
-
-        val missingDirected = neededKeys.filter { key -> synchronized(lock) { !routesCache.containsKey(key) } }
-        val missingDirectionless = directionlessLines.filter { lineID ->
-            val normLine = TfLBuses.lineID(lineID) ?: lineID.lowercase(Locale.ROOT)
-            synchronized(lock) {
-                val done = fetchedDirections[normLine].orEmpty()
-                !("inbound" in done && "outbound" in done)
-            }
-        }
-        if (missingDirected.isNotEmpty() || missingDirectionless.isNotEmpty()) {
-            coroutineScope {
-                val jobs = missingDirected.map { key ->
-                    async { ensureRouteDirection(key.lineID, key.direction, appKey) }
-                } + missingDirectionless.map { lineID ->
-                    async { ensureLineRoutes(lineID, appKey) }
-                }
-                jobs.awaitAll()
-            }
+        coroutineScope {
+            for (key in neededKeys) launch { reader.routes(key.lineID, appKey, listOf(key.direction)) }
+            for (lineID in directionlessLines) launch { reader.routes(lineID, appKey) }
         }
         if (!isCurrent(gen)) return
 
         val resolvedRoutes = mutableMapOf<RouteKey, Pair<TfLBuses.Route, Int>>()
         for (key in neededKeys) {
-            val route = synchronized(lock) {
-                routesCache[key] ?: cachedRoutesForLineLocked(key.lineID).firstOrNull { r ->
-                    r.indexOf(watch.stop.id) != null || r.nearestStop(watch.stop.coordinate, within = 90.0) != null
-                }
-            } ?: continue
-            val stopIdx = route.indexOf(watch.stop.id)
-                ?: route.nearestStop(watch.stop.coordinate, within = 90.0)?.first
-                ?: continue
-            resolvedRoutes[key] = route to stopIdx
+            routeThrough(watch.stop, key.lineID, key.direction)?.let { resolvedRoutes[key] = it }
         }
         for (lineID in directionlessLines) {
-            val route = synchronized(lock) {
-                cachedRoutesForLineLocked(lineID).firstOrNull { r ->
-                    r.indexOf(watch.stop.id) != null || r.nearestStop(watch.stop.coordinate, within = 90.0) != null
-                }
-            } ?: continue
-            val stopIdx = route.indexOf(watch.stop.id)
-                ?: route.nearestStop(watch.stop.coordinate, within = 90.0)?.first
-                ?: continue
-            resolvedRoutes[RouteKey.of(route.lineID, route.direction)] = route to stopIdx
+            routeThrough(watch.stop, lineID, direction = null)?.let { resolvedRoutes[RouteKey.of(it.first.lineID, it.first.direction)] = it }
         }
 
         val finishedAt = clock()
@@ -593,7 +668,7 @@ class LiveBusStore(
                         trackedIDs = tracked.map { it.vehicleID }.toSet(),
                         now = finishedAt,
                     )
-                    activeStopObservedAt = finishedAt
+                    activeStopObservedAt = observedAt ?: finishedAt
                     activeStopProblem = problem
                 }
                 FetchResult.RateLimited -> {
@@ -616,9 +691,9 @@ class LiveBusStore(
         now: Instant,
     ): Map<String, List<TfLBuses.Prediction>> {
         val merged = mutableMapOf<String, List<TfLBuses.Prediction>>()
-        // Keep fresh entries from this successful fetch.
+        // Keep fresh entries from this successful fetch, with the stop each bus has just left.
         for ((vid, preds) in fresh) {
-            if (preds.isNotEmpty()) merged[vid] = preds
+            if (preds.isNotEmpty()) merged[vid] = preds + TfLBuses.passed(previous[vid].orEmpty(), preds, now)
         }
         // When switching filter or refreshing a subset, retain non-expired predictions for vehicles
         // not part of this fetch's scope so switching back to "All" stays instant.
@@ -629,124 +704,175 @@ class LiveBusStore(
             } else {
                 vid in trackedIDs
             }
-            if (!belongsToFetchedScope) {
-                val stillFuture = preds.filter { (it.expected since now) >= -ARRIVAL_GRACE_SECONDS }
-                if (stillFuture.isNotEmpty()) merged[vid] = stillFuture
+            if (!belongsToFetchedScope && preds.any { (it.expected since now) >= -ARRIVAL_GRACE_SECONDS }) {
+                merged[vid] = preds.filter { (it.expected since now) >= -TfLBuses.PASSED_KEPT_SECONDS }
             }
         }
         return merged
     }
 
-    private fun republishCurrent(gen: Long, updateSheet: Boolean) {
-        val isLine = synchronized(lock) { lineWatch != null }
-        val now = clock()
-        if (isLine) {
-            republishLine(gen, updateSheet = updateSheet, now = now)
-        } else {
-            republishStop(gen, updateSheet = updateSheet, updatePolylines = false, now = now)
+    /** Whose buses these are: a route being planned or Go, rather than a line or a stop looked at for itself. Call with the lock held. */
+    private val isRoute: Boolean get() = activeRide?.let { marks != null || it.watch.isGoMode } == true
+
+    /** [state] with what the map needs of the ride it's of. Call with the lock held. */
+    private fun ofRoute(state: RenderedState): RenderedState = state.copy(
+        isRoute = isRoute, stop = activeRide?.watch?.boarding?.takeIf { isRoute }, showsRoad = showsRoad(marks, state.buses),
+    )
+
+    /** [buses] with the selected one marked, and what [marks] makes of the rest. Call with the lock held. */
+    private fun marked(buses: List<DrawnBus>): List<DrawnBus> {
+        val marks = marks?.takeIf { activeRide != null }
+        // In Go, until it's known which is yours, the one the plan's time picks.
+        val yours = marks?.yours ?: buses.firstOrNull { it.isYours }?.id?.takeIf { marks == null || activeRide?.watch?.isGoMode == true }
+        val shown = if (marks?.onlyComing == true) coming(buses, yours, selectedBusID, marks.from) else catchable(buses, yours, selectedBusID, marks?.from)
+        return shown.map { bus ->
+            val isSelected = bus.id == selectedBusID
+            val isYours = bus.id == yours
+            val isDot = marks?.isWholeRoute == true && yours != null && !isYours && !isSelected
+            if (isSelected == bus.isSelected && isYours == bus.isYours && isDot == bus.isDot) bus else bus.copy(isSelected = isSelected, isYours = isYours, isDot = isDot)
         }
     }
 
-    private fun republishLine(
-        gen: Long,
-        updateSheet: Boolean,
-        now: Instant,
-        isLoadingOverride: Boolean? = null,
-        overlays: List<RouteOverlay>? = null,
-    ) {
-        val watch: BusWatch
-        val route: TfLBuses.Route?
-        val boardingIdx: Int?
-        val preds: List<TfLBuses.Prediction>
-        val observedAt: Instant?
+    /**
+     * The moment to place buses for at [now]. TfL's times say nothing about where a bus is once
+     * they're this old, so from then on every bus stays where it last was.
+     */
+    private fun placingAt(now: Instant, observedAt: Instant?): Instant =
+        observedAt?.plusSeconds(BusSnapshot.FRESH_SECONDS)?.takeIf { it < now } ?: now
+
+    private fun republishRide(gen: Long, updateSheet: Boolean, now: Instant) {
+        val ride: BusRide
         val selID: String?
-        val problem: String?
+        val hasNewRoads: Boolean
         synchronized(lock) {
             if (watchGeneration != gen) return
-            watch = lineWatch ?: return
-            route = activeRoute
-            boardingIdx = activeBoardingIndex
-            preds = activeLinePredictions
-            observedAt = activeLineObservedAt
+            ride = activeRide ?: return
             selID = selectedBusID
-            problem = activeLineProblem
+            hasNewRoads = ride.found !== drawnRoads
         }
-
+        val roads = if (hasNewRoads) overlays(ride) else null
+        val watch = ride.watch
+        val problem = words(ride)
+        val snapshot = ride.snapshot
+        // After a few minutes more without an answer they could be anywhere, so they go.
+        val isLost = snapshot != null && (now since snapshot.updatedAt) >= LOST_SECONDS
+        val placedAt = placingAt(now, snapshot?.updatedAt)
+        val isStale = placedAt < now
         val drawn = mutableListOf<DrawnBus>()
         val approaching = mutableListOf<ApproachingSummary>()
-        if (route != null) {
-            val raw = TfLBuses.buses(route, preds, at = now, observedAt = observedAt)
-            val routeKey = "${route.lineID}|${route.direction}"
-            val boardingStopID = boardingIdx?.let { route.stops.getOrNull(it)?.id }
-
-            // Identify "yours" — closest bus to plannedDeparture arriving at boarding stop.
-            val yoursID: String? = if (watch.plannedDeparture != null && boardingStopID != null) {
-                raw.mapNotNull { bus ->
-                    val due = bus.due[boardingStopID] ?: return@mapNotNull null
-                    bus.id to abs(due since watch.plannedDeparture)
-                }.filter { it.second <= 8 * 60.0 }
-                    .minByOrNull { it.second }?.first
-            } else null
+        if (snapshot != null && !isLost) {
+            // One line's times gone old while another's were kept up say nothing about where its buses are.
+            val placed = snapshot.lines.filter { snapshot.isFresh(it, placedAt) }.map { line -> line to snapshot.buses(line, placedAt) }
+            val yoursID = placed.firstOrNull { it.first.line.lineID == watch.lineID }
+                ?.let { (line, buses) -> yours(watch, line.stop?.id, buses) }
+            val shown = placed.map { (line, buses) -> line to if (watch.isMultiLine) worthDrawing(buses, line, placedAt, selID) else buses }
 
             val smoothed = synchronized(lock) {
                 if (watchGeneration != gen) return
-                motion.prune(raw.map { it.id }.toSet())
-                raw.map { motion.smooth(it, route, routeKey, now) }
+                motion.prune(shown.flatMap { (_, buses) -> buses.map { it.id } }.toSet())
+                shown.map { (line, buses) ->
+                    line to buses.map { motion.smooth(it, line.route, "${line.route.lineID}|${line.route.direction}", placedAt) }
+                }
             }
-
-            for (bus in smoothed) {
-                val due = boardingStopID?.let { bus.due[it] }
-                val stopsAway = if (boardingIdx != null && bus.nextStop <= boardingIdx) {
-                    max(0, boardingIdx - bus.nextStop + 1)
-                } else null
-                val isYours = bus.id == yoursID
-                drawn += DrawnBus(
-                    id = bus.id,
-                    lineID = watch.lineID,
-                    lineName = watch.lineName,
-                    coordinate = bus.coordinate,
-                    heading = bus.heading,
-                    destination = bus.destination,
-                    dueAtBoarding = due,
-                    stopsAway = stopsAway,
-                    isYours = isYours,
-                    isSelected = bus.id == selID,
-                    waiting = bus.waiting,
-                )
-                if (due != null && (due since now) >= -ARRIVAL_GRACE_SECONDS) {
-                    approaching += ApproachingSummary(
-                        vehicleID = bus.id,
-                        lineID = watch.lineID,
-                        lineName = watch.lineName,
+            val seen = mutableSetOf<String>()
+            for ((line, buses) in smoothed) {
+                val stopIndex = line.stopIndex
+                for (bus in buses) {
+                    if (!seen.add(bus.id)) continue
+                    // One that turns before your stop off isn't one of yours coming, so it says no time.
+                    val isSaid = !isStale && !snapshot.finishesShort(bus, line)
+                    drawn += DrawnBus(
+                        id = bus.id,
+                        lineID = line.line.lineID,
+                        lineName = line.line.lineName,
+                        coordinate = bus.coordinate,
+                        heading = bus.heading,
                         destination = bus.destination,
-                        due = due,
-                        stopsAway = stopsAway,
-                        isYours = isYours,
+                        dueAtBoarding = line.stop?.let { bus.due[it.id] }.takeIf { isSaid },
+                        stopsAway = if (isSaid && stopIndex != null && bus.nextStop <= stopIndex) stopIndex - bus.nextStop + 1 else null,
+                        isYours = bus.id == yoursID,
+                        isSelected = false,
+                        waiting = bus.waiting,
+                        isStale = isStale,
                     )
                 }
             }
-            approaching.sortBy { it.due }
+            if (!isStale) {
+                val colors = watch.alternatives.associate { it.lineID to it.lineColor }
+                snapshot.approaching(now).mapTo(approaching) { bus ->
+                    ApproachingSummary(
+                        vehicleID = bus.vehicleID,
+                        lineID = bus.lineID,
+                        lineName = bus.lineName,
+                        destination = bus.destination,
+                        due = bus.due,
+                        stopsAway = bus.stopsAway,
+                        isYours = bus.vehicleID == yoursID,
+                        lineColor = colors[bus.lineID],
+                        otherStop = bus.stop.takeIf { stop ->
+                            bus.lineID != watch.lineID && watch.boarding?.let { it.distance(stop.coordinate) > SAME_STOP_METRES } == true
+                        },
+                    )
+                }
+            }
         }
 
         synchronized(lock) {
             if (watchGeneration != gen) return
-            if (overlays != null) _polylines.value = overlays
-            _rendered.value = RenderedState(buses = drawn, isGoMode = watch.isGoMode, updatedAt = now)
+            // A line may have been found, or TfL may have answered, while this was being worked out:
+            // what came of that has been shown already, and the next tick has it too.
+            if (activeRide !== ride) return
+            _ride.value = snapshot
+            if (roads != null) {
+                drawnRoads = ride.found
+                _polylines.value = roads
+            }
+            onTheRoads = drawn
+            val buses = marked(drawn)
+            _rendered.value = ofRoute(RenderedState(buses = buses, isGoMode = watch.isGoMode, updatedAt = now))
             if (updateSheet) {
-                val selected = selID?.let { id -> drawn.firstOrNull { it.id == id } }
-                val currentLoading = isLoadingOverride ?: _sheet.value.isLoading
                 _sheet.value = SheetState(
-                    isLoading = currentLoading,
+                    isLoading = ride.isLoading || (isStale && problem == null),
                     problem = problem,
                     lineID = watch.lineID,
                     approaching = approaching,
-                    selectedBusID = selID,
-                    selectedBus = selected,
-                    lastPollAt = observedAt,
+                    selectedBusID = selectedBusID,
+                    selectedBus = buses.firstOrNull { it.isSelected },
+                    lastPollAt = snapshot?.updatedAt,
                     countdownTick = now,
                 )
             }
         }
+    }
+
+    /** The planned line's bus nearest the time the plan has, if there's one within a few minutes of it. */
+    private fun yours(watch: BusWatch, stopID: String?, buses: List<TfLBuses.Bus>): String? {
+        val planned = watch.plannedDeparture ?: return null
+        return buses.mapNotNull { bus -> bus.due[stopID ?: return null]?.let { bus.id to abs(it since planned) } }
+            .filter { it.second <= 8 * 60.0 }
+            .minByOrNull { it.second }?.first
+    }
+
+    /**
+     * With several lines on the map at once, only the buses that could matter to the ride: none
+     * already past where you get off, and of those yet to start, only the next (the rest would
+     * pile up at the first stop).
+     */
+    private fun worthDrawing(buses: List<TfLBuses.Bus>, line: BusSnapshot.Line, at: Instant, selectedID: String?): List<TfLBuses.Bus> {
+        val last = (line.endIndex ?: line.stopIndex ?: line.route.stops.lastIndex) + 1
+        val next = buses.filter { it.waiting }.mapNotNull { bus -> bus.due.values.minOrNull()?.let { bus.id to it } }
+            .minByOrNull { it.second }?.takeIf { (it.second since at) < STARTING_SOON_SECONDS }?.first
+        return buses.filter { it.id == selectedID || (it.nextStop <= last && (!it.waiting || it.id == next)) }
+    }
+
+    /** The road each line's bus comes in on and takes you along; dashed for the lines that weren't the plan. */
+    private fun overlays(ride: BusRide): List<RouteOverlay> = ride.watch.allLines.mapNotNull { watched ->
+        val line = ride.found[watched.lineID] ?: return@mapNotNull null
+        val isPlanned = watched.lineID == ride.watch.lineID
+        val points = line.stopIndex?.let { line.route.ridePath(it, line.endIndex, stopsBack = if (isPlanned) 10 else 8) }
+            ?.takeIf { it.size >= 2 } ?: line.route.path
+        if (points.size < 2) return@mapNotNull null
+        RouteOverlay("${line.route.lineID}|${line.route.direction}", line.route.lineID, line.route.direction, points, isDashed = !isPlanned)
     }
 
     private fun republishStop(
@@ -775,7 +901,9 @@ class LiveBusStore(
         }
 
         val filter = watch.normalisedFilter
-        val usable = arrivals.filter { (it.expected since now) >= -ARRIVAL_GRACE_SECONDS }
+        val placedAt = placingAt(now, observedAt)
+        val isStale = placedAt < now
+        val usable = arrivals.filter { (it.expected since placedAt) >= -ARRIVAL_GRACE_SECONDS }
             .filter { filter == null || it.lineID == filter }
             .sortedBy { it.expected }
 
@@ -796,14 +924,14 @@ class LiveBusStore(
                 ?: continue
             val (route, stopIdx) = pair
             val routePredictions = items.flatMap { predMap[it.vehicleID].orEmpty() }
-            val rawBuses = TfLBuses.buses(route, routePredictions, at = now, observedAt = observedAt)
+            val rawBuses = TfLBuses.buses(route, routePredictions, at = placedAt, observedAt = observedAt)
             val wantedIDs = items.map { it.vehicleID }.toSet()
             val routeKeyStr = "${route.lineID}|${route.direction}"
 
             for (bus in rawBuses) {
                 if (bus.id !in wantedIDs) continue
                 keptIDs += bus.id
-                val smoothed = synchronized(lock) { motion.smooth(bus, route, routeKeyStr, now) }
+                val smoothed = synchronized(lock) { motion.smooth(bus, route, routeKeyStr, placedAt) }
                 val arrival = trackedByVehicle[bus.id]
                 val due = bus.due[watch.stop.id] ?: arrival?.expected
                 val stopsAway = if (bus.nextStop <= stopIdx) max(0, stopIdx - bus.nextStop + 1) else null
@@ -814,11 +942,12 @@ class LiveBusStore(
                     coordinate = smoothed.coordinate,
                     heading = smoothed.heading,
                     destination = smoothed.destination.ifEmpty { arrival?.destination.orEmpty() },
-                    dueAtBoarding = due,
-                    stopsAway = stopsAway,
+                    dueAtBoarding = due.takeIf { !isStale },
+                    stopsAway = stopsAway.takeIf { !isStale },
                     isYours = false,
-                    isSelected = smoothed.id == selID,
+                    isSelected = false,
                     waiting = smoothed.waiting,
+                    isStale = isStale,
                 )
             }
 
@@ -857,9 +986,9 @@ class LiveBusStore(
             if (watchGeneration != gen) return
             motion.prune(keptIDs)
             if (updatePolylines) _polylines.value = overlays
-            _rendered.value = RenderedState(buses = drawn, isGoMode = false, updatedAt = now)
+            val buses = marked(drawn)
+            _rendered.value = RenderedState(buses = buses, isGoMode = false, updatedAt = now)
             if (updateSheet) {
-                val selected = selID?.let { id -> drawn.firstOrNull { it.id == id } }
                 val currentLoading = isLoadingOverride ?: _sheet.value.isLoading
                 _sheet.value = SheetState(
                     isLoading = currentLoading,
@@ -867,8 +996,8 @@ class LiveBusStore(
                     stopID = watch.stop.id,
                     lineFilter = filter,
                     stopArrivals = arrivals,
-                    selectedBusID = selID,
-                    selectedBus = selected,
+                    selectedBusID = selectedBusID,
+                    selectedBus = buses.firstOrNull { it.isSelected },
                     lastPollAt = observedAt,
                     countdownTick = now,
                 )
@@ -890,47 +1019,12 @@ class LiveBusStore(
         }
     }
 
-    private suspend fun fetchLinePredictions(
-        lineID: String,
-        appKey: String?,
-        forceRefresh: Boolean,
-        gen: Long,
-    ): FetchResult<List<TfLBuses.Prediction>> {
-        val now = clock()
-        if (!forceRefresh) {
-            val cached = synchronized(lock) { linePredictionsCache[lineID] }
-            if (cached != null && (now since cached.fetchedAt) < CACHE_FRESH_SECONDS) {
-                return FetchResult.Ok(cached.predictions)
-            }
-        }
-        val seq = synchronized(lock) { ++requestSequence }
-        if (!budget.take(appKey, clock())) return FetchResult.RateLimited
-        return try {
-            val req = TfLBuses.arrivalsRequest(lineID, appKey)
-            val preds = TfLBuses.parseArrivals(http.data(req))
-            val at = clock()
-            synchronized(lock) {
-                // Only commit when still the active watch and newer than any already-cached response.
-                if (watchGeneration == gen) {
-                    val existingLine = linePredictionsCache[lineID]
-                    if (existingLine == null || seq >= existingLine.sequence) {
-                        linePredictionsCache[lineID] = CachedPredictions(preds, at, seq)
-                    }
-                    for ((vid, list) in preds.groupBy { it.vehicleID }) {
-                        val existingVeh = vehiclePredictionsCache[vid]
-                        if (existingVeh == null || seq >= existingVeh.sequence) {
-                            vehiclePredictionsCache[vid] = CachedPredictions(list, at, seq)
-                        }
-                    }
-                }
-            }
-            FetchResult.Ok(preds)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: ProviderError.Http) {
-            if (e.code == 429) FetchResult.RateLimited else FetchResult.Failed
-        } catch (_: Exception) {
-            FetchResult.Failed
+    /** Keeps a line's answer for its buses too, so going from one route back to all of them asks nothing again. */
+    private fun remember(byVehicle: Map<String, List<TfLBuses.Prediction>>, at: Instant, gen: Long) = synchronized(lock) {
+        if (watchGeneration != gen) return@synchronized
+        val seq = ++requestSequence
+        for ((vid, list) in byVehicle) {
+            if (vehiclePredictionsCache[vid]?.let { it.fetchedAt <= at } != false) vehiclePredictionsCache[vid] = CachedPredictions(list, at, seq)
         }
     }
 
@@ -982,87 +1076,72 @@ class LiveBusStore(
         }
     }
 
-    private fun cachedRoutesForLineLocked(lineID: String): List<TfLBuses.Route> {
-        val normLine = TfLBuses.lineID(lineID) ?: lineID.lowercase(Locale.ROOT)
-        return routesCache.entries.filter { it.key.lineID == normLine }.map { it.value }
-    }
-
-    private suspend fun ensureRouteDirection(lineID: String, direction: String, appKey: String?): FetchResult<List<TfLBuses.Route>> {
-        val normLine = TfLBuses.lineID(lineID) ?: lineID.lowercase(Locale.ROOT)
-        val normDir = direction.lowercase(Locale.ROOT)
-        val key = RouteKey(normLine, normDir)
-        synchronized(lock) {
-            if (normDir in fetchedDirections[normLine].orEmpty()) {
-                return FetchResult.Ok(listOfNotNull(routesCache[key]))
-            }
+    /** The route of [lineID] that calls at [stop], going [direction] if one does, and which of its stops that is. */
+    private fun routeThrough(stop: BusStop, lineID: String, direction: String?): Pair<TfLBuses.Route, Int>? {
+        val (thisWay, others) = feed.knownRoutes(lineID).partition { it.direction.lowercase(Locale.ROOT) == direction }
+        return listOf(thisWay, others).firstNotNullOfOrNull { routes ->
+            routes.firstNotNullOfOrNull { route -> route.indexOf(stop.id)?.let { route to it } }
+                ?: routes.firstNotNullOfOrNull { route -> route.nearestStop(stop.coordinate, within = 90.0)?.let { route to it.first } }
         }
-        if (!budget.take(appKey, clock())) return FetchResult.RateLimited
-        return try {
-            val parsed = TfLBuses.parseRoutes(http.data(TfLBuses.routeRequest(normLine, normDir, appKey)))
-            synchronized(lock) {
-                fetchedDirections.getOrPut(normLine) { mutableSetOf() }.add(normDir)
-                for (r in parsed) {
-                    routesCache[RouteKey.of(r.lineID, r.direction)] = r
-                }
-            }
-            FetchResult.Ok(parsed)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: ProviderError.Http) {
-            if (e.code == 429) FetchResult.RateLimited else FetchResult.Failed
-        } catch (_: Exception) {
-            FetchResult.Failed
-        }
-    }
-
-    private suspend fun ensureLineRoutes(lineID: String, appKey: String?): LineRoutesResult {
-        val normLine = TfLBuses.lineID(lineID) ?: lineID.lowercase(Locale.ROOT)
-        val outcomes = coroutineScope {
-            listOf("inbound", "outbound").map { dir ->
-                async { ensureRouteDirection(normLine, dir, appKey) }
-            }.awaitAll()
-        }
-        val missingRateLimited = outcomes.any { it is FetchResult.RateLimited }
-        val missingFailed = outcomes.any { it is FetchResult.Failed }
-        val routes = synchronized(lock) { cachedRoutesForLineLocked(normLine) }
-        return LineRoutesResult(routes = routes, missingRateLimited = missingRateLimited, missingFailed = missingFailed)
-    }
-
-    private fun pickBestRoute(
-        routes: List<TfLBuses.Route>,
-        watch: BusWatch,
-        requireAlightingMatch: Boolean = false,
-    ): Pair<TfLBuses.Route, Int?>? {
-        if (routes.isEmpty()) return null
-        val boarding = watch.boarding
-        val alighting = watch.alighting
-        if (boarding != null) {
-            val scored = routes.mapNotNull { r ->
-                val b = r.nearestStop(boarding, within = 150.0) ?: return@mapNotNull null
-                val a = alighting?.let { r.nearestStop(it, within = 150.0, after = b.first) }
-                // When the other direction hasn't been fetched yet due to rate limit/failure, don't
-                // lock onto a route that doesn't reach alighting after boarding.
-                if (requireAlightingMatch && alighting != null && a == null) return@mapNotNull null
-                val score = b.second + (if (alighting != null && a == null) 500.0 else (a?.second ?: 0.0))
-                Triple(r, b.first, score)
-            }
-            scored.minByOrNull { it.third }?.let { return it.first to it.second }
-            if (requireAlightingMatch) return null
-        }
-        val hint = watch.directionHint?.lowercase(Locale.ROOT)
-        if (!hint.isNullOrBlank()) {
-            routes.firstOrNull { r ->
-                r.stops.lastOrNull()?.name?.lowercase(Locale.ROOT)?.contains(hint) == true ||
-                    hint.contains(r.stops.lastOrNull()?.name?.lowercase(Locale.ROOT) ?: "")
-            }?.let { return it to null }
-            if (requireAlightingMatch) return null
-        }
-        return if (requireAlightingMatch) null else routes.first() to null
     }
 
     private fun isCurrent(gen: Long): Boolean = synchronized(lock) { watchGeneration == gen }
 
     companion object {
+        /**
+         * What each bus on a route's map is drawn as, by its id. With one you're going for, only that one
+         * and one you've tapped say when they're due: the page has the rest's times, and on a street with a
+         * bus a minute the minutes ran into each other. The others are their line's name, or a dot where a
+         * name would sit on another; with the whole route in view ([isWholeRoute]), dots. One that would
+         * cover yours isn't drawn, so it's missing here. [at] is where each is drawn, [degreesPerDp] the map's scale.
+         */
+        fun marks(
+            buses: List<DrawnBus>, yours: String?, selected: String?, isWholeRoute: Boolean, degreesPerDp: Double,
+            at: (DrawnBus) -> Coordinate = DrawnBus::coordinate,
+        ): Map<String, Mark> {
+            val named = buses.filter { it.id == yours || it.id == selected }
+            val marks = named.associateTo(mutableMapOf()) { it.id to Mark.due }
+            val words = named.toMutableList()
+            val own = if (named.none { it.id == yours }) Mark.due else if (isWholeRoute) Mark.dot else Mark.line
+            for (bus in buses.filter { it.id !in marks }.sortedWith(compareBy({ it.dueAtBoarding ?: Instant.MAX }, { it.id }))) {
+                if (named.any { isUnder(at(it), at(bus), degreesPerDp) }) continue
+                val isClear = words.none { isUnder(at(it), at(bus), degreesPerDp, across = 58.0) }
+                marks[bus.id] = if (isClear) own else Mark.dot
+                if (isClear && own != Mark.dot) words += bus
+            }
+            return marks
+        }
+
+        /**
+         * Whether this bus's dot would land on the pill and minutes of a named one: the bus behind
+         * yours would cover when yours is due. [degreesPerDp] is the map's scale, north to south, and
+         * [across] how far to each side counts, wider when what would land there is a pill itself.
+         */
+        fun isUnder(named: Coordinate, dot: Coordinate, degreesPerDp: Double, across: Double = 32.0): Boolean {
+            if (degreesPerDp <= 0) return false
+            val side = (dot.longitude - named.longitude) * kotlin.math.cos(Math.toRadians(named.latitude)) / degreesPerDp
+            val down = (named.latitude - dot.latitude) / degreesPerDp
+            return kotlin.math.abs(side) < across && down > -maxOf(20.0, across / 2) && down < 40
+        }
+
+        /**
+         * The road your bus comes in by. With the whole route in view and no bus of yours on the road
+         * yet it's a smudge beside the stop.
+         */
+        internal fun showsRoad(marks: Marks?, buses: List<DrawnBus>): Boolean =
+            marks?.isWholeRoute != true || (marks.yours != null && buses.any { it.id == marks.yours })
+
+        /**
+         * Whether a bus's stop is where its minutes would hang, just under it: they go over the bus
+         * then, so when it's due can be read. [degreesPerDp] is the map's scale, north to south.
+         */
+        fun isMinutesPlace(bus: Coordinate, stop: Coordinate, degreesPerDp: Double): Boolean {
+            if (degreesPerDp <= 0) return false
+            val across = (stop.longitude - bus.longitude) * kotlin.math.cos(Math.toRadians(bus.latitude)) / degreesPerDp
+            val down = (bus.latitude - stop.latitude) / degreesPerDp
+            return kotlin.math.abs(across) < 40 && down > -6 && down < 40
+        }
+
         const val MAX_TRACKED_VEHICLES = 10
         const val MAX_PER_LINE_IN_ALL = 2
         const val POLL_INTERVAL_MS = 30_000L
@@ -1071,9 +1150,38 @@ class LiveBusStore(
         const val GO_TICK_MS = 1_600L
         const val SHEET_COUNTDOWN_TICK_SECONDS = 15.0
         const val ARRIVAL_GRACE_SECONDS = 60.0
+        /** Beyond this, a stop is worth naming: it isn't the one you'd be standing at. */
+        const val SAME_STOP_METRES = 40.0
+        const val STARTING_SOON_SECONDS = 600.0
+        /** This long without an answer and the buses go from the map: they could be anywhere. */
+        const val LOST_SECONDS = 5 * 60.0
 
         const val PROBLEM_UNREACHABLE = "Couldn't reach TfL for live buses."
         const val PROBLEM_RATE_LIMITED = "Live buses will show in a moment."
+        const val PROBLEM_NO_TIMES = "TfL has no live times for this bus."
+
+        /**
+         * While a route is being planned, the buses that matter: the next few coming to your stop that
+         * you could be there for, the one you're going for, and one you've tapped. Not the ones already
+         * past it, nor one a minute away from a stop you're half an hour from.
+         */
+        internal fun coming(buses: List<DrawnBus>, yours: String?, selected: String?, from: Instant? = null): List<DrawnBus> {
+            val next = buses.filter { bus -> bus.dueAtBoarding?.let { from == null || it >= from } == true && bus.stopsAway != null && !bus.waiting }
+                .sortedBy { it.dueAtBoarding }.take(3).map { it.id }.toSet()
+            return buses.filter { it.id in next || it.id == yours || it.id == selected }
+        }
+
+        /** During Go, on the way to a bus: without those that will have left before you're at its stop. */
+        internal fun catchable(buses: List<DrawnBus>, yours: String?, selected: String?, from: Instant?): List<DrawnBus> =
+            if (from == null) buses
+            else buses.filter { bus -> bus.id == yours || bus.id == selected || bus.dueAtBoarding?.let { it >= from } != false }
+
+        /**
+         * The soonest due bus worth showing, for someone at the stop at [ready]: one you'd have to hurry
+         * for counts. To the half minute, so the map isn't told of every second.
+         */
+        fun from(ready: Instant): Instant =
+            Instant.ofEpochSecond(Math.floorDiv(ready.minusMillis((PlannedTrip.HURRY_SECONDS * 1000).toLong()).epochSecond, 30L) * 30)
 
         /**
          * Selects up to [MAX_TRACKED_VEHICLES] vehicles to draw on the map:

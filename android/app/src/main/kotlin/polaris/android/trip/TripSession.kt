@@ -9,13 +9,17 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import polaris.engine.DepartureBoard
+import polaris.engine.DeparturePick
 import polaris.engine.DepartureStore
 import polaris.engine.Journey
 import polaris.engine.JourneyQuery
 import polaris.engine.Leg
+import polaris.engine.LiveBuses
+import polaris.engine.LiveRides
 import polaris.engine.LiveTrip
 import polaris.engine.Replan
 import polaris.engine.ReplanAnswer
+import polaris.engine.RideTimes
 import polaris.engine.SavedTrip
 import polaris.engine.TripAlertScheduling
 import polaris.engine.TripPresenter
@@ -50,13 +54,16 @@ class TripSession(
     private val cutoffAlarm: (Instant?) -> Unit = {},
     /** The trip ended by itself: [arrived] at [destination], or past its cut-off. */
     private val endedByItself: (arrived: Boolean, destination: String) -> Unit = { _, _ -> },
+    /** TfL's live times, the same ones the route's page goes by (none in most tests: the timetable alone). */
+    private val rides: RideTimes? = null,
+    private val appKey: () -> String? = { null },
 ) {
     private val _trip = MutableStateFlow<LiveTrip?>(null)
     val trip: StateFlow<LiveTrip?> = _trip.asStateFlow()
     private var ticking: Job? = null
     private var watching: Job? = null
     private val _version = MutableStateFlow(0)
-    /** Bumped when the trip on screen may have changed (its own version, or a new or ended trip). */
+    /** Bumped when what's shown of the trip has changed ([LiveTrip.shown]), or there's a new one or none. */
     val version: StateFlow<Int> = _version.asStateFlow()
 
     /** Bumped each time a trip ends by itself, so the window leaves the trip's page for whatever was open under it. */
@@ -77,17 +84,35 @@ class TripSession(
     /** Go's automatic board loads: nothing offline, and a growing wait after failures. */
     private val boards = polaris.engine.BoardLoads(departures, clock, isOnline)
 
-    private fun make(journey: Journey, query: JourneyQuery, saved: SavedTrip?) = LiveTrip(
+    private fun make(
+        journey: Journey, query: JourneyQuery, saved: SavedTrip?,
+        picks: Map<String, DeparturePick> = emptyMap(), startingFrom: Journey? = null,
+    ) = LiveTrip(
         journey = journey, query = query, scope = scope, clock = clock, fixSource = { tracker.latest },
         timetable = ::timetable, loadBoard = { boards.load(it) }, alerts = alerts, search = search,
         isOnline = isOnline, presenter = presenter, store = store, saved = saved,
+        locationAllowed = { tracker.problem == null },
+        live = rides?.let { LiveBuses(it, ::timetable, appKey) { tracker.latest } } ?: LiveRides.None,
+        picks = picks, startingFrom = startingFrom,
     )
 
-    /** Go, tapped on a journey page: this trip replaces any other. */
-    fun start(journey: Journey, query: JourneyQuery): LiveTrip {
+    /**
+     * Fixes for the trip, once Go follows it: a trip set for later doesn't have GPS running all day
+     * or all night. Asked at every look, so a trip whose time has come, or location allowed since Go
+     * started, starts listening then.
+     */
+    private fun follow(trip: LiveTrip) {
+        if (!trip.isUpcoming) tracker.start()
+    }
+
+    /**
+     * Go, tapped on a journey page: this trip replaces any other. [picks] are the departures that page
+     * was going for and [startingFrom] the times it showed, so Go opens on the same ones.
+     */
+    fun start(journey: Journey, query: JourneyQuery, picks: Map<String, DeparturePick> = emptyMap(), startingFrom: Journey? = null): LiveTrip {
         _trip.value?.let { if (it.journey.id == journey.id && it.isRunning) return it }
         end()
-        return run(make(journey, query, null))
+        return run(make(journey, query, null, picks, startingFrom))
     }
 
     /** A trip found at launch and not yet taken. */
@@ -186,13 +211,17 @@ class TripSession(
         endIfOver(trip)
     }
 
-    /** A new fix: Go looks at once (the two-second ticks don't run while the phone sleeps; fixes wake it). */
-    fun onFix() {
+    /** One look now, before something that depends on the trip as it stands (a nudge whose alarm has come, the app back in front). */
+    fun look() {
         val trip = _trip.value ?: return
         if (!trip.isRunning) return
         trip.refresh()
+        follow(trip)
         endIfOver(trip)
     }
+
+    /** A new fix: Go looks at once (the two-second ticks don't run while the phone sleeps; fixes wake it). */
+    fun onFix() = look()
 
     private fun run(trip: LiveTrip, arrival: Instant? = null): LiveTrip {
         arrivedAt = null
@@ -203,16 +232,13 @@ class TripSession(
         knownService = trip.serviceNews
         armed = null
         _trip.value = trip
-        tracker.start()
+        follow(trip)
         trip.start()
-        watching = scope.launch { trip.version.collect { _version.value += 1 } }
+        watching = scope.launch { trip.shown.collect { _version.value += 1 } }
         ticking = scope.launch {
             while (isActive) {
                 delay(tickMillis)
-                // Location allowed since Go started (asked on the Go tap): start listening now.
-                tracker.start()
-                trip.refresh()
-                endIfOver(trip)
+                look()
             }
         }
         return trip

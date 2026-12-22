@@ -11,8 +11,8 @@ import kotlinx.serialization.Serializable
 class TransitousProvider(private val http: HTTP) : JourneyProvider {
     override val id = ProviderID.transitous
 
-    override suspend fun journeys(query: JourneyQuery, deep: Boolean): List<Journey> =
-        parse(http.data(request(query, deep)), query.origin.name, query.destination.name)
+    override suspend fun journeys(query: JourneyQuery, deep: Boolean, onAnswer: suspend (List<Journey>) -> Unit): List<Journey> =
+        parse(http.data(request(query, deep)), query.origin.name, query.destination.name).also { onAnswer(it) }
 
     fun request(query: JourneyQuery, deep: Boolean): HttpRequest = HttpRequest(
         HTTP.url(

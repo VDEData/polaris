@@ -2,29 +2,44 @@
 <!-- The journey page, its departure strips, the board page and what's leaving near you. iOS's words where it has them. -->
 <resources>
     <!-- Header -->
-    <string name="journey_title">%1$s\u00A0–\u00A0%2$s ·\u00A0%3$s</string>
     <string name="journey_direct">Direct</string>
     <string name="journey_duration_minutes">%s\u00A0min</string>
     <string name="journey_duration_hours">%1$s h %2$s</string>
     <plurals name="journey_changes">
-        <item quantity="one">%s change</item>
-        <item quantity="other">%s changes</item>
+        <item quantity="one">%s\u00A0change</item>
+        <item quantity="other">%s\u00A0changes</item>
     </plurals>
     <string name="journey_walk_minutes">%s\u00A0min walk</string>
-    <string name="journey_summary">%1$s ·\u00A0%2$s</string>
-    <string name="journey_summary_fare">%1$s ·\u00A0%2$s ·\u00A0%3$s</string>
+    <string name="journey_summary">%1$s\u00A0· %2$s</string>
     <string name="journey_leave_at">Leave at %s</string>
     <string name="journey_leave_in">Leave in %s\u00A0min</string>
     <string name="journey_leave_now">Leave now</string>
+    <!-- Another day: "Leave tomorrow at 09:45". -->
+    <string name="journey_leave_day_at">Leave %1$s at %2$s</string>
+    <!-- A walk all the way has nothing to catch. -->
+    <string name="journey_leave_ready">Leave when you\'re ready</string>
+    <string name="journey_time_cancelled">%s cancelled</string>
+    <string name="journey_not_running">Not running</string>
+    <!-- Its departure has gone, or goes before you can be there, with nothing listed after it. -->
+    <string name="journey_has_gone">The %s has gone</string>
+    <string name="journey_too_late">Too late for the %s</string>
+    <string name="journey_go_finds_another">Go finds another way</string>
+    <string name="journey_from">From %s</string>
+    <!-- The one-row bar: when to leave, when you\'re there. -->
+    <string name="journey_bar">%1$s\u00A0· arrive %2$s</string>
+    <string name="journey_bar_about">%1$s\u00A0· arrive about %2$s</string>
     <string name="journey_was_due">Was due to leave at %s</string>
     <string name="journey_share">Share</string>
     <string name="journey_share_with">Share this journey</string>
-    <string name="journey_share_walking">On my way to %1$s, walking. Arriving about %2$s.</string>
-    <string name="journey_share_taking">On my way to %1$s, taking the %2$s. Arriving about %3$s.</string>
-    <string name="journey_list_and">%1$s and %2$s</string>
-    <string name="journey_list_comma">%1$s, %2$s</string>
-    <string name="journey_more">More for this journey</string>
-    <string name="journey_open_in">Open in %s</string>
+    <string name="journey_share_walking">On my way to %s, walking.</string>
+    <string name="journey_share_taking">On my way to %1$s, taking the %2$s.</string>
+    <!-- Not soon: %2$s is "at 18:20" or "tomorrow at 09:45". -->
+    <string name="journey_share_later_walking">Going to %1$s, leaving %2$s, walking.</string>
+    <string name="journey_share_later_taking">Going to %1$s, leaving %2$s, taking the %3$s.</string>
+    <string name="journey_share_at">at %s</string>
+    <string name="journey_share_day_at">%1$s at %2$s</string>
+    <string name="journey_share_arriving">%1$s Arriving about %2$s.</string>
+    <string name="journey_share_arriving_day">%1$s Arriving about %2$s %3$s.</string>
     <string name="journey_gone">This route wasn\'t kept</string>
     <string name="journey_gone_body">Android closed Polaris while it was in the background. Go back to the routes and search again.</string>
     <string name="journey_back_to_routes">Back to the routes</string>
@@ -34,65 +49,133 @@
     <!-- Itinerary -->
     <string name="journey_start">Start</string>
     <string name="journey_walk">Walk %s</string>
-    <string name="journey_walk_distance">Walk %1$s ·\u00A0%2$s</string>
-    <string name="journey_metres">%s m</string>
-    <string name="journey_kilometres">%s km</string>
-    <string name="journey_directions">Directions</string>
+    <string name="journey_walk_distance">Walk %1$s\u00A0· %2$s</string>
+    <!-- Before setting off, where the walk to the first ride is behind you. -->
+    <string name="journey_at_stop">You\'re at the stop</string>
+    <string name="journey_at_station">You\'re at the station</string>
+    <!-- A walk between platforms inside one station. -->
+    <string name="journey_change">Change, %s</string>
+    <string name="journey_change_distance">Change, %1$s\u00A0· %2$s</string>
+    <string name="journey_metres">%s\u00A0m</string>
+    <string name="journey_kilometres">%s\u00A0km</string>
     <string name="journey_directions_label">Walking directions in your maps app</string>
-    <string name="journey_towards">towards %s</string>
+    <string name="journey_to">to %s</string>
     <plurals name="journey_stops">
-        <item quantity="one">%s stop</item>
-        <item quantity="other">%s stops</item>
+        <item quantity="one">%s\u00A0stop</item>
+        <item quantity="other">%s\u00A0stops</item>
     </plurals>
-    <string name="journey_stops_duration">%1$s ·\u00A0%2$s</string>
+    <string name="journey_stops_duration">%1$s\u00A0· %2$s</string>
     <string name="journey_show_stops">Show the stops</string>
     <string name="journey_hide_stops">Hide the stops</string>
     <string name="journey_show_on_map">Show this part on the map</string>
     <string name="journey_platform">Platform %s</string>
     <string name="journey_stop_letter">Stop %s</string>
+    <!-- The departure you\'re going for leaves from another stop: "Stop F, 80 m further on". -->
+    <string name="journey_stop_further">%1$s, %2$s further on</string>
+    <string name="journey_another_stop">Another stop</string>
     <string name="journey_live">Live</string>
-    <string name="journey_found_by">Found by</string>
-    <string name="journey_check_other">Check with another app</string>
+    <string name="journey_found_by">Found by %s</string>
+    <string name="journey_show_sources">Shows how each found it</string>
+    <string name="journey_hide_sources">Hides how each found it</string>
+    <string name="journey_open_elsewhere">Open in another app</string>
     <string name="journey_read_notice">Shows the full message</string>
     <string name="journey_arrive">Arrive %s</string>
+    <!-- Past what a later ride's departures cover. -->
+    <string name="journey_arrive_about">Arrive about %s</string>
+    <!-- Where the route ends, read out: the place, when you\'re there, then "1 change, 8 min walk". -->
+    <string name="journey_end_spoken">%1$s, arrive %2$s. %3$s</string>
 
     <!-- Departure strip -->
     <string name="strip_checking">Checking departures…</string>
     <string name="strip_none">No departure times for this stop</string>
     <string name="strip_cancelled">cancelled</string>
-    <string name="strip_gone">gone</string>
     <string name="strip_yours">yours</string>
     <string name="strip_same">same</string>
     <string name="strip_later">+%s min</string>
     <string name="strip_sooner">−%s min</string>
-    <string name="strip_there">there</string>
-    <string name="strip_cancelled_next">Your %1$s is cancelled. The next is %2$s.</string>
-    <string name="strip_cancelled_only">Your %s is cancelled.</string>
-    <string name="strip_late">Running %s\u00A0min late.</string>
-    <string name="strip_earlier">Make the %1$s and you reach %2$s %3$s\u00A0min sooner.</string>
-    <string name="strip_miss">Miss it and the %1$s gets you there %2$s\u00A0min later.</string>
     <string name="strip_all">All departures from %s</string>
-    <string name="strip_open_board">Opens all departures from this stop</string>
-    <string name="strip_tile">%1$s, %2$s</string>
+    <string name="strip_not_running">not running</string>
+    <string name="strip_may_not_run">may not run</string>
+    <string name="strip_now">now</string>
+    <!-- Under a departure's time: how long until it leaves. -->
+    <string name="strip_wait">in %1$d min</string>
+    <!-- Under one an hour or more off, where nothing says what it would do to the trip. -->
+    <string name="strip_wait_long">later</string>
+    <string name="strip_too_soon">too soon</string>
+    <string name="strip_gone">gone</string>
+
+    <!-- A ride\'s departures as one control -->
+    <string name="picker_label">Departures</string>
+    <string name="picker_all">All departures</string>
+    <!-- The same in the control's last cell. -->
+    <string name="picker_all_short">All</string>
+    <string name="picker_none_left">No more listed</string>
+    <string name="picker_take">Take this one</string>
+    <string name="picker_spoken_too_soon">leaves before you can get there</string>
+    <string name="picker_spoken_now">leaving now</string>
+    <string name="picker_spoken_in">leaves in %s</string>
+    <string name="picker_spoken_same">gets you there at the same time</string>
+    <string name="picker_spoken_later">gets you there %s later</string>
+    <string name="picker_spoken_sooner">gets you there %s sooner</string>
+    <string name="picker_spoken_live">live</string>
+    <plurals name="picker_spoken_minutes">
+        <item quantity="one">%s minute</item>
+        <item quantity="other">%s minutes</item>
+    </plurals>
+    <plurals name="picker_spoken_hours">
+        <item quantity="one">%s hour</item>
+        <item quantity="other">%s hours</item>
+    </plurals>
+
+    <!-- The one line under them -->
+    <string name="ride_due">At your stop now</string>
+    <string name="ride_next">Your stop is next</string>
+    <plurals name="ride_stops_away">
+        <item quantity="one">%1$d stop away, at %2$s</item>
+        <item quantity="other">%1$d stops away, at %2$s</item>
+    </plurals>
+    <string name="ride_tight_live">Tight: hurry for this one. %s</string>
+    <string name="ride_tight">Tight: you\'d have to hurry</string>
+    <string name="ride_on_time">On time</string>
+    <string name="ride_late">%s\u00A0min late</string>
+    <string name="ride_not_running">The %1$s isn\'t running. %2$s</string>
+    <string name="ride_may_not_run">TfL said at %1$s that the %2$s wasn\'t running. Check before you go.</string>
+    <string name="ride_cancelled">The %s is cancelled.</string>
+    <string name="ride_gone">The %s has gone.</string>
+    <string name="ride_not_coming">The %s isn\'t coming.</string>
+    <string name="ride_too_far">You can\'t make the %s now.</string>
+    <string name="ride_instead">%1$s This is the %2$s.</string>
+    <string name="ride_looking">Finding live buses</string>
+    <string name="ride_unavailable">Live times unavailable</string>
+    <string name="ride_timetable_only">Timetable only, no live bus yet</string>
 
     <!-- Board page -->
     <string name="board_title">Departures</string>
-    <string name="board_and_else">and anything else stopping at %s</string>
-    <string name="board_nothing">Nothing in the timetable stops at %1$s from here around %2$s.</string>
+    <!-- "73 or 476 to Stoke Newington": said once where every one listed goes the same way. -->
+    <string name="board_heading">%1$s to %2$s</string>
+    <string name="board_calling">Calling at %s</string>
+    <string name="board_nothing">Nothing stops at %1$s from here around %2$s.</string>
     <string name="board_source">Times from Transitous (open timetables). A dot marks a live time.</string>
-    <string name="board_columns">Each row: when it reaches %s, the minutes until it leaves, and how much sooner or later than your train it gets there.</string>
+    <!-- With no live time listed. -->
+    <string name="board_source_timetable">Times from Transitous (open timetables).</string>
+    <string name="board_source_buses">Live buses from TfL, other times from Transitous (open timetables). A dot marks a live time.</string>
     <string name="board_refresh">Refresh departures</string>
     <string name="board_close">Close departures</string>
     <string name="board_cancelled">Cancelled</string>
+    <string name="board_not_running">Not running</string>
+    <string name="board_may_not_run">May not run</string>
+    <string name="board_too_soon">Too soon</string>
     <string name="board_gone">Gone</string>
     <string name="board_now">Now</string>
     <string name="board_minutes">%s\u00A0min</string>
     <string name="board_yours">Yours</string>
     <string name="board_arrives">Arrives %s</string>
-    <string name="board_reaches">%1$s %2$s</string>
+    <!-- "Abbey Wood 12:14": when it gets to the stop you get off at. -->
+    <string name="board_there">%1$s %2$s</string>
     <string name="board_platform">platform %s</string>
     <string name="board_stop">stop %s</string>
-    <string name="board_scheduled">Scheduled %s</string>
+    <!-- Spoken for the struck-through time beside the one it has moved to. -->
+    <string name="board_was">was %s</string>
     <string name="board_offline">You\'re offline</string>
     <string name="board_not_answering">Transitous isn\'t answering right now</string>
     <string name="board_failed">Couldn\'t load departures</string>
@@ -102,25 +185,29 @@
     <string name="nearby_refresh">Refresh what\'s leaving near you</string>
     <string name="nearby_location_off">Turn on location for Polaris to see what\'s leaving near you.</string>
     <string name="nearby_use_location">Use my location</string>
-    <string name="nearby_none">Nothing is leaving from stops within 400 m right now.</string>
+    <string name="nearby_none">Nothing leaving within 400\u00A0m</string>
     <string name="nearby_finding">Finding departures near you…</string>
-    <string name="nearby_no_fix">Couldn\'t find where you are, so nothing near you could be looked up.</string>
+    <string name="nearby_no_fix">Can\'t find where you are</string>
     <string name="nearby_try_again">Try again</string>
-    <string name="nearby_all_gone">Everything listed here has left. Refresh for what\'s leaving now.</string>
+    <string name="nearby_all_gone">No more departures listed</string>
+    <string name="nearby_ask_again">Refresh</string>
     <string name="nearby_dot">·</string>
     <string name="nearby_metres">%s\u00A0m</string>
     <string name="nearby_show_more">Show %s more</string>
     <string name="nearby_show_fewer">Show fewer</string>
     <string name="nearby_to">to %s</string>
-    <string name="nearby_stop_distance">%1$s ·\u00A0%2$s\u00A0m</string>
+    <string name="nearby_stop_distance">%1$s\u00A0· %2$s\u00A0m</string>
     <string name="nearby_now">Now</string>
     <string name="nearby_minutes_suffix">%s\u00A0min</string>
     <string name="nearby_open">Shows the next departures</string>
     <string name="line_leaving">Leaving</string>
-    <string name="line_stop_away">%1$s ·\u00A0%2$s m away</string>
+    <string name="line_stop_away">%1$s\u00A0· %2$s m away</string>
     <string name="line_gone">These times weren\'t kept</string>
     <string name="line_gone_body">Android closed Polaris while it was in the background. Refresh to see what\'s leaving now.</string>
-    <string name="line_all_gone">These have all left. Refresh for what\'s leaving now.</string>
+    <string name="line_title_stop">Stop %s</string>
+    <string name="line_title_bus">Bus %s</string>
+    <string name="line_title_coach">Coach %s</string>
+    <string name="line_title_line">%s line</string>
     <string name="line_source">Times from Transitous (open timetables), live where marked.</string>
 
     <!-- Bus stops and live moving buses -->
@@ -141,12 +228,13 @@
     <string name="bus_stop_distance_metres">%s\u00A0m</string>
     <string name="bus_stop_problem_unreachable">Couldn\'t reach TfL for live buses.</string>
     <string name="bus_stop_problem_rate_limited">Live buses will show in a moment.</string>
+    <string name="bus_stop_problem_no_times">TfL has no live times for this bus.</string>
     <string name="bus_stop_finding">Finding live buses…</string>
     <string name="bus_stop_none">No buses on the way right now.</string>
     <string name="bus_stop_none_line">No route %s buses on the way right now.</string>
     <string name="bus_stop_due">Due</string>
     <string name="bus_stop_minutes">%s\u00A0min</string>
-    <string name="bus_stop_bar_next">%1$s ·\u00A0%2$s</string>
+    <string name="bus_stop_bar_next">%1$s\u00A0· %2$s</string>
     <string name="bus_stop_clear_bus">Clear selected bus</string>
     <string name="bus_stop_focus_bus">Show this bus on the map</string>
     <string name="bus_stop_waiting">At terminus</string>
@@ -156,6 +244,9 @@
     <string name="bus_stop_gone">This bus stop wasn\'t kept.</string>
     <string name="bus_where_are_buses">Where are the buses?</string>
     <string name="bus_approaching_yours">Yours</string>
+    <!-- After how many stops away it is: another bus that leaves from a different stop. -->
+    <string name="bus_approaching_from">from %s</string>
+    <string name="bus_approaching_tight">Tight\u00A0· %s\u00A0min walk</string>
     <plurals name="bus_stops_away">
         <item quantity="one">%d stop away</item>
         <item quantity="other">%d stops away</item>

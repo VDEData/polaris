@@ -29,23 +29,8 @@ struct MapCanvas: View {
     /// The map's own buttons live outside it, in the lane under the clock.
     @Namespace private var mapScope
 
-    /// Go's ride wins over whatever the page asked to show. When inspecting a journey bus leg,
-    /// enriches the watched line with any other verified bus lines from that stop's departure board
-    /// so all acceptable buses appear live on the map even if the planner only returned one.
-    private var busWatch: BusWatch? {
-        if let tripWatch = router.trip?.busWatch { return tripWatch }
-        if case .journey(let journey, _) = scene.content,
-           let focusedID = scene.focusedLeg,
-           let leg = journey.legs.first(where: { $0.id == focusedID }),
-           leg.mode == .bus,
-           let base = scene.busWatch,
-           let legWatch = BusWatch(leg: leg),
-           base.samePrimary(as: legWatch) {
-            let extras = departures.board(leg)?.value?.alternativeBusLines(for: leg) ?? []
-            return BusWatch(leg: leg, extraLines: extras)
-        }
-        return scene.busWatch
-    }
+    /// Go's ride wins over whatever the page asked to show.
+    private var busWatch: BusWatch? { router.trip?.busWatch ?? scene.busWatch }
     /// A pressed bus stop's multi-route watch, active whenever Go isn't overriding the map.
     private var busStopWatch: BusStopWatch? { router.trip == nil ? scene.busStopWatch : nil }
     /// Pages where viewport bus stops can show (kept clear while watching live buses on a pressed
@@ -69,19 +54,14 @@ struct MapCanvas: View {
             if location.isAuthorized {
                 UserAnnotation { LocationDot().environment(location).environment(scene) }
             }
-            // Underground the phone keeps the platform's fix: where the ride has got to by the
-            // clock, drawn hollow so it reads as an estimate, not a fix.
-            if let estimate = router.trip?.estimatedPosition {
-                Annotation("", coordinate: estimate.clLocation, anchor: .center) { EstimatedDot() }
-                    .annotationTitles(.hidden)
-            }
+            if let trip = router.trip { TripEstimateLayer(trip: trip) }
             if case .home = scene.content, scene.pins.isEmpty { nearbyTransitStops }
             if allowsBusStopLayer { mapBusStops }
             ForEach(scene.pins) { place in
                 Marker(place.name, coordinate: place.coordinate.clLocation).tint(Theme.tint)
             }
             if case .stop(let coordinate, let name, let color) = scene.content {
-                Annotation(name, coordinate: coordinate.clLocation) { StopDot(color: color) }
+                Annotation(StopName.short(name), coordinate: coordinate.clLocation) { StopDot(color: color) }
             }
             if case .busStop(let stop) = scene.content {
                 Annotation(stop.name, coordinate: stop.coordinate.clLocation) {
@@ -92,12 +72,20 @@ struct MapCanvas: View {
                 .annotationTitles(.visible)
             }
             if busWatch != nil || busStopWatch != nil {
-                LiveBusRoutesLayer(render: buses.render)
-                LiveBusMarkersLayer(
+                // The road your bus comes in by. With the whole route in view and no bus of yours on
+                // the road yet it's a smudge beside the stop.
+                if router.trip != nil || !scene.isJourney || scene.isAtStop || scene.yourBus != nil {
+                    LiveBusRoutesLayer(render: buses.render)
+                }
+                TripBusMarkersLayer(
+                    trip: router.trip,
                     render: buses.render,
-                    yours: router.trip?.yourBus?.id,
                     selected: buses.selectedVehicleID,
                     allowAmbientPulse: router.trip == nil && busStopWatch != nil,
+                    onlyComing: router.trip == nil && scene.isJourney,
+                    isRoute: router.trip != nil || scene.isJourney,
+                    isWholeRoute: router.trip == nil && scene.isJourney && !scene.isAtStop,
+                    degreesPerPoint: visibleRegion.map { $0.latDelta / max($0.heightPoints, 1) } ?? 0,
                     scene: scene,
                     onSelectBus: selectBus
                 )
@@ -113,6 +101,7 @@ struct MapCanvas: View {
                 JourneyLines(journey: journey, dimmed: false, walkOverride: router.trip?.walk?.path,
                              activeLeg: router.trip.map { $0.leg.id } ?? scene.focusedLeg, onImagery: onImagery)
                 JourneyStops(journey: journey, destination: destination, inTrip: router.trip != nil,
+                             unnamed: scene.isAtStop || scene.yourBus == nil ? nil : busWatch?.from,
                              resolvingKey: resolvingJourneyStopKey, onTapBusStop: tapJourneyBusStop)
                 // A faster way on offer, edged in blue over the current one, to see where it goes.
                 if let offer = router.trip?.offer {
@@ -194,10 +183,15 @@ struct MapCanvas: View {
             scene.windowChangedShape()
             if let raw = rawMapRegion { visibleRegion = uncoveredRegion(using: proxy, fallback: raw) }
         }
-        .onChange(of: ButtonLane(width: mapWidth, onCover: router.barIsBeside), initial: true) { _, lane in
-            // On a narrow phone, and on the cover, the map's buttons run down the trailing side,
-            // about 56 pt, kept clear when framing.
-            scene.setButtonLane(lane.width < 400 && lane.width > 0 ? 56 / lane.width : 0)
+        .onChange(of: (mapSize.height - bottomInset).rounded(), initial: true) { _, height in
+            // MapKit's logo and Legal link, along the bottom of what's showing, and a bus's minutes,
+            // which hang under it.
+            scene.setCreditLane(height > 120 ? 44 / height : 0)
+        }
+        .onChange(of: ButtonLane(width: mapWidth, isPane: router.isPane), initial: true) { _, lane in
+            // On a phone, and on the cover, the map's buttons run down the trailing side, about
+            // 56 pt, kept clear when framing. Wide open they're off the map's half.
+            scene.setButtonLane(!lane.isPane && lane.width < 500 && lane.width > 0 ? 56 / lane.width : 0)
         }
         .task(id: visibleArea) {
             try? await Task.sleep(for: .milliseconds(700))
@@ -226,32 +220,13 @@ struct MapCanvas: View {
                 await buses.runStop(busStopWatch, appKey: settings.tflKey)
             }
         }
+        .background { YourBusCamera(render: buses.render, scene: scene) }
         // Stood half-open on a table, the map has only the upright half: centre you in it again.
         .onChange(of: router.inTablePose) {
             if let trip = router.trip { updateCamera(for: trip) }
         }
-        // Go starts before the first fix more often than not; pick you up when it comes.
-        .onChange(of: router.trip?.position != nil) { _, located in
-            if located, let trip = router.trip { updateCamera(for: trip) }
+        .background { TripCamera(trip: router.trip, render: buses.render, scene: scene) }
         }
-        // Step, phase, or tunnel GPS changes during Go keep the camera tuned to what you're doing now:
-        // walking follows heading, riding stays north-up (or frames your underground estimate),
-        // and arriving frames the destination.
-        .onChange(of: tripCameraKey) {
-            if let trip = router.trip { updateCamera(for: trip) }
-        }
-        }
-    }
-
-    private struct TripCameraKey: Equatable {
-        var legIndex: Int?
-        var phase: GoPhase?
-        var underground: Bool
-    }
-
-    private var tripCameraKey: TripCameraKey {
-        TripCameraKey(legIndex: router.trip?.legIndex, phase: router.trip?.phase,
-                      underground: router.trip.map { $0.phase == .riding && $0.trustedPosition == nil } ?? false)
     }
 
     private func updateCamera(for trip: LiveTrip) {
@@ -421,7 +396,7 @@ struct MapCanvas: View {
 
     private struct ButtonLane: Equatable {
         var width: CGFloat
-        var onCover: Bool
+        var isPane: Bool
     }
 
     private struct StopFetchTask: Equatable {
@@ -452,7 +427,10 @@ struct MapCanvas: View {
         return Router.lowHeight
     }
 
-    private var sheetInset: CGFloat { router.restHeight ?? mapSize.height * 0.48 }
+    /// The sheet's height, and enough over it that MapKit's logo and Legal link clear its rounded corner.
+    private var sheetInset: CGFloat {
+        (router.restHeight ?? router.halfHeight ?? mapSize.height * (router.isShort ? 0.58 : 0.49)) + 12
+    }
 
     /// Viewport-driven, Citymapper-style bus stops across the visible map.
     @MapContentBuilder private var mapBusStops: some MapContent {
@@ -495,7 +473,7 @@ struct MapCanvas: View {
         let lines = (departures.nearby?.value ?? []).filter { $0.mode != .bus && $0.mode != .coach }
         let stops = Dictionary(grouping: lines, by: \.stopName).compactMap { $0.value.first }
         ForEach(stops) { line in
-            Annotation(line.stopName, coordinate: line.stopCoordinate.clLocation) {
+            Annotation(StopName.short(line.stopName), coordinate: line.stopCoordinate.clLocation) {
                 Button { router.path.append(.line(line)) } label: {
                     Image(systemName: line.mode.symbol)
                         .font(.system(size: 9, weight: .bold))
@@ -608,6 +586,114 @@ struct EstimatedDot: View {
     }
 }
 
+/// Brings your bus into view on a route's page and its departures: when the map first knows where
+/// it is, when you pick another, and when the view changes. Draws nothing: the buses move all the
+/// time, which the map's own body needn't know.
+struct YourBusCamera: View {
+    var render: BusRenderState
+    var scene: MapScene
+
+    private struct Key: Equatable {
+        var bus: String?
+        var frames: Int
+    }
+
+    var body: some View {
+        let bus = scene.isJourney ? render.buses.first { $0.id == scene.yourBus } : nil
+        Color.clear
+            .onChange(of: Key(bus: bus?.id, frames: scene.busFrames), initial: true) { if let bus { scene.takeIn(bus: bus.coordinate) } }
+            .accessibilityHidden(true)
+    }
+}
+
+/// Underground the phone keeps the platform's fix: where the ride has got to by the clock, drawn
+/// hollow so it reads as an estimate, not a fix. A layer of its own, as it moves with every tick
+/// of Go, which the route's lines don't need to redraw for.
+struct TripEstimateLayer: MapContent {
+    var trip: LiveTrip
+
+    var body: some MapContent {
+        if let estimate = trip.estimatedPosition {
+            Annotation("", coordinate: estimate.clLocation, anchor: .center) { EstimatedDot() }
+                .annotationTitles(.hidden)
+        }
+    }
+}
+
+/// The live buses with yours picked out: in Go the one you're on or going for, on a route's page the
+/// one it leaves with. Asking which it is depends on every fix, so it's asked here and not in the map's own body.
+struct TripBusMarkersLayer: MapContent {
+    var trip: LiveTrip?
+    var render: BusRenderState
+    var selected: String?
+    var allowAmbientPulse: Bool
+    var onlyComing: Bool
+    var isRoute: Bool
+    var isWholeRoute: Bool
+    var degreesPerPoint: Double
+    var scene: MapScene
+    var onSelectBus: (BusRenderState.Bus) -> Void
+
+    var body: some MapContent {
+        LiveBusMarkersLayer(render: render, yours: trip.map(\.markedBusID) ?? scene.yourBus, selected: selected,
+                            from: trip.map(\.busesFrom) ?? scene.busesFrom,
+                            allowAmbientPulse: allowAmbientPulse, onlyComing: onlyComing, isRoute: isRoute, isWholeRoute: isWholeRoute,
+                            degreesPerPoint: degreesPerPoint, stop: trip.map(\.busWatch?.from) ?? scene.busWatch?.from,
+                            scene: scene, onSelectBus: onSelectBus)
+    }
+}
+
+/// Keeps the camera with the trip during Go. Draws nothing: it looks at where you are, which
+/// changes with every fix, so that the map's own body doesn't have to.
+struct TripCamera: View {
+    var trip: LiveTrip?
+    var render: BusRenderState
+    var scene: MapScene
+
+    private struct Key: Equatable {
+        var legIndex: Int?
+        var phase: GoPhase?
+        var underground: Bool
+    }
+
+    private var key: Key {
+        Key(legIndex: trip?.legIndex, phase: trip?.phase,
+            underground: trip.map { $0.phase == .riding && $0.trustedPosition == nil } ?? false)
+    }
+
+    /// The bus you're at the stop for, and how near it's got.
+    private struct Coming: Equatable {
+        var bus: String
+        var step: Int
+    }
+
+    private var coming: (key: Coming, at: Coordinate)? {
+        guard let trip, trip.phase == .waiting, let stop = trip.leg.start, let id = trip.markedBusID,
+              let bus = render.buses.first(where: { $0.id == id }),
+              let step = MapScene.step(away: bus.coordinate.distance(to: stop)) else { return nil }
+        return (Coming(bus: id, step: step), bus.coordinate)
+    }
+
+    var body: some View {
+        let coming = coming
+        Color.clear
+            // Go starts before the first fix more often than not; pick you up when it comes.
+            .onChange(of: trip?.position != nil) { _, located in
+                if located, let trip { scene.follow(trip: trip) }
+            }
+            // Step, phase, or tunnel GPS changes during Go keep the camera tuned to what you're
+            // doing now: walking follows heading, riding stays north-up (or frames your underground
+            // estimate), and arriving frames the destination.
+            .onChange(of: key) {
+                if let trip { scene.follow(trip: trip) }
+            }
+            .onChange(of: coming?.key, initial: true) {
+                if let trip { scene.keepInView(comingBus: coming?.at, for: trip) }
+            }
+            .accessibilityHidden(true)
+    }
+}
+
 /// A wedge from the centre, pointing up, `spread` degrees wide.
 struct HeadingBeam: Shape {
     var spread: Double
@@ -672,12 +758,15 @@ struct JourneyLines: MapContent {
     }
 }
 
-/// Where you board and get off, labelled like an atlas, and the destination's star.
-/// Outside Go, bus boarding and alighting stops are tappable so pressing one opens live buses there.
+/// Where you board and get off, each a ring in its line's colour as on the page, labelled like an
+/// atlas, and the destination's star. Outside Go a bus's stops are tappable, to open live buses there.
 struct JourneyStops: MapContent {
     var journey: Journey
     var destination: Place
     var inTrip: Bool = false
+    /// With the whole route in view, the stop your bus is coming to: its name would run under the
+    /// bus's minutes, and the page has it.
+    var unnamed: Coordinate?
     var resolvingKey: String? = nil
     var onTapBusStop: (Leg, Coordinate, String, Bool) -> Void = { _, _, _, _ in }
 
@@ -688,51 +777,11 @@ struct JourneyStops: MapContent {
     var body: some MapContent {
         ForEach(journey.transitLegs) { leg in
             if let start = leg.start {
-                if leg.mode == .bus, !inTrip {
-                    let isResolving = resolvingKey == Self.stopKey(leg: leg, isBoarding: true)
-                    Annotation(leg.fromName, coordinate: start.clLocation) {
-                        Button { onTapBusStop(leg, start, leg.fromName, true) } label: {
-                            Image(systemName: "bus.fill")
-                                .font(.system(size: 10, weight: .bold))
-                                .foregroundStyle(.white)
-                                .frame(width: 22, height: 22)
-                                .background(Theme.line(leg.lineColor), in: .circle)
-                                .overlay(Circle().strokeBorder(isResolving ? Theme.tint : .white, lineWidth: isResolving ? 3 : 2))
-                                .shadow(color: .black.opacity(0.28), radius: 2, y: 1)
-                                .scaleEffect(isResolving ? 1.15 : 1)
-                                .padding(6)
-                                .contentShape(.circle)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("\(leg.fromName), bus \(leg.line ?? "")")
-                        .accessibilityHint("Shows live buses moving towards this stop")
-                    }
-                } else {
-                    Annotation(leg.fromName, coordinate: start.clLocation) { StopDot(color: leg.lineColor) }
-                }
+                let isUnnamed = unnamed.map { $0.distance(to: start) < 150 } ?? false
+                stop(leg, at: start, name: leg.fromName, isBoarding: true, isNamed: !isUnnamed)
             }
-            if let end = leg.end {
-                if leg.mode == .bus, !inTrip {
-                    let isResolving = resolvingKey == Self.stopKey(leg: leg, isBoarding: false)
-                    Annotation(leg.toName, coordinate: end.clLocation) {
-                        Button { onTapBusStop(leg, end, leg.toName, false) } label: {
-                            StopDot(color: leg.lineColor)
-                                .overlay {
-                                    if isResolving {
-                                        Circle().stroke(Theme.tint, lineWidth: 2.5).frame(width: 19, height: 19)
-                                    }
-                                }
-                                .padding(10)
-                                .contentShape(.circle)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("\(leg.toName), bus stop")
-                        .accessibilityHint("Shows live buses at this stop")
-                    }
-                } else {
-                    Annotation(leg.toName, coordinate: end.clLocation) { StopDot(color: leg.lineColor) }
-                }
-            }
+            // Getting off at the destination itself, the star is there.
+            if let end = leg.end, leg.id != journey.legs.last?.id { stop(leg, at: end, name: leg.toName, isBoarding: false) }
         }
         if let start = journey.legs.first?.start, !journey.legs.isEmpty {
             Annotation("", coordinate: start.clLocation) {
@@ -742,6 +791,28 @@ struct JourneyStops: MapContent {
         Annotation(destination.name, coordinate: (journey.legs.last?.end ?? destination.coordinate).clLocation) {
             FractalStar(size: 30)
                 .background(Circle().fill(Theme.surface).frame(width: 22, height: 22))
+        }
+    }
+
+    @MapContentBuilder private func stop(_ leg: Leg, at point: Coordinate, name: String, isBoarding: Bool, isNamed: Bool = true) -> some MapContent {
+        Annotation(isNamed || inTrip ? StopName.short(name) : "", coordinate: point.clLocation) {
+            if leg.mode == .bus, !inTrip {
+                Button { onTapBusStop(leg, point, name, isBoarding) } label: {
+                    StopDot(color: leg.lineColor)
+                        .overlay {
+                            if resolvingKey == Self.stopKey(leg: leg, isBoarding: isBoarding) {
+                                Circle().stroke(Theme.tint, lineWidth: 2.5).frame(width: 19, height: 19)
+                            }
+                        }
+                        .padding(15)
+                        .contentShape(.circle)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(isBoarding ? "\(name), bus \(leg.line ?? "")" : "\(name), bus stop")
+                .accessibilityHint(isBoarding ? "Shows live buses moving towards this stop" : "Shows live buses at this stop")
+            } else {
+                StopDot(color: leg.lineColor)
+            }
         }
     }
 }
@@ -784,12 +855,14 @@ struct MapButtons: View {
         VStack(spacing: 0) {
             MapUserLocationButton(scope: scope)
             divider
-            if isTurned {
-                MapCompass(scope: scope)
-            } else {
-                MapPitchToggle(scope: scope)
+            if fitsAll {
+                if isTurned {
+                    MapCompass(scope: scope)
+                } else {
+                    MapPitchToggle(scope: scope)
+                }
+                divider
             }
-            divider
             mapStyleMenu
             if showsWholeMap {
                 divider
@@ -896,12 +969,16 @@ struct MapButtons: View {
         return stackTop + baseStackHeight + 44.75 + 12 <= sheetTop
     }
 
-    /// On the cover the stack needs map above the sheet, wherever the stack starts (under Go's
-    /// banner it starts lower). When the sheet rises past even the 3-button base (at full height
-    /// there is no map), the buttons go; Settings keeps its place in the column.
-    private var fits: Bool {
-        guard onCover, let sheetTop = router.sheetTop, let stackTop else { return true }
-        return stackTop + baseStackHeight + 12 <= sheetTop
+    /// The stack needs map above the sheet, wherever the stack starts (under Go's banner it starts
+    /// lower, much lower at the largest text sizes). When the sheet rises past the 3-button base 3D
+    /// goes first, then all of them (at full height there is no map); on the cover Settings keeps its
+    /// place in the column.
+    private var fitsAll: Bool { fits(baseStackHeight) }
+    private var fits: Bool { fits(2 * 44 + 0.75) }
+
+    private func fits(_ height: CGFloat) -> Bool {
+        guard router.foldX == nil, let sheetTop = router.sheetTop, let stackTop else { return true }
+        return stackTop + height + 12 <= sheetTop
     }
 
     /// On the cover, near the top of the map just left of the column. The column's status has no

@@ -30,6 +30,9 @@ import polaris.engine.TimeMode
 class ShellViewModel(private val graph: AppGraph) : ViewModel() {
     val places: StateFlow<PlaceStore.Places> get() = graph.places.places
 
+    /** The routes' views, each with the bus it's going for taken in. */
+    val busFrames = BusFrames()
+
     private val _settingsPage = MutableStateFlow<SettingsPage?>(null)
     /** A page of Settings to open when it shows (Alerts with no server sends people to the Alerts server page). */
     val settingsPage: StateFlow<SettingsPage?> = _settingsPage.asStateFlow()
@@ -234,34 +237,27 @@ class ShellViewModel(private val graph: AppGraph) : ViewModel() {
     private var nearbyJob: kotlinx.coroutines.Job? = null
 
     /**
+     * Whether asking again for what's leaving near the person would do anything yet: the store
+     * takes one request a minute for a place, a failed one included. The buttons that ask are off
+     * until it would. Where they last were is looked up only within that minute.
+     */
+    fun canRefreshNearby(): Boolean = graph.departures.canLoadNearby(null) || graph.departures.canLoadNearby(graph.locator.last())
+
+    /**
      * What's leaving near the person, once they've allowed location: one request, kept a minute
      * and for 150 m by the store, so Home coming back on top or a rotation asks nothing more, and
-     * within that minute no fix is asked for either. Refresh and Try again ([force]) ask again,
-     * but never while a request is on its way or within the store's floor. Without permission it
-     * does nothing (Home offers the way to allow it).
+     * within that minute no fix is asked for either ([canRefreshNearby]). Refresh and Try again
+     * ask through the same rule. Without permission it does nothing (Home offers the way to allow it).
      */
-    fun refreshNearby(force: Boolean = false) {
-        if (!graph.locator.hasPermission || nearbyJob?.isActive == true) return
-        if (!force && graph.departures.nearbyIsFresh()) return
-        if (force && graph.departures.nearbyIsBusy()) {
-            // Held by the floor (or already on its way): the spinner stays for what's left of it,
-            // so the tap is seen to be taken, and nothing more is sent.
-            val held = graph.departures.nearbyHeldFor()
-            if (held > 0 && !_nearbyLoading.value) {
-                nearbyJob = viewModelScope.launch {
-                    _nearbyLoading.value = true
-                    try { kotlinx.coroutines.delay(held * 1000) } finally { _nearbyLoading.value = false }
-                }
-            }
-            return
-        }
+    fun refreshNearby() {
+        if (!graph.locator.hasPermission || nearbyJob?.isActive == true || !canRefreshNearby()) return
         _showsLocation.value = true
         nearbyJob = viewModelScope.launch {
             _nearbyLoading.value = true
             try {
                 val here = graph.locator.current()
                 _nearbyNoFix.value = here == null
-                if (here != null) graph.departures.loadNearby(here, force)
+                if (here != null) graph.departures.loadNearby(here)
             } finally {
                 _nearbyLoading.value = false
             }

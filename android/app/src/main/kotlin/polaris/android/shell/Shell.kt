@@ -5,6 +5,7 @@ import polaris.android.settings.LicencesScreen
 import polaris.android.settings.SetupScreen
 import polaris.android.settings.SettingsPage
 import polaris.android.journey.JourneyScreen
+import polaris.android.go.GoBoardScreen
 import polaris.android.go.GoScreen
 import polaris.android.journey.BoardScreen
 import polaris.android.journey.LineScreen
@@ -79,6 +80,10 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.launch
 import polaris.android.map.CameraFocus
 import polaris.android.map.CameraSnapshot
@@ -117,6 +122,7 @@ import polaris.android.alerts.AlertsScreen
 import polaris.android.alerts.LinePickerScreen
 import polaris.android.alerts.StationPickerScreen
 import polaris.android.home.HomeScreen
+import polaris.android.home.canRefreshNearby
 import polaris.android.map.PolarisMap
 import polaris.android.results.ResultsScreen
 import polaris.android.search.PlaceSearchScreen
@@ -203,7 +209,7 @@ fun PolarisApp(
         // only reaches a trip with no live offer, which then says the faster way has gone.
         if (request.switch && (request.verified || trip.offer == null)) trip.acceptOffer()
         if (pages.lastOrNull() != GoPage) {
-            pages.removeAll { it == GoPage }
+            pages.removeAll { it.isGo }
             pages.add(GoPage)
         }
     }
@@ -216,13 +222,13 @@ fun PolarisApp(
         if (endedItself == endingsSeen) return@LaunchedEffect
         endingsSeen = endedItself
         val ended = graph.trips.endedJourney
-        pages.removeAll { it == GoPage || (it is JourneyPage && it.journeyId == ended) || (it is BoardPage && it.journeyId == ended) }
+        pages.removeAll { it.isGo || (it is JourneyPage && it.journeyId == ended) || (it is BoardPage && it.journeyId == ended) }
     }
     LaunchedEffect(tripOpens) {
         if (!tripOpens) return@LaunchedEffect
         graph.trips.opened()
         if (pages.lastOrNull() != GoPage) {
-            pages.removeAll { it == GoPage }
+            pages.removeAll { it.isGo }
             pages.add(GoPage)
         }
     }
@@ -436,6 +442,16 @@ fun PolarisApp(
 @Composable
 private fun <T> kotlinx.coroutines.flow.StateFlow<T>.collectAsStateLifecycle(): androidx.compose.runtime.State<T> = collectAsStateWithLifecycle()
 
+/** The edge of a card over the map at night: a shadow doesn't show on the dark map, a hairline does. */
+@Composable
+internal fun nightEdge(): BorderStroke? = if (polaris.isNight) BorderStroke(1.dp, androidx.compose.ui.graphics.Color.White.copy(alpha = 0.16f)) else null
+
+/** The card of departures beside a route, kept as its page's three names. */
+private val DockedSaver = androidx.compose.runtime.saveable.listSaver<androidx.compose.runtime.MutableState<BoardPage?>, String>(
+    save = { it.value?.run { listOf(searchId, journeyId, legId) } ?: emptyList() },
+    restore = { saved -> mutableStateOf(if (saved.size == 3) BoardPage(saved[0], saved[1], saved[2]) else null) },
+)
+
 /** Which rest a page asks for when it comes on top: Home goes back to the person's own, the others to half. */
 private fun preferredRest(key: NavKey?): Rest? = when (key) {
     null, is HomePage -> null
@@ -460,7 +476,18 @@ private fun MapAndSheet(
     val density = LocalDensity.current
     val direction = LocalLayoutDirection.current
     val scope = rememberCoroutineScope()
+    val layout = LocalWindowLayout.current
+    // Folded, unfolded or turned with a ride's departures open, they stay open where this shape has them.
+    val docked = rememberSaveable(saver = DockedSaver) { mutableStateOf(null) }
+    val docks = layout.docks
+    remember(docks) {
+        val open = OpenDepartures(pages.toList(), docked.value).placed(docks)
+        docked.value = open.docked
+        if (open.pages.size < pages.size) pages.removeLastOrNull() else open.pages.drop(pages.size).forEach(pages::add)
+    }
     val top = pages.lastOrNull()
+    // A route left takes its card with it.
+    LaunchedEffect(top) { docked.value = docked.value?.takeIf { it.route in pages } }
     val content = scene.of(top)
     val showsLocation by shell.showsLocation.collectAsStateLifecycle()
     val recentre by shell.recentre.collectAsStateLifecycle()
@@ -481,6 +508,7 @@ private fun MapAndSheet(
     var resolvingStopJob by remember { mutableStateOf<Job?>(null) }
 
     val focusCoordinate: (Coordinate) -> Unit = { coord ->
+        shell.busFrames.moved()
         cameraFocus = CameraFocus(coordinate = coord, minZoom = 15.0)
     }
     val openBusStop: (BusStop, String?) -> Unit = { stop, line ->
@@ -540,6 +568,23 @@ private fun MapAndSheet(
             else -> graph.liveBuses.clear()
         }
     }
+    // Apart from the watch, so taking another bus marks it at once and asks TfL for nothing.
+    LaunchedEffect(content.busMarks) { graph.liveBuses.mark(content.busMarks) }
+    LaunchedEffect(content.frame, content.waiting != null) { shell.busFrames.framing(content.frame, isWaiting = content.waiting != null) }
+    LaunchedEffect(content.frame, content.holdsBus, content.busMarks?.yours) {
+        val frame = content.frame ?: return@LaunchedEffect
+        val yours = content.busMarks?.yours?.takeIf { content.holdsBus } ?: return@LaunchedEffect
+        if (shell.busFrames.holds(frame, yours)) return@LaunchedEffect
+        val bus = graph.liveBuses.rendered.mapNotNull { state -> state.buses.firstOrNull { it.id == yours } }.first()
+        shell.busFrames.take(frame, yours, bus.coordinate)
+    }
+    LaunchedEffect(content.frame, content.waiting, content.busMarks?.yours) {
+        val frame = content.frame ?: return@LaunchedEffect
+        val waiting = content.waiting ?: return@LaunchedEffect
+        val yours = content.busMarks?.yours
+        graph.liveBuses.rendered.map { state -> state.buses.firstOrNull { it.id == yours }?.coordinate }.distinctUntilChanged()
+            .collect { shell.busFrames.keep(frame, waiting, it) }
+    }
 
     val sheet = rememberSaveable(saver = SheetState.Saver) { SheetState(Rest.Half, Rest.Half) }
     val bars = remember { mutableStateMapOf<NavKey, Int>() }
@@ -550,6 +595,7 @@ private fun MapAndSheet(
                     graph = graph,
                     shell = shell,
                     pages = pages,
+                    docked = docked,
                     openSearch = openSearch,
                     openSettings = openSettings,
                     openAlerts = openAlerts,
@@ -595,8 +641,6 @@ private fun MapAndSheet(
         val rest = preferredRest(top)
         if (rest == null) sheet.restore(scope) else sheet.request(scope, rest)
     }
-
-    val layout = LocalWindowLayout.current
 
     BoxWithConstraints(Modifier.fillMaxSize().background(polaris.paper)) {
         val heightPx = constraints.maxHeight.toFloat()
@@ -662,10 +706,12 @@ private fun MapAndSheet(
             PaddingValues(top = statusTop + bannerDp, end = 0.dp, bottom = with(density) { (heightPx - sheetTop).coerceAtLeast(0f).toDp() })
         }
 
+        // A bus has its minutes under it.
+        val underBus = if (content.holdsBus || content.waiting != null) 16.dp else 0.dp
         PolarisMap(
             drawing = content.drawing,
             others = content.others,
-            frame = if (top is HomePage && keepHomeCamera) null else content.frame,
+            frame = if (top is HomePage && keepHomeCamera) null else shell.busFrames.of(content.frame),
             night = night,
             modifier = Modifier.fillMaxSize().semantics { isTraversalGroup = true; traversalIndex = 1f },
             contentPadding = covered,
@@ -674,16 +720,19 @@ private fun MapAndSheet(
             // Routes are framed above the credit too, so it never covers the start of a walk or your dot.
             fitPadding = if (wide && scene.dockOf(top) != null) PaddingValues(
                 start = covered.calculateStartPadding(direction), top = covered.calculateTopPadding(), end = covered.calculateEndPadding(direction),
-                bottom = with(density) { dockHeight.toDp() } + 64.dp,
+                // The card stands above the credit.
+                bottom = with(density) { dockHeight.toDp() } + navBottom + 64.dp + underBus,
             ) else PaddingValues(
                 start = covered.calculateStartPadding(direction), top = covered.calculateTopPadding(), end = covered.calculateEndPadding(direction),
-                bottom = covered.calculateBottomPadding() + 32.dp,
+                bottom = covered.calculateBottomPadding() + 32.dp + underBus,
             ),
             // The docked card (wide) and Go's banner are measured after the routes come: a change
             // in either fits the frame again inside the room left.
             // On Go the step is framed again in whatever the sheet's rest leaves showing, so your dot and
-            // the next point stay above the credit when the sheet rises (an offer raises it).
-            refitOn = listOf(if (wide) dockHeight else null, if (banner != null) bannerHeight else null, if (banner != null && !wide) sheet.rest else null),
+            // the next point stay above the credit when the sheet rises (an offer raises it). Once it has
+            // stopped there: on the way, the room left is still the old rest's.
+            refitOn = listOf(if (wide) dockHeight else null, if (banner != null) bannerHeight else null, if (banner != null && !wide) sheet.settled else null),
+            holdFit = !wide && !sheet.isStill,
             showLocation = showsLocation,
             recentre = recentre,
             estimate = content.estimate,
@@ -696,14 +745,17 @@ private fun MapAndSheet(
             clock = graph.clock,
             cameraFocus = cameraFocus,
             allowJourneyStopTap = content.allowJourneyStopTap,
-            onCameraMoveStarted = { isCameraMoving = true },
+            onCameraMoveStarted = {
+                isCameraMoving = true
+                shell.busFrames.moved()
+            },
             onRegionChanged = { region, snapshot ->
                 isCameraMoving = false
                 visibleRegion = region
                 if (snapshot != null) lastCameraSnapshot = snapshot
             },
             onTapBus = { vehicleID ->
-                if (top !is GoPage) {
+                if (top?.isGo != true) {
                     graph.liveBuses.selectBus(vehicleID)
                     // On BusStopPage, StopScreen focuses the selected bus cleanly once via LaunchedEffect.
                     if (top !is BusStopPage) {
@@ -760,7 +812,7 @@ private fun MapAndSheet(
                             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
                             .padding(start = if (wide) layout.mapStart - layout.safeStart else 10.dp, end = 10.dp, top = 8.dp)
                             // A phone's width, centred, in a very wide phone layout (open tall), not a bar with its words in a third of it.
-                            .then(if (wide) Modifier.widthIn(max = 520.dp) else Modifier.widthIn(max = 440.dp).fillMaxWidth())
+                            .then(if (wide) Modifier.widthIn(max = 520.dp) else Modifier.phoneWidth())
                             .onSizeChanged { bannerHeight = it.height },
                     ) { card() }
                 }
@@ -846,8 +898,7 @@ private fun MapAndSheet(
                 shape = MaterialTheme.shapes.extraLarge,
                 color = polaris.paper,
                 shadowElevation = 6.dp,
-                // At night a shadow doesn't show on the dark map: a hairline edge does.
-                border = if (polaris.isNight) androidx.compose.foundation.BorderStroke(1.dp, androidx.compose.ui.graphics.Color.White.copy(alpha = 0.16f)) else null,
+                border = nightEdge(),
             ) { sheetContent() }
         } else {
             val fullHeight = with(density) { (heightPx - (sheet.anchors[Rest.Full] ?: sheet.anchors[Rest.Half] ?: 0f)).toDp() }
@@ -864,6 +915,7 @@ private fun SheetPages(
     graph: AppGraph,
     shell: ShellViewModel,
     pages: androidx.navigation3.runtime.NavBackStack<NavKey>,
+    docked: androidx.compose.runtime.MutableState<BoardPage?>,
     openSearch: (SearchFor) -> Unit,
     openSettings: () -> Unit,
     openAlerts: () -> Unit,
@@ -888,8 +940,9 @@ private fun SheetPages(
             entry<HomePage> { key -> page { HomeScreen(key, graph, shell, openSearch, openSettings, openAlerts = openAlerts, openLine = { line -> if (pages.lastOrNull() == key) pages.add(LinePage(line.id, line.stopName)) }, openGo = { if (pages.lastOrNull() == key) pages.add(GoPage) }) } }
             entry<ResultsPage> { key ->
                 page {
-                    ResultsScreen(key, graph, shell, openSearch, onBack = { pages.removeLastOrNull() }) { journeyId ->
+                    ResultsScreen(key, graph, shell, openSearch, onBack = { pages.removeLastOrNull() }) { journeyId, ride ->
                         pages.add(JourneyPage(key.id, journeyId))
+                        if (ride != null) pages.add(BoardPage(key.id, journeyId, ride.id))
                     }
                 }
             }
@@ -900,6 +953,8 @@ private fun SheetPages(
                         openGo = { if (pages.lastOrNull() == key) pages.add(GoPage) },
                         openAlert = openAlert,
                         onFocusCoordinate = onFocusCoordinate,
+                        docked = docked.value?.takeIf { it.route == key }?.legId,
+                        dock = { leg -> docked.value = leg?.let { BoardPage(key.searchId, key.journeyId, it.id) } },
                     ) { leg ->
                         if (pages.lastOrNull() == key) pages.add(BoardPage(key.searchId, key.journeyId, leg.id))
                     }
@@ -907,9 +962,14 @@ private fun SheetPages(
             }
             entry<GoPage> { key ->
                 page {
-                    GoScreen(key, graph, openSettings, onLeave = { pages.removeAll { it == GoPage } })
+                    GoScreen(
+                        key, graph, openSettings,
+                        openBoard = { leg -> if (pages.lastOrNull() == key) pages.add(GoBoardPage(leg.id)) },
+                        onLeave = { pages.removeAll { it.isGo } },
+                    )
                 }
             }
+            entry<GoBoardPage> { key -> page { GoBoardScreen(key, graph, onBack = { pages.removeLastOrNull() }) } }
             entry<BoardPage> { key -> page { BoardScreen(key, graph, onBack = { pages.removeLastOrNull() }) } }
             entry<LinePage> { key ->
                 page {
@@ -928,7 +988,9 @@ private fun SheetPages(
                         onBack = { pages.removeLastOrNull() },
                         onSwitchStop = openBusStop,
                         onFocusCoordinate = onFocusCoordinate,
-                        onRefreshNearby = { shell.refreshNearby(force = true) },
+                        onRefreshNearby = shell::refreshNearby,
+                        nearbyAsking = shell.nearbyLoading.collectAsStateWithLifecycle().value,
+                        nearbyReady = canRefreshNearby(shell),
                     )
                 }
             }

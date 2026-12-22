@@ -68,6 +68,29 @@ struct JourneyRankerTests {
         #expect(JourneyRanker.rank(runs, arriveBy: false).top.first?.otherDepartures == [t0 + 420])
     }
 
+    /// TfL answers with trips that set off a few minutes before you asked. Their cards lead with the
+    /// route's next one, so that's the time they have to be put in order by.
+    @Test func aTripThatHadSetOffBeforeYouAskedDoesntLeadTheList() throws {
+        let missed = journey(["Victoria", "Jubilee"], leaves: -4, arrives: 34, walk: 6)
+        let next = journey(["Victoria", "Jubilee"], leaves: 27, arrives: 52, walk: 2)
+        let northern = journey(["Northern", "Jubilee"], leaves: 15, arrives: 41, walk: 5)
+        let ranked = JourneyRanker.rank([missed, next, northern], arriveBy: false, asOf: t0)
+        #expect(order(ranked).first == northern.routeSignature)
+        #expect(ranked.top.first?.minutesLater == 0, "against the soonest you can still make")
+        let victoria = try #require((ranked.top + ranked.more).first { $0.journey.routeSignature == missed.routeSignature })
+        #expect(victoria.journey.id == next.id)
+        #expect(JourneyRanker.rank([missed, next, northern], arriveBy: false).top.first?.id == missed.id, "with no time to go by, as before")
+    }
+
+    @Test func aRouteWithOnlyAMissedTripGoesBelowTheRest() {
+        let missed = journey(["Victoria"], leaves: -4, arrives: 24, walk: 2)
+        let slower = journey(["Northern", "Jubilee"], leaves: 5, arrives: 31, walk: 5)
+        let ranked = JourneyRanker.rank([missed, slower], arriveBy: false, keeping: missed.routeSignature, asOf: t0)
+        #expect(order(ranked) == [slower.routeSignature, missed.routeSignature], "still there to open, and it hides nothing")
+        // All of them gone: nothing to put them below.
+        #expect(order(JourneyRanker.rank([missed, slower], arriveBy: false, asOf: t0 + 3600)).first == missed.routeSignature)
+    }
+
     @Test func directRouteWinsWhenChangesMatter() {
         let change = journey(["Northern", "DLR"], arrives: 29)
         let direct = journey(["Jubilee"], arrives: 40)

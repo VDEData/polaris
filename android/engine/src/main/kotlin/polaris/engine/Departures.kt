@@ -1,5 +1,6 @@
 package polaris.engine
 
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import java.time.Duration
 import java.time.Instant
@@ -25,6 +26,16 @@ data class Departure(
     val platform: String? = null,
     /** When it reaches the stop the journey gets off at, if it calls there. */
     val arrivalThere: Instant? = null,
+    /**
+     * TfL's reason it can't run, when its way there crosses a stretch with no service: the
+     * timetable still lists it. Such a departure is also [isCancelled], so nothing counts on it.
+     */
+    val notRunning: String? = null,
+    /**
+     * When TfL's status that says it can't run was fetched (null: just now). Once that's older than
+     * a search would use, the board stops striking it and says when TfL said so ([DepartureBoard.asOf]).
+     */
+    val reportedClosed: Instant? = null,
 ) {
     /** Seconds late (negative when early). */
     val delay: Double get() = expected.seconds - scheduled.seconds
@@ -45,8 +56,50 @@ data class DepartureBoard(
     /** The one the journey plans to catch, when the timetable has it. */
     val plannedId: String? = null,
     val alerts: List<ServiceAlert> = emptyList(),
+    /** You chose the planned one yourself: a later ride keeps it for as long as you can make it. */
+    val isInsisted: Boolean = false,
+    /** Bus lines TfL has just listed every bus of ([BusSnapshot.followed]). */
+    val followed: Set<String> = emptySet(),
+    /** No board at all: only the departure you were going for, with nothing else known. */
+    val isOnlyYours: Boolean = false,
+    /** TfL's live buses with no timetable after them, so nothing past the half hour it looks ahead. */
+    val isLiveOnly: Boolean = false,
 ) {
     val planned: Departure? get() = departures.firstOrNull { it.id == plannedId }
+
+    /**
+     * Whether one leaving at [time] would be on it. (A board with nothing on it says nothing: a source
+     * that spells the stop off another way leaves them all out.)
+     */
+    fun lists(time: Instant, now: Instant): Boolean =
+        !isOnlyYours && departures.isNotEmpty() && (!isLiveOnly || time < now.plusSeconds(LIVE_COVER_SECONDS))
+
+    /**
+     * The board as it reads at [now]: a departure struck on TfL's word goes back to the timetable,
+     * keeping when TfL said so, once that word is older than a search would use. A board left open
+     * never shows old status as certain.
+     */
+    fun asOf(now: Instant): DepartureBoard {
+        if (departures.none { it.notRunning != null }) return this
+        return copy(departures = departures.map {
+            val checked = it.reportedClosed
+            if (it.notRunning == null || checked == null || NetworkStatusCache.isFresh(checked, now)) it
+            else it.copy(notRunning = null, isCancelled = false)
+        })
+    }
+
+    /**
+     * What the stop's own feed warns of, unless [notices] on the ride already say it: TfL's word on
+     * the line is the better one, but "Stop closed" is not about the line.
+     */
+    fun alert(notices: List<ServiceNotice>, line: String?): ServiceAlert? {
+        if (notices.isEmpty()) return alerts.firstOrNull()
+        val named = line?.ifEmpty { null }?.let { Regex("\\b${Regex.escape(it)}\\b", RegexOption.IGNORE_CASE) }
+        return alerts.firstOrNull { alert ->
+            named?.containsMatchIn(alert.header) != true &&
+                notices.none { it.title.contains(alert.header, ignoreCase = true) || it.detail.contains(alert.header, ignoreCase = true) }
+        }
+    }
 
     private val running: List<Departure> get() = departures.filter { !it.isCancelled }
 
@@ -81,8 +134,29 @@ data class DepartureBoard(
         return Strip.shownMinutes(planned.arrivalThere ?: planned.expected, other.arrivalThere ?: other.expected)
     }
 
+    /**
+     * Other buses on this board for [leg]: the board only holds what also calls where the ride gets
+     * off, so any of them will do. The ones the ride already lists are left out, soonest first, at
+     * most [Leg.MAX_ALTERNATIVES].
+     */
+    fun alternativeBusLines(leg: Leg): List<Leg.AlternativeLine> {
+        if (leg.mode != LegMode.bus) return emptyList()
+        val listed = leg.allLines.map(Journey::normalise).toSet()
+        return running.filter { it.mode == LegMode.bus && it.line.isNotEmpty() && Journey.normalise(it.line) !in listed }
+            .distinctBy { Journey.normalise(it.line) }
+            .take(Leg.MAX_ALTERNATIVES)
+            .map {
+                Leg.AlternativeLine(
+                    line = it.line, lineColor = it.lineColor ?: leg.lineColor, headsign = it.headsign.ifEmpty { null },
+                    fromName = it.stopName.ifEmpty { leg.fromName }, start = it.stopCoordinate, end = leg.end,
+                )
+            }
+    }
+
     private fun soonestThere(departures: List<Departure>): Departure? =
         departures.minWithOrNull(compareBy<Departure>({ it.arrivalThere ?: it.expected }, { it.expected }))
+
+    companion object
 }
 
 /** Departures within a short walk: one row per line and direction, from its nearest stop. */
@@ -118,20 +192,26 @@ data class NearbyResult(
  * within Transitous's light-use policy.
  */
 class DepartureProvider(private val http: HTTP) {
-    suspend fun board(leg: Leg): DepartureBoard {
+    /** [network] is TfL's status where a search has it, to strike what can't run: see [parseBoard]. */
+    suspend fun board(leg: Leg, network: NetworkStatusCache.Checked? = null): DepartureBoard {
         val request = boardRequest(leg) ?: throw ProviderError.NoRoutes
-        return parseBoard(http.data(request), leg)
+        val data = http.data(request)
+        return withContext(http.reading) { parseBoard(data, leg, network?.status, network?.at) }
     }
 
-    suspend fun nearby(coordinate: Coordinate, now: Instant = Instant.now()): List<NearbyLine> =
-        parseNearby(http.data(nearbyRequest(coordinate, now)), coordinate, now)
+    suspend fun nearby(coordinate: Coordinate, now: Instant = Instant.now()): List<NearbyLine> {
+        val data = http.data(nearbyRequest(coordinate, now))
+        return withContext(http.reading) { parseNearby(data, coordinate, now) }
+    }
 
     suspend fun nearbyWithStops(coordinate: Coordinate, now: Instant = Instant.now()): NearbyResult {
         val data = http.data(nearbyRequest(coordinate, now))
-        return NearbyResult(
-            lines = parseNearby(data, coordinate, now),
-            busStops = parseNearbyStops(data, now),
-        )
+        return withContext(http.reading) {
+            NearbyResult(
+                lines = parseNearby(data, coordinate, now),
+                busStops = parseNearbyStops(data, now),
+            )
+        }
     }
 
     companion object {
@@ -183,7 +263,15 @@ class DepartureProvider(private val http: HTTP) {
             else -> null
         }
 
-        fun parseBoard(data: ByteArray, leg: Leg): DepartureBoard {
+        /**
+         * With [network], a departure whose way to the stop off runs through a stretch TfL reports
+         * with no service is kept but marked not running (and cancelled, so no hint counts on it),
+         * while the status is fresh ([checked], null for just now). Older, the signal may be fixed:
+         * the departure only carries when TfL said it wasn't running ([DepartureBoard.asOf]).
+         */
+        fun parseBoard(
+            data: ByteArray, leg: Leg, network: NetworkStatus? = null, checked: Instant? = null, now: Instant = Instant.now(),
+        ): DepartureBoard {
             val response = HTTP.decode<Response>(data)
             val wantedLine = leg.line?.let(Journey::normalise)
             val seen = mutableSetOf<String>()
@@ -197,14 +285,29 @@ class DepartureProvider(private val http: HTTP) {
                 // Anything that calls where the journey gets off is a way there; without the
                 // trip's stops to check, fall back to the same line.
                 val stops = time.nextStops
+                // Where it calls on the way to the stop off, to check against TfL's closures.
+                var via = leg.intermediateStops
+                var toName = leg.toName
                 if (!stops.isNullOrEmpty()) {
                     val thereIndex = stops.indexOfFirst { isAlighting(it, leg) }
                     if (thereIndex < 0) continue
                     val there = stops[thereIndex]
                     departure = departure.copy(arrivalThere = Time.iso(there.arrival) ?: Time.iso(there.scheduledArrival))
                     if (!(sameLine || departure.mode == leg.mode)) continue
+                    via = stops.take(thereIndex).map { it.name }
+                    toName = there.name
                 } else if (!sameLine) {
                     continue
+                }
+                // One the feed cancels is cancelled whatever TfL says.
+                if (network != null && !departure.isCancelled) {
+                    val ride = Leg(
+                        mode = departure.mode, line = departure.line, fromName = departure.stopName, toName = toName,
+                        departure = departure.expected, arrival = departure.arrivalThere ?: departure.expected, intermediateStops = via,
+                    )
+                    network.closure(ride)?.let { closed ->
+                        departure = departure.copy(isCancelled = true, notRunning = closed.reason(firstSentence = true), reportedClosed = checked)
+                    }
                 }
                 departures += departure
                 val line = leg.line
@@ -235,7 +338,7 @@ class DepartureProvider(private val http: HTTP) {
                 plannedId = planned?.id,
                 // Line news before station notices, which run long.
                 alerts = alerts.sortedBy { it.detail?.length ?: 0 },
-            )
+            ).asOf(now)
         }
 
         fun parseNearby(data: ByteArray, around: Coordinate, now: Instant): List<NearbyLine> {
@@ -399,16 +502,19 @@ sealed interface Loadable<out T> {
  * Departure boards for the journey on screen, and what's leaving near you, as iOS's
  * `DepartureStore`. Each is kept for a minute, so moving between screens (or a rotation) doesn't
  * ask again: one request per board per minute at most, and nearby only when the person has moved
- * 150 m or a minute has passed. A failed refresh keeps what was there.
+ * 150 m or a minute has passed since it was last asked for, however that went
+ * ([canLoadNearby]). A failed refresh keeps what was there.
  *
- * Android adds two limits iOS doesn't have: a request already on its way is never sent again
+ * Android adds two limits for a ride's board: a request already on its way is never sent again
  * (a Refresh during the first load waits for it), and nothing that loaded is asked again within
- * [MIN_SECONDS] of the last time it was asked. After a failure the first Try again goes at once,
- * further ones wait [RETRY_SECONDS]; a source that said it was busy (429, 503) gets the full floor.
+ * its minute, by Refresh or by itself. After a failure the first Try again goes at once, further
+ * ones wait [RETRY_SECONDS]; a source that said it was busy (429, 503) is left [BUSY_SECONDS].
  */
 class DepartureStore(
     private val provider: DepartureProvider,
     private val clock: () -> Instant = Instant::now,
+    /** TfL's status as the last search had it, however old. Never asked for on a board's account. */
+    private val network: () -> NetworkStatusCache.Checked? = { null },
 ) {
     private val boards = java.util.concurrent.ConcurrentHashMap<String, Loadable<DepartureBoard>>()
     /** When each board was last fetched successfully (kept a minute) and last asked for at all (the floor). */
@@ -427,19 +533,24 @@ class DepartureStore(
     /** Per-stop bus departures from the same nearby response, keeping opposite road sides separate. */
     @Volatile var nearbyBusStops: List<NearbyStop> = emptyList()
         private set
+    /** When and where the list shown was asked for. */
     @Volatile private var nearbyFetched: Pair<Instant, Coordinate>? = null
-    @Volatile private var nearbyAsked: Instant? = null
+    /**
+     * When and where nearby was last asked for, however that went: a server that failed is left
+     * its minute too. No signal doesn't count, as nothing was asked.
+     */
+    @Volatile private var nearbyAsked: Pair<Instant, Coordinate>? = null
     @Volatile private var nearbyInFlight = false
-    @Volatile private var nearbyFailures: Failures? = null
 
     fun board(leg: Leg): Loadable<DepartureBoard>? = boards[key(leg)]
 
     /** A board's key: the stop, line and planned time, so the same ride on a restored page finds its board. */
     private fun key(leg: Leg) = "${leg.start?.pair}|${leg.line}|${leg.departure.epochSecond}|${leg.toName}"
 
-    /** The wait before the next request: the full floor after a load or a busy answer; after other failures, none for the first retry, then a short one. */
+    /** The wait before the next request: a minute after a load, less after a busy answer; after other failures, none for the first retry, then a short one. */
     private fun floor(f: Failures?): Long = when {
-        f == null || f.busy -> MIN_SECONDS
+        f == null -> FRESH_SECONDS
+        f.busy -> BUSY_SECONDS
         f.count <= 1 -> 0
         else -> RETRY_SECONDS
     }
@@ -466,7 +577,7 @@ class DepartureStore(
         }
         try {
             if (boards[key]?.value == null) set { boards[key] = Loadable.Loading }
-            val board = provider.board(leg)
+            val board = provider.board(leg, network())
             fetched[key] = now
             failures.remove(key)
             set { boards[key] = Loadable.Loaded(board) }
@@ -483,17 +594,22 @@ class DepartureStore(
         }
     }
 
+    /** Asked for within the last minute, however that went. */
+    fun isJustAsked(leg: Leg): Boolean = tooSoon(asked[key(leg)], clock(), FRESH_SECONDS)
+
     /** The last request for [leg]'s board failed (a board already held is kept, so its state alone doesn't say). */
     fun boardFailed(leg: Leg): Boolean = failures.containsKey(key(leg))
 
-    /** Whether nearby was fetched within the minute: checked before asking for a fix at all. */
-    fun nearbyIsFresh(): Boolean = fresh(nearbyFetched?.first, clock())
-
-    /** Whether a nearby request is on its way or was asked for too recently (a Refresh would send nothing). */
-    fun nearbyIsBusy(): Boolean = nearbyInFlight || nearbyHeldFor() > 0
-
-    /** Seconds until a Refresh of nearby would go (0 when it would go now, or after a failure). */
-    fun nearbyHeldFor(): Long = heldFor(nearbyAsked, floor(nearbyFailures))
+    /**
+     * Whether asking for what's near [coordinate] would do anything: once a minute for a place.
+     * The buttons that ask are off until it would; checked before asking for a fix at all. With no
+     * coordinate, whether it would wherever the person is.
+     */
+    fun canLoadNearby(coordinate: Coordinate?): Boolean {
+        val last = nearbyAsked ?: return true
+        if (!fresh(last.first, clock())) return true
+        return coordinate != null && JourneyMap.metres(last.second, coordinate) >= 150
+    }
 
     /** Seconds until a Refresh of [leg]'s board would go (0 when it would go now, or after a failure). */
     fun boardHeldFor(leg: Leg): Long { val key = key(leg); return heldFor(asked[key], floor(failures[key])) }
@@ -504,16 +620,11 @@ class DepartureStore(
         if (elapsed < 0) 0L else (floor - elapsed).coerceIn(0L, floor)
     } ?: 0L
 
-    suspend fun loadNearby(coordinate: Coordinate, force: Boolean = false) {
+    suspend fun loadNearby(coordinate: Coordinate) {
         val now = clock()
         synchronized(this) {
-            if (nearbyInFlight) return
-            val last = nearbyFetched
-            if (!force && last != null && fresh(last.first, now) &&
-                JourneyMap.metres(last.second, coordinate) < 150
-            ) return
-            if (tooSoon(nearbyAsked, now, floor(nearbyFailures))) return
-            nearbyAsked = now
+            if (nearbyInFlight || !canLoadNearby(coordinate)) return
+            nearbyAsked = now to coordinate
             nearbyInFlight = true
         }
         try {
@@ -524,7 +635,6 @@ class DepartureStore(
             if (nearby?.value == null || elsewhere) set { nearby = Loadable.Loading }
             val result = provider.nearbyWithStops(coordinate, now)
             nearbyFetched = now to coordinate
-            nearbyFailures = null
             set {
                 nearbyBusStops = result.busStops
                 nearby = Loadable.Loaded(result.lines)
@@ -534,8 +644,9 @@ class DepartureStore(
             if (nearby == Loadable.Loading) nearby = null
             throw e
         } catch (e: Exception) {
-            nearbyFailures = failed(nearbyFailures, e)
-            set { if (nearby?.value == null) nearby = Loadable.Failed(describe(e)) }
+            val why = describe(e)
+            if (why == Loadable.Reason.offline) nearbyAsked = null
+            set { if (nearby?.value == null) nearby = Loadable.Failed(why) }
         } finally {
             nearbyInFlight = false
         }
@@ -548,8 +659,8 @@ class DepartureStore(
 
     companion object {
         const val FRESH_SECONDS = 60L
-        /** The least time between two requests for the same board, or for nearby, once it has loaded (or the source said it was busy). */
-        const val MIN_SECONDS = 15L
+        /** The least time before asking again for a board whose source said it was busy. */
+        const val BUSY_SECONDS = 15L
         /** Between retries after the first, when a request failed for another reason (offline, a timeout, an error). */
         const val RETRY_SECONDS = 5L
         /** How far from where the nearby list was asked, or how long after, it no longer stands in while a new one loads. */
@@ -651,4 +762,10 @@ object Strip {
      */
     fun shownMinutes(earlier: java.time.Instant, later: java.time.Instant): Int =
         (Math.floorDiv(later.epochSecond, 60L) - Math.floorDiv(earlier.epochSecond, 60L)).toInt()
+
+    /**
+     * Whole minutes left until something goes, as the boards at the stop count them. The control, the
+     * list, the bus on the map and Go's sign all say this one, so they never differ over the same bus.
+     */
+    fun minutesLeft(now: java.time.Instant, at: java.time.Instant): Int = Math.floorDiv(at.epochSecond - now.epochSecond, 60L).toInt()
 }

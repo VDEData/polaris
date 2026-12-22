@@ -78,16 +78,27 @@ class AppGraph(
 
     fun searchModel(): SearchModel = SearchModel.create(settings, usage, version, identity, transport, networkCache)
 
+    /** Which route led each recent search, so the next one doesn't swap it for a near tie. */
+    val lastLeads = polaris.android.results.LastLeads()
+
     fun placeSearch(scope: kotlinx.coroutines.CoroutineScope): PlaceSearch = PlaceSearch(http, scope)
 
     /** Departure boards and what's leaving nearby, each kept a minute, for the whole app. */
-    val departures: polaris.engine.DepartureStore by lazy { polaris.engine.DepartureStore(polaris.engine.DepartureProvider(http), clock) }
+    val departures: polaris.engine.DepartureStore by lazy { polaris.engine.DepartureStore(polaris.engine.DepartureProvider(http), clock, network = { networkCache.last }) }
 
     /** Viewport-cached London bus stops and nearby opposite-stop resolution. */
     val busStops: polaris.engine.BusStopStore by lazy { polaris.engine.BusStopStore(http, clock = clock) }
 
+    /** TfL's live bus times, asked for once for the map, a route's page, the list of routes and Go. */
+    private val busFeed: polaris.engine.TfLBusFeed by lazy { polaris.engine.TfLBusFeed(http, clock = clock) }
+
     /** Live bus positions and stop arrival tracking. */
-    val liveBuses: polaris.engine.LiveBusStore by lazy { polaris.engine.LiveBusStore(http, clock = clock) }
+    val liveBuses: polaris.engine.LiveBusStore by lazy { polaris.engine.LiveBusStore(http, clock = clock, feed = busFeed) }
+
+    /** Which departure each ride of a planned route is going for, and when that gets you there. */
+    val planner: polaris.engine.TripPlanner by lazy {
+        polaris.engine.TripPlanner(departures, polaris.engine.RideTimes(busFeed), clock, online, whereYouAre = locator::recent)
+    }
 
     /** Whether nearby bus stop pins show on the map (defaults on; persists on toggle). */
     val showBusStops: kotlinx.coroutines.flow.MutableStateFlow<Boolean> by lazy {
@@ -104,7 +115,7 @@ class AppGraph(
         polaris.android.trip.TripSession(
             scope = tripScope(), departures = departures, tracker = tracker, store = tripStore, clock = clock,
             search = replanSearch ?: polaris.engine.ReplanSearch.live(settings, usage, http, identity, networkCache),
-            isOnline = online, pending = pendingTrip,
+            isOnline = online, pending = pendingTrip, rides = planner.rides, appKey = { settings.tflKey },
             alerts = notifier ?: polaris.engine.TripAlertScheduling.None,
             presenter = notifier ?: polaris.engine.TripPresenter.None,
             cutoffAlarm = { at -> appContext?.let { polaris.android.trip.TripEndAlarm.set(it, at, clock) } },

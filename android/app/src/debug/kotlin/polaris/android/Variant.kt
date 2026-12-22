@@ -18,17 +18,20 @@ import polaris.engine.TimeMode
  *     adb shell am start -n <app id>/polaris.android.MainActivity --es demo routes [--ez trip true]
  *
  * `demo` is one of: routes (no disruption), disruption, closure (the Elizabeth line closed), failing (Transitous answers 503), slow
- * (every answer after 4 s), empty (no routes), searchError (the geocoder answers 503).
+ * (every answer after 4 s), empty (no routes), offline (no request gets out), down (everything
+ * answers 503), searchError (the geocoder answers 503).
  * `trip` opens King's Cross to Canary Wharf (the recordings' trip) at once.
  * Departure boards and "Leaving near you" answer from the recorded stop times at King's Cross.
  * Every recorded time is moved by the same amount, so the trip leaves a few minutes from now and
  * the boards line up with it (`stale` keeps the recordings' own dates).
+ * `bus` is another trip, with live buses that move: see [BusDemo] for it and its `demoBus` states.
  * Place search answers "king…" and "trafalgar…" from recordings, anything else with nothing.
  */
 object Variant {
     fun transport(context: Context, intent: Intent?): HttpTransport? {
         // An alerts check alone runs on the recorded answers too (the routes scenario).
         val scenario = intent?.getStringExtra("demo") ?: if (intent?.getStringExtra("alerts") != null) "routes" else return null
+        if (scenario == "bus") return BusDemo(busState(intent))
         return DemoTransport(context.applicationContext, scenario, intent?.getStringExtra("alerts"))
     }
 
@@ -192,7 +195,10 @@ object Variant {
         }
     }
 
+    private fun busState(intent: Intent?): String = intent?.getStringExtra("demoBus") ?: "live"
+
     fun startTrip(intent: Intent?): JourneyQuery? {
+        if (intent?.getStringExtra("demo") == "bus") return BusDemo.query(busState(intent))
         if (intent?.getBooleanExtra("trip", false) != true) return null
         return JourneyQuery(
             Place(id = "demo-kx", name = "King's Cross", subtitle = "Camden", coordinate = Coordinate(51.5308, -0.1238)),
@@ -278,6 +284,8 @@ private class DemoTransport(private val context: Context, private val scenario: 
         // Each request on one log line (host and path only), so a check can count them.
         android.util.Log.i("PolarisDemo", "request ${request.host}${java.net.URI(request.url).path}")
         if (scenario == "slow") delay(4_000) else delay(350)
+        if (scenario == "offline") throw java.net.UnknownHostException("simulated: no signal")
+        if (scenario == "down") return HttpResponse(503, ByteArray(0))
         val url = request.url
         fun asset(name: String) = HttpResponse(200, moved(context.assets.open("demo/$name").use { it.readBytes() }, shift))
         /** Stop times recorded for a request at [recordedAt], moved to the time this request asks about. */

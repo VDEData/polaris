@@ -224,11 +224,14 @@ class DepartureTest {
         now = now.plusSeconds(61)
         store.load(leg)
         assertEquals(2, transport.boards)
-        // Refresh straight after: the floor holds it (and says for how long); 15 s later it goes.
+        // Refresh straight after: its minute holds it (and says for how long); once that's up it goes.
         store.load(leg, force = true); store.load(leg, force = true)
         assertEquals(2, transport.boards)
-        assertEquals(15, store.boardHeldFor(leg))
-        now = now.plusSeconds(15)
+        assertEquals(60, store.boardHeldFor(leg))
+        now = now.plusSeconds(59)
+        store.load(leg, force = true)
+        assertEquals(2, transport.boards)
+        now = now.plusSeconds(1)
         store.load(leg, force = true)
         assertEquals(3, transport.boards)
         // A walk asks for nothing.
@@ -294,7 +297,7 @@ class DepartureTest {
         repeat(5) { store.load(northernLeg(), force = true) }
         assertEquals(1, counting.boards)
         assertEquals(15, store.boardHeldFor(northernLeg()))
-        repeat(5) { store.loadNearby(Coordinate(51.5308, -0.1238), force = true) }
+        repeat(5) { store.loadNearby(Coordinate(51.5308, -0.1238)) }
         assertEquals(1, counting.nearby)
     }
 
@@ -332,8 +335,9 @@ class DepartureTest {
         store.load(northernLeg(), force = true)
         val nearbyFirst = launch { store.loadNearby(Coordinate(51.5308, -0.1238)) }
         testScheduler.runCurrent()
-        assertTrue(store.nearbyIsBusy())
-        store.loadNearby(Coordinate(51.5308, -0.1238), force = true)
+        assertFalse(store.canLoadNearby(Coordinate(51.5308, -0.1238)))
+        // Even from somewhere else: the one on its way comes first.
+        store.loadNearby(Coordinate(51.5340, -0.1238))
         gate.complete(Unit)
         first.join(); nearbyFirst.join()
         assertEquals(2, sent, "one board, one nearby")
@@ -343,11 +347,11 @@ class DepartureTest {
     @Test fun nearbyIsFreshForAMinuteSoHomeNeedsNoFix() = runTest {
         var now = iso("2026-10-31T18:19:00Z")
         val store = DepartureStore(DepartureProvider(HTTP(CountingTransport(), "test")), clock = { now })
-        assertFalse(store.nearbyIsFresh())
+        assertTrue(store.canLoadNearby(null))
         store.loadNearby(Coordinate(51.5308, -0.1238))
-        assertTrue(store.nearbyIsFresh())
+        assertFalse(store.canLoadNearby(null))
         now = now.plusSeconds(61)
-        assertFalse(store.nearbyIsFresh())
+        assertTrue(store.canLoadNearby(null))
     }
 
     /** The recorded trip's H&C ride from King's Cross: no H&C train in the recording, so no planned one (iOS's no-match case). */
@@ -371,10 +375,9 @@ class DepartureTest {
         store.load(northernLeg())
         store.loadNearby(Coordinate(51.5308, -0.1238))
         now = now.minusSeconds(3600)
-        assertFalse(store.nearbyIsFresh(), "a fetch \"in the future\" isn't fresh")
-        assertEquals(0, store.nearbyHeldFor())
+        assertTrue(store.canLoadNearby(Coordinate(51.5308, -0.1238)), "a fetch \"in the future\" isn't fresh")
         store.load(northernLeg(), force = true)
-        store.loadNearby(Coordinate(51.5308, -0.1238), force = true)
+        store.loadNearby(Coordinate(51.5308, -0.1238))
         assertEquals(2, transport.boards)
         assertEquals(2, transport.nearby)
     }

@@ -30,10 +30,10 @@ struct GoogleRoutesProvider: JourneyProvider {
         "routes.localizedValues.transitFare",
     ].joined(separator: ",")
 
-    func journeys(for query: JourneyQuery, deep: Bool) async throws -> [Journey] {
+    func journeys(for query: JourneyQuery, deep: Bool, onAnswer: @escaping @Sendable ([Journey]) async -> Void) async throws -> [Journey] {
         guard let apiKey, !apiKey.isEmpty else { throw ProviderError.missingKey }
         guard maxRequests > 0 else { throw ProviderError.missingKey }
-        return try await fanOut(deep ? Array(Self.variants.prefix(maxRequests)) : [Self.variants[0]]) { variant in
+        return try await fanOut(deep ? Array(Self.variants.prefix(maxRequests)) : [Self.variants[0]], onAnswer: onAnswer) { variant in
             try Self.parse(try await HTTP.data(for: request(query, variant: variant, key: apiKey)), query: query, variant: variant.label)
         }
     }

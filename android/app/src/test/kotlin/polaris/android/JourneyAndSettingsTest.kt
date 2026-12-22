@@ -145,8 +145,7 @@ class JourneyAndSettingsTest {
         shell.refreshNearby(); advanceUntilIdle()
         assertEquals(1, rig.transport.nearby, "kept a minute")
         assertTrue(rig.graph.departures.nearby is Loadable.Loaded)
-        shell.refreshNearby(force = true); advanceUntilIdle()
-        assertEquals(1, rig.transport.nearby, "Refresh within the floor sends nothing")
+        assertFalse(shell.canRefreshNearby(), "so Refresh is off")
         assertEquals(0, rig.transport.routes.total, "and nothing else")
     }
 
@@ -345,22 +344,35 @@ class JourneyAndSettingsTest {
         }
     }
 
-    /** After the floor, Refresh sends; inside it, the spinner stays for what's left, and nothing is sent. */
-    @Test fun refreshSendsAfterTheFloorAndShowsItIsHeldBefore() = runTest(dispatcher) {
+    /** Refresh is off for the minute a list is kept, and sends once it has passed. */
+    @Test fun refreshIsOffUntilTheListIsAMinuteOld() = runTest(dispatcher) {
         var now = java.time.Instant.parse("2026-10-31T18:19:00Z")
         val rig = rig(clock = { now })
         val shell = ShellViewModel(rig.graph)
         shell.refreshNearby(); advanceUntilIdle()
         assertEquals(1, rig.transport.nearby)
-        now = now.plusSeconds(5)
-        shell.refreshNearby(force = true); runCurrent()
-        assertTrue(shell.nearbyLoading.value, "a held tap is seen")
+        now = now.plusSeconds(55)
+        assertFalse(shell.canRefreshNearby())
+        shell.refreshNearby(); runCurrent()
+        assertFalse(shell.nearbyLoading.value, "nothing is on its way, so nothing spins")
         assertEquals(1, rig.transport.nearby)
-        advanceUntilIdle()
-        assertFalse(shell.nearbyLoading.value)
-        now = now.plusSeconds(10)
-        shell.refreshNearby(force = true); advanceUntilIdle()
-        assertEquals(2, rig.transport.nearby, "past the floor, Refresh sends")
+        now = now.plusSeconds(5)
+        assertTrue(shell.canRefreshNearby())
+        shell.refreshNearby(); advanceUntilIdle()
+        assertEquals(2, rig.transport.nearby, "past the minute, Refresh sends")
+    }
+
+    /** Somewhere else, the list is about the wrong place, whatever its age. */
+    @Test fun refreshIsOnAgainAWalkAway() = runTest(dispatcher) {
+        val locator = FakeLocator(here = Coordinate(51.5308, -0.1238))
+        val rig = rig(locator = locator, clock = { java.time.Instant.parse("2026-10-31T18:19:00Z") })
+        val shell = ShellViewModel(rig.graph)
+        shell.refreshNearby(); advanceUntilIdle()
+        assertFalse(shell.canRefreshNearby())
+        locator.here = Coordinate(51.5340, -0.1238) // 360 m on
+        assertTrue(shell.canRefreshNearby())
+        shell.refreshNearby(); advanceUntilIdle()
+        assertEquals(2, rig.transport.nearby)
     }
 
     @Test fun anUnreadableKeyIsShownAsSuchAndABlankFieldNeverDeletesIt() = runTest(dispatcher) {
@@ -419,17 +431,15 @@ class JourneyAndSettingsTest {
         shell.refreshNearby(); advanceUntilIdle()
         assertTrue(shell.nearbyNoFix.value, "no fix: Home says so instead of spinning")
         assertEquals(0, rig.transport.nearby)
+        assertTrue(shell.canRefreshNearby(), "nothing was asked, so Try again is on at once")
         locator.here = Coordinate(51.5308, -0.1238)
-        shell.refreshNearby(force = true); advanceUntilIdle()
+        shell.refreshNearby(); advanceUntilIdle()
         assertFalse(shell.nearbyNoFix.value)
         assertEquals(1, rig.transport.nearby)
         // Home coming back within the minute asks for no fix and sends nothing.
         val asked = locator.asked
         shell.refreshNearby(); advanceUntilIdle()
         assertEquals(asked, locator.asked)
-        assertEquals(1, rig.transport.nearby)
-        // Refresh straight away is held by the floor.
-        shell.refreshNearby(force = true); advanceUntilIdle()
         assertEquals(1, rig.transport.nearby)
     }
 
@@ -464,19 +474,31 @@ class JourneyAndSettingsTest {
 }
 
 class SeparatorsTest {
-    /** Every " · " in the app's strings keeps the dot with what follows it (a no-break space after it), so no line ends with one. */
-    @Test fun noStringEndsALineWithADot() {
+    /** Every " · " in the app's strings keeps the dot with what comes before it (a no-break space before it), so no line starts with one. */
+    @Test fun noStringStartsALineWithADot() {
         val dir = java.io.File("src/main/res/values").takeIf { it.exists() } ?: java.io.File("app/src/main/res/values")
         val offenders = dir.listFiles()!!.filter { it.name.endsWith(".xml") }.flatMap { file ->
-            // Every dot between parts has the escaped no-break space after it (a typed one is
+            // Every dot between parts has the escaped no-break space before it (a typed one is
             // invisible in review), in every strings file, Go's included. A string that is only
             // the dot (`nearby_dot`) stands alone.
             file.readLines().filter { line ->
-                "<!--" !in line && Regex("""·(?!\\u00A0)""").containsMatchIn(line) && !Regex(""">\s*·\s*<""").containsMatchIn(line)
+                "<!--" !in line && Regex("""(?<!\\u00A0)·|·(?! )""").containsMatchIn(line) && !Regex(""">\s*·\s*<""").containsMatchIn(line)
             }.map { "${file.name}: ${it.trim()}" }
         }
         assertTrue(offenders.isEmpty(), offenders.joinToString("\n"))
-        assertTrue(polaris.android.ui.SEPARATOR.endsWith("\u00A0"))
+        assertTrue(polaris.android.ui.SEPARATOR.startsWith("\u00A0"))
+    }
+}
+
+class UnitsTest {
+    /** A figure and its unit are never on two lines: how long, how far, how many. */
+    @Test fun noFigureIsSplitFromItsUnit() {
+        val dir = java.io.File("src/main/res/values").takeIf { it.exists() } ?: java.io.File("app/src/main/res/values")
+        val text = dir.listFiles()!!.filter { it.name.endsWith(".xml") }.joinToString("\n") { it.readText() }
+        for (name in listOf("duration_minutes", "leg_walk_minutes", "route_walk", "journey_metres", "journey_kilometres")) {
+            val words = assertNotNull(Regex("name=\"$name\">([^<]*)<").find(text), name).groupValues[1]
+            assertTrue(Regex("%(1\\$)?s\\\\u00A0(min|m|km)").containsMatchIn(words), "$name: $words")
+        }
     }
 }
 

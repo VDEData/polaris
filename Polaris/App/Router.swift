@@ -6,7 +6,8 @@ import SwiftUI
 enum Page: Hashable {
     case results(JourneyQuery)
     case journey(Journey, JourneyQuery)
-    case board(Leg)
+    /// Every departure for one ride of a route.
+    case board(Leg, of: Journey, leaving: TimeMode)
     case line(NearbyLine)
     case busStop(BusStop, initialLine: String? = nil)
 }
@@ -72,7 +73,10 @@ final class Router {
     /// The window, as `WindowShapeReader` last measured it, and what its safe area takes off.
     var windowSize = CGSize(width: 440, height: 956) {
         // Each shape has its own rests; a rest this one doesn't have becomes the nearest it does.
-        didSet { normalise() }
+        didSet {
+            if windowSize != oldValue { halfHeight = nil }
+            normalise()
+        }
     }
     var safeArea = EdgeInsets(top: 62, leading: 0, bottom: 34, trailing: 0)
     /// Where the Duo's fold runs down the window, wide open; nil everywhere else.
@@ -84,13 +88,34 @@ final class Router {
     var isPane: Bool { foldX != nil && detent != Self.low }
     /// What the sheet rested at before it became a pane, to go back to when the phone folds.
     private var foldedDetent: PresentationDetent?
+    /// A ride's departures open as a page as the phone was opened out: the route's page, back in
+    /// front, shows them on the map half instead.
+    @ObservationIgnored var boardForPanel: Leg?
     /// On the map half, wide open: a board, filters or a time. One at a time.
     private(set) var panel: PaneItem?
     /// Pages laid over the pane, wide open, where a phone opens a second sheet: search,
     /// Settings, Alerts. Each sits over the one that opened it.
     private(set) var covers: [PaneItem] = []
     /// Where the sheet's top edge is in the window, as drawn: what floats over the map stays above it.
-    var sheetTop: CGFloat?
+    var sheetTop: CGFloat? {
+        didSet { if sheetTop != oldValue { measureHalf() } }
+    }
+    /// How tall the sheet stands at its half rest, as drawn: the system's half is more than half on
+    /// a short window, and nothing says by how much. Nil until it has rested there in this shape.
+    private(set) var halfHeight: CGFloat?
+    @ObservationIgnored private var measuring: Task<Void, Never>?
+
+    /// Once it has come to rest: a drag passes every height on its way.
+    private func measureHalf() {
+        measuring?.cancel()
+        guard detent == .medium, let sheetTop else { return }
+        let height = (windowSize.height - sheetTop).rounded()
+        guard height > windowSize.height * 0.4, height < windowSize.height * 0.7, height != halfHeight else { return }
+        measuring = Task {
+            try? await Task.sleep(for: .milliseconds(350))
+            if !Task.isCancelled, detent == .medium { halfHeight = height }
+        }
+    }
     /// The system has moved the bars into a column at the side (the Duo's cover, and wide open).
     /// Go's rest depends on it, and a fold can report it after the new window size.
     var hasSideBar = false {
@@ -323,6 +348,10 @@ final class MapScene {
     private(set) var focusedLeg: UUID?
     /// The bus line drawn live, if any (Go's own ride wins over this).
     private(set) var busWatch: BusWatch?
+    /// The bus a route is going for, by its registration: ringed among the others.
+    private(set) var yourBus: String?
+    /// When the soonest bus you could catch is due at the watched ride's stop.
+    private(set) var busesFrom: Date?
     /// The bus stop pressed on the map, showing live buses across its routes.
     private(set) var busStopWatch: BusStopWatch?
     /// Places a search turned up, pinned while the search is a page beside the map.
@@ -357,25 +386,81 @@ final class MapScene {
     }
 
     func showJourney(_ journey: Journey, to destination: Place) {
+        // Back from one of its own pages (its departures): the map stays as it was, buses and all.
+        if case .journey(let shown, _) = content, shown.id == journey.id, busStopWatch == nil {
+            if let routeFrame { frame(routeFrame, withBus: holdsBus) }
+            return
+        }
         content = .journey(journey, destination: destination)
+        yourBus = nil
+        busesFrom = nil
         focusedLeg = nil
         busWatch = nil
         busStopWatch = nil
-        frame(journey.legs.flatMap(\.path))
+        let route = journey.legs.flatMap(\.path)
+        routeFrame = route
+        holdsBus = true
+        frame(route, withBus: true)
     }
+
+    /// What a route's page last put in view: all of it, or the leg picked out.
+    private var routeFrame: [Coordinate]?
+    /// A stop's departures are open: close enough in for every bus to say when it's due.
+    private(set) var isAtStop = false
+    /// Whether that view has room for the bus you're waiting for: not when a train or a walk is picked out.
+    private var holdsBus = false
 
     func focus(_ leg: Leg, extraBusLines: [Leg.AlternativeLine] = []) {
         focusedLeg = leg.id
         busStopWatch = nil
-        busWatch = BusWatch(leg: leg, extraLines: extraBusLines)
-        frame(leg.path)
+        // Picking out a walk or a train leaves the buses you're waiting for on the map.
+        if let watch = BusWatch(leg: leg, extraLines: extraBusLines) { busWatch = watch }
+        routeFrame = leg.path
+        holdsBus = leg.mode == .bus
+        frame(leg.path, withBus: holdsBus)
     }
 
-    /// A ride's boarding stop, with its buses coming in.
-    func showBoarding(_ leg: Leg, extraBusLines: [Leg.AlternativeLine] = []) {
+    /// The bus ride a route's page is following, the bus it's going for, and when the soonest you
+    /// could catch is due. The camera stays put.
+    func watch(_ watch: BusWatch?, yours: String?, from: Date?) {
+        guard isJourney, busStopWatch == nil else { return }
+        if busWatch != watch { busWatch = watch }
+        if yourBus != yours { yourBus = yours }
+        if busesFrom != from { busesFrom = from }
+    }
+
+    /// Your bus is on the map: a route's page widens to take it in, unless you've moved the map or
+    /// the bus is so far off that your own route would shrink to fit it.
+    func takeIn(bus: Coordinate) {
+        guard isJourney, busStopWatch == nil, !movedByYou, let frame = busFrame else { return }
+        let (own, both) = (Self.rect(frame.coordinates), Self.rect(frame.coordinates + [bus]))
+        // A lone stop has no size of its own: a bus within a mile or so is worth the zoom.
+        let limit = max(max(own.width, own.height) * 1.6, 2000 * MKMapPointsPerMeterAtLatitude(bus.latitude))
+        guard max(both.width, both.height) <= limit else { return }
+        let atStop = isAtStop
+        self.frame(frame.coordinates + [bus], margin: frame.margin)
+        (busFrame, isAtStop) = (frame, atStop)
+    }
+
+    /// What's framed on a route's page or its departures, before your bus is added to it.
+    private var busFrame: (coordinates: [Coordinate], margin: Double)?
+    /// Goes up when a view your bus belongs in is framed: time to add it again.
+    private(set) var busFrames = 0
+
+    private func frame(_ coordinates: [Coordinate], margin: Double = 250, withBus: Bool) {
+        frame(coordinates, margin: margin)
+        guard withBus else { return }
+        busFrame = lastFrame
+        busFrames += 1
+    }
+
+    /// A ride's boarding stop, with its buses coming in. Which buses is up to the page (`watch`).
+    func showBoarding(_ leg: Leg) {
         busStopWatch = nil
-        busWatch = BusWatch(leg: leg, extraLines: extraBusLines)
-        if let start = leg.start { frame([start], margin: busWatch == nil ? 250 : 700) }
+        if leg.mode == .bus { focusedLeg = leg.id }
+        guard let start = leg.start else { return }
+        frame([start], margin: 300 * MKMapPointsPerMeterAtLatitude(start.latitude), withBus: leg.mode == .bus)
+        isAtStop = true
     }
 
     /// A stop near you and one line leaving it, live where it's a London bus.
@@ -384,7 +469,7 @@ final class MapScene {
         focusedLeg = nil
         busStopWatch = nil
         busWatch = BusWatch(nearby: line)
-        frame([line.stopCoordinate], margin: busWatch == nil ? 250 : 700)
+        frame([line.stopCoordinate], metres: busWatch == nil ? 300 : 550)
     }
 
     /// A bus stop pressed on the map: clears surrounding stops so the pressed stop, its approach
@@ -394,7 +479,7 @@ final class MapScene {
         focusedLeg = nil
         busWatch = nil
         busStopWatch = BusStopWatch(stop: stop, selectedLineID: selectedLine)
-        frame([stop.coordinate], margin: 180 * MKMapPointsPerMeterAtLatitude(stop.coordinate.latitude))
+        frame([stop.coordinate], metres: 180)
     }
 
     /// Filters the open bus stop to one line (or nil for all lines) without resetting the map framing.
@@ -407,7 +492,7 @@ final class MapScene {
     /// Gently zooms in to street scale (~900 m across) when the user turns bus stops on while
     /// zoomed far out, so surrounding stops appear immediately.
     func zoomToStreet(around center: Coordinate) {
-        frame([center], margin: 450 * MKMapPointsPerMeterAtLatitude(center.latitude))
+        frame([center], metres: 450)
     }
 
     /// Follow you, turning with you while walking, or north-up while riding/waiting so a turning
@@ -417,12 +502,14 @@ final class MapScene {
         followAskedAt = .now
         followRetries = 0
         followUsesHeading = followsHeading
+        movedByYou = false
         applyFollow(near: near)
     }
 
     /// Unified trip-aware camera policy used across Go start, resume, sheet reappear, and step/phase
     /// transitions: walking follows heading, riding/waiting stays north-up (or frames your estimated
-    /// dot + alighting stop underground), and arriving frames the destination.
+    /// dot + alighting stop underground), waiting for a live bus keeps it in view, and arriving
+    /// frames the destination.
     func follow(trip: LiveTrip) {
         if trip.abandoned || trip.phase == .arrived {
             frame([trip.leg.end ?? trip.query.destination.coordinate], margin: 220)
@@ -438,11 +525,35 @@ final class MapScene {
             } else {
                 follow(near: trip.leg.start, followsHeading: false)
             }
-        case .waiting, .changing, .upcoming:
+        case .waiting:
+            if let comingBus, let stop = trip.leg.start {
+                frame([stop, comingBus], metres: 120)
+            } else {
+                follow(near: trip.leg.start, followsHeading: false)
+            }
+        case .changing, .upcoming:
             follow(near: trip.leg.start, followsHeading: false)
         case .walking:
             follow(near: trip.leg.start, followsHeading: true)
         }
+    }
+
+    /// Your bus on its way to the stop you're waiting at, where it was when last framed.
+    @ObservationIgnored private var comingBus: Coordinate?
+
+    /// Waiting at a stop, the map holds you and the bus you're waiting for, and closes in as it
+    /// comes; without one it goes back to you. Moved by you, it stays where you put it.
+    func keepInView(comingBus bus: Coordinate?, for trip: LiveTrip) {
+        guard bus != nil || comingBus != nil else { return }
+        comingBus = bus
+        if trip.phase == .waiting, !movedByYou { follow(trip: trip) }
+    }
+
+    /// How far off a bus is, in steps that halve: the map closes in once a step, not with every
+    /// move it makes. Nil too far off to be worth leaving your street for.
+    nonisolated static func step(away metres: Double) -> Int? {
+        guard metres <= 3_200 else { return nil }
+        return Int(log2(max(metres, 200) / 200).rounded(.up))
     }
 
     /// Re-follows when the map dropped it within moments of being asked, which
@@ -450,6 +561,7 @@ final class MapScene {
     func resumeFollowingIfJustAsked(near: Coordinate?) {
         guard let asked = followAskedAt, Date.now.timeIntervalSince(asked) < 3, followRetries < 4 else { return }
         followRetries += 1
+        movedByYou = false
         applyFollow(near: near)
     }
 
@@ -486,10 +598,19 @@ final class MapScene {
 
     func clearPins() { pins = [] }
 
+    /// With this many metres round them: `margin` is in the map's own points, nearly eleven to a
+    /// metre in London.
+    func frame(_ coordinates: [Coordinate], metres: Double) {
+        guard let first = coordinates.first else { return }
+        frame(coordinates, margin: metres * MKMapPointsPerMeterAtLatitude(first.latitude))
+    }
+
     func frame(_ coordinates: [Coordinate], margin: Double = 250) {
         guard !coordinates.isEmpty else { return }
         followAskedAt = nil
+        isAtStop = false
         lastFrame = (coordinates, margin)
+        busFrame = nil
         movedByYou = false
         applyFrame()
     }
@@ -497,6 +618,12 @@ final class MapScene {
     /// The share of the map's width its buttons take down the trailing side, where that is
     /// enough to hide the end of a route (a map under 400 pt wide). Set by the map.
     var buttonLane: Double = 0
+
+    /// The share of what's showing of the map that its maker's logo and Legal link take along the bottom:
+    /// a bus framed at the edge isn't drawn over them. Set by the map.
+    private var creditLane: Double = 0
+
+    func setCreditLane(_ share: Double) { creditLane = share }
 
     /// What was framed last, to frame again when the window changes shape.
     private var lastFrame: (coordinates: [Coordinate], margin: Double)?
@@ -527,18 +654,23 @@ final class MapScene {
         if Date.now.timeIntervalSince(shapeChangedAt) > 1.5 { movedByYou = true }
     }
 
-    private func applyFrame() {
-        guard let (coordinates, margin) = lastFrame else { return }
-        let rect = coordinates.reduce(MKMapRect.null) { rect, c in
+    private static func rect(_ coordinates: [Coordinate]) -> MKMapRect {
+        coordinates.reduce(MKMapRect.null) { rect, c in
             rect.union(MKMapRect(origin: MKMapPoint(c.clLocation), size: MKMapSize(width: 1, height: 1)))
         }
+    }
+
+    private func applyFrame() {
+        guard let (coordinates, margin) = lastFrame else { return }
+        let rect = Self.rect(coordinates)
         // A margin round the route, and a floor so a short walk isn't street-level. Setting
         // the same position again does nothing, so a reframe changes it by a hair.
         frameNudge.toggle()
-        let pad = (max(rect.width, rect.height) * 0.18 + margin) * (frameNudge ? 1 : 1.0001)
+        let pad = (max(rect.width, rect.height) * 0.24 + margin) * (frameNudge ? 1 : 1.0001)
         var framed = rect.insetBy(dx: -pad, dy: -pad)
         // Keep the route out from under the map's buttons on a narrow map.
         if buttonLane > 0 { framed.size.width += framed.width * buttonLane / (1 - buttonLane) }
+        if creditLane > 0 { framed.size.height += framed.height * creditLane / (1 - creditLane) }
         withAnimation(.smooth) { position = .rect(framed) }
     }
 }

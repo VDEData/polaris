@@ -98,6 +98,15 @@ struct Leg: Codable, Hashable, Sendable, Identifiable {
         var end: Coordinate? = nil
     }
 
+    /// Something its source said about this ride in the journey itself, in the operator's words.
+    struct Report: Codable, Hashable, Sendable {
+        /// "Planned work on the 73", "Planned work at Bank".
+        var title: String
+        var detail: String
+        /// About its line, rather than a stop on the way.
+        var isLine: Bool
+    }
+
     var id = UUID()
     var mode: LegMode
     /// "Northern", "25", "Thameslink". Nil for walking.
@@ -118,6 +127,8 @@ struct Leg: Codable, Hashable, Sendable, Identifiable {
     var intermediateStops: [String] = []
     /// Other acceptable lines for this same leg (optional so older saved trips decode cleanly).
     var alternativeLines: [AlternativeLine]? = nil
+    /// What was said about this ride (optional, as `alternativeLines`).
+    var reports: [Report]? = nil
 
     /// All acceptable line names for this leg: primary first, then deduplicated alternatives.
     var allLines: [String] {
@@ -140,6 +151,8 @@ struct Leg: Codable, Hashable, Sendable, Identifiable {
     func standing(at platform: String) -> String {
         [.bus, .coach].contains(mode) ? "stop\u{00A0}\(platform)" : "platform\u{00A0}\(platform)"
     }
+    /// A walk of nothing ("Walk 0 min, 10 m"): the stop is right where you start, change or finish.
+    var isNoWalk: Bool { !mode.isTransit && duration < 30 && (distanceMeters ?? 0) < 50 }
     /// Where the leg starts and ends, from its drawn path.
     var start: Coordinate? { path.first }
     var end: Coordinate? { path.last }
@@ -171,6 +184,8 @@ struct Journey: Codable, Hashable, Sendable, Identifiable {
 
     var duration: TimeInterval { arrival.timeIntervalSince(departure) }
     var transitLegs: [Leg] { legs.filter(\.mode.isTransit) }
+    /// The legs that are a step of their own, by index: every one but a walk of nothing beside a ride.
+    var steps: [Int] { legs.indices.filter { isWalkOnly || !legs[$0].isNoWalk } }
     var changes: Int { max(0, transitLegs.count - 1) }
     var walkingTime: TimeInterval { legs.filter { $0.mode == .walk }.reduce(0) { $0 + $1.duration } }
     var isRealtime: Bool { legs.contains(where: \.isRealtime) }

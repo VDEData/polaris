@@ -10,10 +10,19 @@ enum Theme {
     static let paper = Color(uiColor: .systemGroupedBackground)
     /// An opaque step up from the paper, for the few marks drawn on the map.
     static let surface = Color(uiColor: .secondarySystemGroupedBackground)
+    /// The raised part of a control on the sheet: the chosen segment, as the system draws its own.
+    static let raised = adaptive(light: .white, dark: UIColor(white: 0.33, alpha: 1))
+    /// Inside a stop on a route's line, over the sheet's material.
+    static let stopFill = adaptive(light: .white, dark: UIColor(white: 0.11, alpha: 1))
     /// Body text.
     static let ink = Color(uiColor: .label)
+    /// Second to the ink and still 4.5:1 on a control's grey or a tinted row, where the system's
+    /// secondary label isn't.
+    static let quiet = ink.opacity(0.7)
     /// Tint for controls and links.
     static let tint = Color(uiColor: .systemBlue)
+    /// The tint as words on a button's own wash of it, where the system's blue is under 3:1 by day.
+    static let tintInk = adaptive(light: rgb(0.0, 0.35, 0.78), dark: rgb(0.0, 0.569, 1.0))
     /// Gold that draws the star on the sheet or the map: darker by day, brighter by night.
     static let goldInk = adaptive(light: rgb(0.604, 0.416, 0.0), dark: rgb(0.949, 0.757, 0.306))
     static let hairline = Color(uiColor: .separator)

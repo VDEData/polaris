@@ -263,13 +263,17 @@ struct NotRunningTests {
         // Header, Go and the board's line agree: not running, for the board's reason.
         #expect(JourneySheet.notRunning(journey, boards: [board]) == struck)
         #expect(JourneySheet.notRunning(journey, boards: [nil]) == nil)
-        // A strip under a header that doesn't say so says it itself.
-        let said = DepartureStrip(leg: leg, state: .loaded(board)).verdict(board, now: Self.afternoon)
-        #expect(said?.text.hasPrefix("Your \(board.planned!.scheduled.clock) isn't running") == true)
-        #expect(DepartureStrip(leg: leg, state: .loaded(board), notRunningShown: true).verdict(board, now: Self.afternoon) == nil)
+        // Under a header that doesn't say so, the ride says it itself.
+        #expect(Self.said(board, at: Self.afternoon) == .warning("The \(board.planned!.scheduled.clock) isn't running. \(struck)"))
+        #expect(Self.said(board, at: Self.afternoon, notRunningShown: true) == nil)
     }
 
     // MARK: How old TfL's word is
+
+    /// What a ride says under its times about the departure it's going for.
+    static func said(_ board: DepartureBoard, at now: Date, notRunningShown: Bool = false) -> RideStatus? {
+        RideStatus.make(board.asOf(now).planned, bus: nil, lost: nil, state: nil, ready: now, now: now, notRunningShown: notRunningShown)
+    }
 
     @MainActor @Test func aBoardOnlyStrikesTrainsWhileTfLsStatusIsFresh() throws {
         let direct = try #require(Self.demoRoutes().first { $0.transitLegs.map(\.line) == ["Piccadilly"] })
@@ -284,8 +288,8 @@ struct NotRunningTests {
         let planned = try #require(stale.planned)
         #expect(planned.notRunning == nil && !planned.isCancelled)
         #expect(planned.reportedClosed == checked)
-        #expect(DepartureStrip(leg: leg, state: .loaded(stale)).verdict(stale, now: Self.afternoon + 10 * 60)?.text
-            == "TfL said at \(checked.clock) that your \(planned.scheduled.clock) wasn't running. Check before you go.")
+        #expect(Self.said(stale, at: Self.afternoon + 10 * 60)
+            == .warning("TfL said at \(checked.clock) that the \(planned.scheduled.clock) wasn't running. Check before you go."))
         // Nearby leaves nothing out on an old report.
         #expect(SearchModel.isFresh(checked: checked, now: Self.afternoon + 60))
         #expect(!SearchModel.isFresh(checked: checked, now: Self.afternoon + 10 * 60))
@@ -302,8 +306,8 @@ struct NotRunningTests {
         let later = Self.afternoon + 10 * 60
         let aged = try #require(board.asOf(later).planned)
         #expect(aged.notRunning == nil && !aged.isCancelled && aged.reportedClosed == checked)
-        #expect(DepartureStrip(leg: leg, state: .loaded(board)).verdict(board, now: later)?.text
-            == "TfL said at \(checked.clock) that your \(aged.scheduled.clock) wasn't running. Check before you go.")
+        #expect(Self.said(board, at: later)
+            == .warning("TfL said at \(checked.clock) that the \(aged.scheduled.clock) wasn't running. Check before you go."))
         // The page and Go follow: certain while fresh, not after.
         var journey = direct
         journey.notices = []

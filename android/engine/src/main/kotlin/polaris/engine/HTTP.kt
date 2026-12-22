@@ -1,9 +1,10 @@
 package polaris.engine
 
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.json.Json
 import java.io.IOException
@@ -15,6 +16,8 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import java.net.URI
@@ -34,36 +37,40 @@ interface JourneyProvider {
     /**
      * `deep` fans the query out over the provider's preference variants
      * (fewer changes, less walking, mode filters) to surface routes its default ranking hides.
+     * Each variant's journeys go to `onAnswer` as they arrive, so a slow one doesn't hold back the
+     * rest; all of them come back at the end.
      */
-    suspend fun journeys(query: JourneyQuery, deep: Boolean): List<Journey>
+    suspend fun journeys(query: JourneyQuery, deep: Boolean, onAnswer: suspend (List<Journey>) -> Unit = {}): List<Journey>
 }
 
 /**
- * Runs every query variant concurrently. One failing variant doesn't sink the
- * rest; only if all fail is the first error thrown.
+ * Runs every query variant concurrently, handing each one's journeys to `onAnswer` as it answers.
+ * One failing variant doesn't sink the rest; only if all fail is an error thrown: "no routes" if
+ * any variant was told so, as that one was answered, else the first.
  */
-suspend fun <V> fanOut(variants: List<V>, fetch: suspend (V) -> List<Journey>): List<Journey> = coroutineScope {
-    val results = variants.map { variant ->
-        async {
+suspend fun <V> fanOut(variants: List<V>, onAnswer: suspend (List<Journey>) -> Unit = {}, fetch: suspend (V) -> List<Journey>): List<Journey> = coroutineScope {
+    val answers = Channel<Result<List<Journey>>>(Channel.UNLIMITED)
+    for (variant in variants) launch {
+        answers.send(
             try {
                 Result.success(fetch(variant))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Result.failure(e)
-            }
-        }
-    }.awaitAll()
-    val journeys = mutableListOf<Journey>()
-    var firstError: Throwable? = null
-    var succeeded = false
-    for (result in results) {
-        result.fold(
-            onSuccess = { journeys += it; succeeded = true },
-            onFailure = { if (firstError == null) firstError = it },
+            },
         )
     }
-    if (!succeeded) firstError?.let { throw it }
+    val journeys = mutableListOf<Journey>()
+    val errors = mutableListOf<Throwable>()
+    // One at a time, so `onAnswer` never runs twice at once.
+    repeat(variants.size) {
+        answers.receive().fold(
+            onSuccess = { journeys += it; onAnswer(it) },
+            onFailure = { errors += it },
+        )
+    }
+    if (errors.size == variants.size) (errors.firstOrNull { it == ProviderError.NoRoutes } ?: errors.firstOrNull())?.let { throw it }
     journeys
 }
 
@@ -116,6 +123,12 @@ data class HttpResponse(val status: Int, val body: ByteArray, val location: Stri
 /** What sends requests: the network on a phone, a recording fake in tests. */
 fun interface HttpTransport {
     suspend fun send(request: HttpRequest): HttpResponse
+
+    /**
+     * Where an answer is read, which for a long one takes longer than a frame: away from the main
+     * thread on a phone, and wherever it was asked for in tests, whose clock stands still meanwhile.
+     */
+    val reading: CoroutineContext get() = EmptyCoroutineContext
 }
 
 /**
@@ -152,6 +165,8 @@ class OkHttpTransport(client: OkHttpClient? = null) : HttpTransport {
         .readTimeout(HTTP.TIMEOUT_MILLIS.toLong(), TimeUnit.MILLISECONDS)
         .writeTimeout(HTTP.TIMEOUT_MILLIS.toLong(), TimeUnit.MILLISECONDS)
         .build()
+
+    override val reading: CoroutineContext get() = Dispatchers.Default
 
     override suspend fun send(request: HttpRequest): HttpResponse {
         var current = request
@@ -245,6 +260,9 @@ class HTTP(
 ) {
     /** "Polaris/0.1.0 (Android transit app; <contact>)". */
     val userAgent: String get() = userAgent(appVersion, contact())
+
+    /** Where to read what [data] returns: see [HttpTransport.reading]. */
+    val reading: CoroutineContext get() = transport.reading
 
     suspend fun data(request: HttpRequest): ByteArray {
         val response = transport.send(request.copy(headers = request.headers + ("User-Agent" to userAgent)))

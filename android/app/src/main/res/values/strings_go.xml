@@ -10,24 +10,40 @@
     <!-- Go's own top row -->
     <!-- An ordinary space: as a heading at large text in a narrow card, joined it broke inside the time. -->
     <string name="go_arrive">Arrive %s</string>
-    <string name="go_header">%1$s ·\u00A0%2$s</string>
-    <string name="go_header_walk">%1$s ·\u00A0%2$s ·\u00A0%3$s</string>
+    <!-- Another day: "Arrive tomorrow 07:20". -->
+    <string name="go_arrive_day">Arrive %1$s\u00A0%2$s</string>
+    <string name="go_journey_long">%s journey</string>
     <string name="go_to_go">%s\u00A0to go</string>
     <string name="go_due_now">Due now</string>
     <string name="go_walk_left">%s\u00A0walk</string>
     <string name="go_end">End</string>
-    <string name="go_end_hint">stop following the journey</string>
+    <string name="go_end_hint">ask before ending the trip</string>
+    <string name="go_end_title">End this trip?</string>
+    <string name="go_end_body">Go will stop following you, with no more alerts about when to get off.</string>
+    <string name="go_end_confirm">End trip</string>
+    <string name="go_end_keep">Keep going</string>
     <string name="go_ended">This trip has ended</string>
     <string name="go_arrived">You\'ve arrived at %s</string>
     <string name="go_ended_itself">Your trip to %s has ended</string>
 
     <!-- The banner across the map -->
-    <string name="go_missed_it">Missed it?</string>
+    <string name="go_arrived_here">You\'ve arrived</string>
+    <string name="go_now">Now</string>
     <string name="go_minutes">%s\u00A0min</string>
+    <!-- The day and the time of something not soon: "Tomorrow 06:41". -->
+    <string name="go_day_time">%1$s\u00A0%2$s</string>
+    <string name="go_today">Today</string>
+    <string name="go_tomorrow">Tomorrow</string>
+    <string name="go_tomorrow_in">tomorrow</string>
+    <string name="go_next_line">Next %s</string>
     <string name="go_get_off_at">Get off at %s</string>
-    <string name="go_still_at">Still at %s</string>
+    <!-- The ride by name, as you'd say it: "the Jubilee line", "the 277". -->
+    <string name="go_the_line">the %s line</string>
+    <string name="go_the">the %s</string>
+    <string name="go_change_here">Change here for %s</string>
+    <string name="go_leaves_time">Leaves\u00A0%s</string>
+    <string name="go_leaves_time_platform">Leaves\u00A0%1$s, %2$s</string>
     <string name="go_change_to">Change to the %s</string>
-    <string name="go_change_to_platform">Change to the %1$s, %2$s</string>
     <string name="go_leaves">%s leaves</string>
     <string name="go_leaves_towards">%1$s leaves towards %2$s</string>
     <string name="go_leaves_via">%1$s leaves\u00A0%2$s</string>
@@ -37,8 +53,14 @@
     <string name="go_next_stop">Next stop</string>
     <string name="go_in_minutes_at">In %1$s\u00A0min, at\u00A0%2$s</string>
     <string name="go_on_the_next_stop">On the %s: next stop</string>
+    <string name="go_on_the_due">On the %s: due now</string>
     <string name="go_on_the_in">On the %1$s: in %2$s\u00A0min, at\u00A0%3$s</string>
     <string name="go_walk_to">Walk to %s</string>
+    <string name="go_earlier_line">An earlier %s</string>
+    <string name="go_comes_now">%s due now</string>
+    <string name="go_comes_in">%1$s in %2$s\u00A0min</string>
+    <string name="go_comes_from">%1$s from %2$s</string>
+    <string name="go_comes_sooner">%1$s, %2$s\u00A0min sooner</string>
     <string name="go_then_ride">Then %s</string>
     <string name="go_then_ride_at">Then %1$s at\u00A0%2$s</string>
     <string name="go_then_ride_platform">Then %1$s, %2$s</string>
@@ -51,7 +73,57 @@
     <string name="go_step_on">I\'m on the %s</string>
     <string name="go_step_on_it">I\'m on it</string>
     <string name="go_step_off">I\'ve got off</string>
+    <string name="go_step_here">I\'m here</string>
     <string name="go_step_hint">move Go on to the next step</string>
+
+    <!-- The one you were at has left -->
+    <string name="go_ask_title">Did you get on the %s?</string>
+    <string name="go_ask_detail">If not, the %1$s gets you there at\u00A0%2$s.</string>
+    <string name="go_ask_detail_soon">If not, the next one gets you there at\u00A0%s.</string>
+    <string name="go_ask_no">I missed it</string>
+    <string name="go_missed_title">Missed the %1$s %2$s</string>
+    <string name="go_missed_next_at">Next at\u00A0%s</string>
+    <string name="go_missed_next_line_at">Next is the %1$s at\u00A0%2$s</string>
+    <string name="go_missed_next_soon">Next one soon</string>
+    <string name="go_with_platform">%1$s, %2$s</string>
+    <string name="go_missed_arrive">%1$s: arrive\u00A0%2$s.</string>
+    <string name="go_missed_arrive_late">%1$s: arrive\u00A0%2$s, %3$s\u00A0min later.</string>
+
+    <!-- On the ride -->
+    <plurals name="go_progress">
+        <item quantity="one">%1$s stop left to %2$s</item>
+        <item quantity="other">%1$s stops left to %2$s</item>
+    </plurals>
+    <plurals name="go_progress_about">
+        <item quantity="one">About %1$s stop left to %2$s</item>
+        <item quantity="other">About %1$s stops left to %2$s</item>
+    </plurals>
+    <string name="go_progress_due">Due at %s soon</string>
+    <string name="go_progress_arriving">Arriving at %s</string>
+    <string name="go_progress_next">Next: %s</string>
+    <string name="go_progress_timetable">Going by the timetable</string>
+    <string name="go_progress_route">Going by how far along the route you are</string>
+    <string name="go_get_off_next">Get off next at %s</string>
+    <string name="go_passed_title">Passed %s?</string>
+    <string name="go_passed_detail">You seem to have carried on past your stop.</string>
+    <string name="go_passed_next">Get off at the next stop</string>
+    <string name="go_passed_find">Find a way from here</string>
+
+    <!-- Set for later -->
+    <string name="go_leave_at">Leave at\u00A0%s</string>
+    <string name="go_leave_day">Leave %1$s at\u00A0%2$s</string>
+    <string name="go_leave_ride">The %1$s %2$s from %3$s.</string>
+
+    <!-- Taking back what just happened -->
+    <string name="go_undo">Undo</string>
+    <string name="go_undo_hint">go back to how the trip was</string>
+    <string name="go_undo_on">On the %s</string>
+    <string name="go_undo_off">Got off the %s</string>
+    <string name="go_undo_off_early">Got off the %s early</string>
+    <string name="go_undo_missed">Missed the %s</string>
+    <string name="go_undo_arrived">Marked as arrived</string>
+    <string name="go_undo_switched">Switched route</string>
+    <string name="go_undo_jumped">Moved to another step</string>
 
     <!-- Will you make it -->
     <string name="go_spare">%1$s\u00A0min to spare for the %2$s</string>
@@ -61,6 +133,7 @@
     <string name="go_missing">At this pace you\'ll miss the %s</string>
     <string name="go_missing_platform">At this pace you\'ll miss the %1$s, %2$s</string>
     <string name="go_time_line">%1$s %2$s</string>
+    <string name="go_the_ride">the %s</string>
     <string name="go_next_is">The next is %s.</string>
     <string name="go_next_is_later">The next is %1$s, %2$s\u00A0min later at %3$s.</string>
     <string name="go_could_make">You could make the %1$s: %2$s\u00A0min sooner at %3$s.</string>
@@ -72,28 +145,36 @@
     <string name="go_cost_loses">The next is %1$s, but then you\'d miss the %2$s.</string>
     <string name="go_cost_still_makes">The next is %1$s and still makes the %2$s, so you\'d arrive no later.</string>
     <string name="go_cost_later">The next is %1$s, %2$s.</string>
-    <string name="go_missed_next">Next %1$s at\u00A0%2$s</string>
-    <string name="go_missed_next_reaching">Next %1$s at\u00A0%2$s, reaching %3$s at\u00A0%4$s</string>
-    <string name="go_precise_needed">Go needs your precise location to follow you. With approximate location the steps move on only with the timetable.</string>
+    <!-- What the trip's timing says, on the same card as whether you'll make it. -->
+    <string name="go_early_and">You\'re early. %s</string>
+    <string name="go_late_and">Running late. %s</string>
+    <string name="go_precise_needed">Go needs your precise location to follow you. With approximate location, tell it when you get on and off.</string>
     <string name="go_precise_settings">Turn on precise location</string>
-    <string name="go_no_fix">Waiting for your location. Steps still move on with the timetable.</string>
+    <string name="go_location_off">Location is off</string>
+    <string name="go_location_denied">Allow it for Polaris, so Go can follow you and tell you when to get off.</string>
+    <string name="go_location_allow">Allow location</string>
+    <string name="go_location_phone_off">Turn it on, so Go can follow you and tell you when to get off.</string>
+    <string name="go_location_turn_on">Turn on location</string>
+    <string name="go_no_fix">Waiting for your location</string>
     <string name="go_find_faster">Find a faster way</string>
+    <string name="go_try_again">Try again</string>
 
     <!-- Re-planning -->
     <string name="go_looking">Looking for a faster way from %s</string>
+    <string name="go_looking_here">Looking for a way from where you are</string>
     <string name="go_early_title">You\'re early: the %1$s %2$s</string>
     <string name="go_late_title">Running late: the %1$s %2$s</string>
     <string name="go_early_detail">Arrive\u00A0%1$s, %2$s\u00A0min sooner.</string>
     <string name="go_late_detail">Arrive\u00A0%1$s, %2$s\u00A0min later.</string>
     <string name="go_early_short">Early: %1$s %2$s, arrive\u00A0%3$s</string>
     <string name="go_late_short">Late: %1$s %2$s, arrive\u00A0%3$s</string>
-    <string name="go_early_compact">Early ·\u00A0arrive\u00A0%s</string>
-    <string name="go_late_compact">Late ·\u00A0arrive\u00A0%s</string>
+    <string name="go_early_compact">Early\u00A0· arrive\u00A0%s</string>
+    <string name="go_late_compact">Late\u00A0· arrive\u00A0%s</string>
     <string name="go_wait_title">You\'re early: %1$s\u00A0min wait for the %2$s</string>
     <string name="go_wait_detail">At\u00A0%1$s, it leaves\u00A0%2$s.</string>
     <string name="go_wait_detail_checked">At\u00A0%1$s, it leaves\u00A0%2$s. Nothing quicker from there.</string>
     <string name="go_wait_short">%1$s\u00A0min wait for the %2$s %3$s</string>
-    <string name="go_wait_compact">%1$s\u00A0min wait ·\u00A0%2$s</string>
+    <string name="go_wait_compact">%1$s\u00A0min wait\u00A0· %2$s</string>
     <string name="go_faster_title">Faster way from %s</string>
     <string name="go_faster_detail">Take %1$s: arrive\u00A0%2$s, %3$s\u00A0min sooner.</string>
     <string name="go_faster_detail_waiting">Take %1$s: arrive\u00A0%2$s, %3$s\u00A0min sooner than waiting %4$s\u00A0min for the %5$s.</string>
@@ -101,13 +182,26 @@
     <string name="go_faster_detail_cancelled">Take %1$s: arrive\u00A0%2$s, %3$s\u00A0min sooner, with the planned %4$s cancelled.</string>
     <string name="go_faster_unchecked">TfL\'s line status couldn\'t be checked.</string>
     <string name="go_faster_short">Faster way: %1$s\u00A0min sooner, arrive\u00A0%2$s</string>
-    <string name="go_faster_compact">%1$s\u00A0min sooner ·\u00A0%2$s</string>
+    <string name="go_faster_compact">%1$s\u00A0min sooner\u00A0· %2$s</string>
     <string name="go_summary_walk">walk</string>
     <string name="go_summary_first">the %s</string>
     <string name="go_summary_then">%1$s, then the %2$s</string>
     <string name="go_summary_to">%1$s to %2$s</string>
     <string name="go_no_signal_title">No signal</string>
     <string name="go_no_signal_detail">No signal here. Polaris will look again at\u00A0%s.</string>
+    <string name="go_no_signal_here">Try again once you have signal.</string>
+    <string name="go_still_looking_title">Already checking</string>
+    <string name="go_still_looking_detail">Wait a moment for the current search to finish.</string>
+    <string name="go_no_more_soon_title">Can\'t search again yet</string>
+    <string name="go_no_more_soon_detail">Wait a few minutes before checking for another route, or end Go to search afresh.</string>
+    <string name="go_no_more_spent_title">Can\'t search again on this trip</string>
+    <string name="go_no_more_spent_detail">Polaris has already checked %s\u00A0times. End Go and plan a fresh route from here.</string>
+    <string name="go_no_way_title">No route found from here</string>
+    <string name="go_no_way_detail">Get off at the next stop and end Go to plan a fresh route.</string>
+    <string name="go_way_title">Way from where you are</string>
+    <string name="go_way_detail">Take %1$s: arrive\u00A0%2$s.</string>
+    <string name="go_way_short">New way: arrive\u00A0%s</string>
+    <string name="go_way_compact">New way\u00A0· %s</string>
     <string name="go_quickest_title">Your route is still the quickest</string>
     <string name="go_quickest_detail">Nothing gets there sooner from %1$s than %2$s.</string>
     <string name="go_quickest_short">Still the quickest: arrive\u00A0%s</string>
@@ -125,8 +219,12 @@
     <string name="go_step_done">done</string>
     <string name="go_step_now">now</string>
     <string name="go_jump_hint">jump to this step</string>
-    <string name="strip_against_yours">Minutes are when each gets you there, compared with your train</string>
-    <string name="strip_against_plan">Minutes are when each gets you there, compared with the planned time</string>
+    <string name="go_jump_ride">Jump to %s?</string>
+    <string name="go_jump_walk">Jump to the walk to %s?</string>
+    <string name="go_jump_change">Jump to the change to the %s?</string>
+    <string name="go_jump_body">Go will carry on from there.</string>
+    <string name="go_jump_back_body">Go forgets what it noted after that step. You can undo it straight after.</string>
+    <string name="go_jump_confirm">I\'m at this step</string>
     <!-- Spoken by TalkBack when the step changes: the banner's big line, then its second. -->
     <string name="go_announce_step">%1$s. %2$s</string>
 
@@ -135,6 +233,11 @@
     <string name="go_alert_then_ride_at">Then the %1$s at\u00A0%2$s from %3$s.</string>
     <string name="go_alert_then_ride">Then the %1$s from %2$s.</string>
     <string name="go_alert_then_walk">Then it\'s a short walk to %s.</string>
+    <string name="go_alert_then_walk_long">Then walk %1$s to %2$s.</string>
+    <string name="go_alert_there">You\'ll be at %s.</string>
+    <string name="go_alert_passed_body">Get off at the next stop and open Polaris to find a way from here.</string>
+    <string name="go_alert_follow">Your trip starts soon</string>
+    <string name="go_alert_follow_body">Open Polaris so Go can follow you: the %1$s %2$s from %3$s.</string>
     <string name="go_alert_leave">Time to leave</string>
     <string name="go_alert_leave_body">Walk %1$s to %2$s for the %3$s %4$s.</string>
 
@@ -150,19 +253,29 @@
     <string name="go_card_catch_platform">%1$s at\u00A0%2$s, %3$s</string>
     <!-- The time alone, so a narrow collapsed notification never cuts it; the stop leads the text. -->
     <string name="go_card_get_off">Get off at\u00A0%s</string>
-    <string name="go_card_stop_detail">%1$s ·\u00A0%2$s</string>
+    <string name="go_card_stop_detail">%1$s\u00A0· %2$s</string>
     <!-- Beside the countdown in the notification's header. -->
     <string name="go_card_leaves_in">Leaves in</string>
+    <string name="go_card_next_in">Next in</string>
     <string name="go_card_get_off_in">Get off in</string>
     <string name="go_card_arrives_in">Arrives in</string>
     <string name="go_card_from">From %s</string>
     <string name="go_card_towards">Towards %s</string>
+    <!-- The one you were at has left: "On the 06:41?", then "Open Polaris to say". -->
+    <string name="go_card_gone">On the %s?</string>
+    <string name="go_card_say">Open Polaris to say</string>
+    <string name="go_card_change_at">Change at %s</string>
+    <string name="go_card_off_next">Get off next</string>
+    <plurals name="go_card_stops_about">
+        <item quantity="one">about %s stop</item>
+        <item quantity="other">about %s stops</item>
+    </plurals>
     <string name="go_card_on_the">On the %1$s %2$s</string>
     <plurals name="go_card_stops">
         <item quantity="one">%s stop</item>
         <item quantity="other">%s stops</item>
     </plurals>
-    <string name="go_card_walk_left">%1$s ·\u00A0arrive\u00A0%2$s</string>
+    <string name="go_card_walk_left">%1$s\u00A0· arrive\u00A0%2$s</string>
     <string name="go_card_cost_floor">%s+\u00A0min</string>
     <string name="go_card_cost_none">no later</string>
     <string name="go_card_cost_later">+%s\u00A0min</string>
@@ -175,6 +288,6 @@
     <string name="go_notifications_settings">Turn on notifications</string>
 
     <!-- On Home, while a trip runs -->
-    <string name="go_home_trip">On your way to %s</string>
+    <string name="go_home_trip">Your trip to %s</string>
     <string name="go_home_open">Open your trip</string>
 </resources>

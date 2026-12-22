@@ -15,7 +15,9 @@ import kotlin.math.abs
  * (with 12:04 folded in) and 12:07, and the ranker's card then offers 12:07 as "Or leave at".
  * A merged journey's times, legs and platforms are its leader's (the highest-priority source's
  * earliest copy); its fare is the first one in merge order; its sources are all of them. A ride
- * its source gave no stops for takes them from another copy of the same ride (`withStops`).
+ * its source gave no stops for takes them from another copy of the same ride (`withStops`), and
+ * the other buses any copy knows of for a ride are kept on it (`Leg.alternativeLines`), as is
+ * what was said about it when its own copy said nothing (`Leg.reports`).
  * Swift's `JourneyMerger` follows the same rule.
  */
 object JourneyMerger {
@@ -33,7 +35,9 @@ object JourneyMerger {
                     sources = kept.sources + journey.sources.filter { it !in kept.sources }.distinct(),
                     fare = kept.fare ?: journey.fare,
                     hasDisruption = kept.hasDisruption || journey.hasDisruption,
-                )
+                ).withRides(journey) { mine, theirs ->
+                    mine.withAlternatives(theirs.alternativeLines).let { if (it.reports.isEmpty() && theirs.reports.isNotEmpty()) it.copy(reports = theirs.reports) else it }
+                }
             } else {
                 merged += journey
             }
@@ -148,8 +152,8 @@ data class RouteFilter(
 }
 
 /**
- * One card on the list: the best-placed departure of a sequence of lines,
- * with the other departures on the same lines folded into it.
+ * One card on the list: the best-placed departure of a sequence of lines, with the other
+ * departures on the same lines folded into it, and those of other buses that do the same job.
  */
 data class RouteOption(
     val journey: Journey,
@@ -169,6 +173,11 @@ data class RouteOption(
     val reasons: List<RouteReason> = emptyList(),
     /** Arriving by a time, "+N min" reads "leave N min earlier". */
     val arriveBy: Boolean = false,
+    /**
+     * The lines (`routeSignature`) of every route folded into this card, its own included: what it
+     * is known by when another of its buses leads. Empty when nothing else was folded in.
+     */
+    val foldedSignatures: Set<String> = emptySet(),
 ) {
     val id: String get() = journey.id
 
@@ -265,12 +274,16 @@ object JourneyRanker {
      * @param keeping the lines (`routeSignature`) of the route that led the last search for this
      *   trip. It keeps the lead while it's within `keepLeadWithin` of the best and every route it
      *   stays above still reads honestly beside it.
+     * @param asOf when the trip starts from: the time asked for, or the search. A planner can answer
+     *   with a trip that set off minutes before it. Its card leads with the route's next one, so that
+     *   is what it's ranked by, and a route with no other goes below every one still to catch.
      */
     fun rank(
         journeys: List<Journey>, arriveBy: Boolean, sort: SortOrder = SortOrder.best, filter: RouteFilter = RouteFilter(),
-        keeping: String? = null,
+        keeping: String? = null, asOf: Instant? = null,
     ): Ranked {
         val allowed = journeys.filter(filter::allows)
+        val gone = missed(allowed, asOf)
         val hidden = (journeys.map { it.routeSignature }.toSet() - allowed.map { it.routeSignature }.toSet()).size
 
         val cost = { journey: Journey -> score(journey, arriveBy, sort) }
@@ -278,6 +291,7 @@ object JourneyRanker {
             when {
                 // A route that isn't running goes after every one that is.
                 a.isBlocked != b.isBlocked -> !a.isBlocked
+                (a.id in gone) != (b.id in gone) -> b.id in gone
                 cost(a) != cost(b) -> cost(a) < cost(b)
                 a.departure != b.departure -> a.departure > b.departure
                 else -> Text.compare(a.routeSignature, b.routeSignature) < 0
@@ -290,13 +304,11 @@ object JourneyRanker {
                 val sorted = group.sortedWith(order)
                 val lead = sorted[0]
                 // Leave times a minute or so apart are the same train, timed by different sources.
-                val others = mutableListOf<Instant>()
-                for (departure in sorted.drop(1).map { it.departure }.sorted()) {
-                    if ((listOf(lead.departure) + others).all { abs(it.seconds - departure.seconds) >= 120 }) others += departure
-                }
+                val others = distinctDepartures(lead.departure, emptyList(), sorted.drop(1).map { it.departure })
                 RouteOption(lead, if (lead.isBlocked) emptyList() else others, lead.providers, arriveBy = arriveBy)
             }
             .sortedWith { a, b -> order.compare(a.journey, b.journey) }
+            .let(::foldAlternativeBuses)
 
         // A route earns a card if it's close to the best on the balanced score, or on the chosen
         // order's own terms, or gets you there sooner than the best does (it's never filed under
@@ -305,15 +317,15 @@ object JourneyRanker {
         // stays under "more", as does anything not running.
         val orders = if (sort == SortOrder.best) listOf(SortOrder.best) else listOf(SortOrder.best, sort)
         val thresholds = orders.mapNotNull { o ->
-            val lead = options.filter { !it.journey.isBlocked }.minByOrNull { score(it.journey, arriveBy, o) } ?: return@mapNotNull null
+            val lead = options.filter { !it.journey.isBlocked && it.id !in gone }.minByOrNull { score(it.journey, arriveBy, o) } ?: return@mapNotNull null
             o to score(lead.journey, arriveBy, o) + maxOf(10.0, lead.journey.duration / 60 * 0.35)
         }
-        val leader = options.firstOrNull { !it.journey.isBlocked }?.journey
+        val leader = options.firstOrNull { !it.journey.isBlocked && it.id !in gone }?.journey
         val top = mutableListOf<RouteOption>()
         val more = mutableListOf<RouteOption>()
         for (option in options) {
             // Only a route that should work can beat another; one not running never leads.
-            val beaten = options.any { !it.journey.isBlocked && dominates(it.journey, option.journey, arriveBy) }
+            val beaten = options.any { !it.journey.isBlocked && it.id !in gone && dominates(it.journey, option.journey, arriveBy) }
             val close = thresholds.any { (o, limit) -> score(option.journey, arriveBy, o) <= limit } ||
                 (leader?.let { sooner(option.journey, it, arriveBy) } ?: false)
             if (option.journey.isBlocked || beaten || !close) more += option else top += option
@@ -322,8 +334,8 @@ object JourneyRanker {
         // The last search's pick stays first while it's nearly as good and nothing it would sit
         // above arrives sooner without a reason the screen can give.
         if (keeping != null) {
-            val i = top.indexOfFirst { it.journey.routeSignature == keeping }
-            if (i > 0) {
+            val i = top.indexOfFirst { it.journey.routeSignature == keeping || keeping in it.foldedSignatures }
+            if (i > 0 && top[i].id !in gone) {
                 val kept = top[i]
                 if (cost(kept.journey) <= cost(top[0].journey) + keepLeadWithin &&
                     top.subList(0, i).none { mustFollow(kept.journey, it.journey, arriveBy) }
@@ -333,8 +345,85 @@ object JourneyRanker {
                 }
             }
         }
-        return explain(honour(Ranked(top, more, hidden), arriveBy), arriveBy)
+        // One that's gone has no time to be put by: it keeps its place at the end of its list.
+        val (missedTop, stillTop) = top.partition { it.id in gone }
+        val (missedMore, stillMore) = more.partition { it.id in gone }
+        val ranked = explain(honour(Ranked(stillTop, stillMore, hidden), arriveBy), arriveBy)
+        val (blocked, running) = ranked.more.partition { it.journey.isBlocked }
+        return ranked.copy(top = ranked.top + missedTop, more = running + missedMore + blocked)
     }
+
+    /** The trips that had set off before [asOf], unless that's all there are. */
+    private fun missed(journeys: List<Journey>, asOf: Instant?): Set<String> {
+        if (asOf == null) return emptySet()
+        val gone = journeys.filter { StaleResults.isGone(it, asOf) }
+        return if (journeys.any { !it.isBlocked && !StaleResults.isGone(it, asOf) }) gone.map { it.id }.toSet() else emptySet()
+    }
+
+    /** [others] and [more] in order, less any within two minutes of [lead] or of one already there. */
+    private fun distinctDepartures(lead: Instant, others: List<Instant>, more: List<Instant>): List<Instant> {
+        val kept = others.toMutableList()
+        for (departure in more.sorted()) {
+            if ((listOf(lead) + kept).all { abs(it.seconds - departure.seconds) >= 120 }) kept += departure
+        }
+        return kept.sorted()
+    }
+
+    /**
+     * Routes that differ only in which bus you take, between the same stops and for about as long,
+     * become one card: the best placed leads and lists the others' lines (`Leg.alternativeLines`).
+     */
+    private fun foldAlternativeBuses(options: List<RouteOption>): List<RouteOption> {
+        val kept = mutableListOf<RouteOption>()
+        for (option in options) {
+            val i = kept.indexOfFirst { doesTheSameJob(it.journey, option.journey) }
+            if (i < 0) kept += option else kept[i] = fold(kept[i], option)
+        }
+        return kept
+    }
+
+    private fun doesTheSameJob(a: Journey, b: Journey): Boolean {
+        // A delayed, disrupted or closed route is never folded silently behind a clean one, nor the other way round.
+        if (listOf(a, b).any { j -> j.hasDisruption || j.notices.any { it.severity >= ServiceNotice.Severity.delays } }) return false
+        val rides = a.transitLegs.zip(b.transitLegs)
+        if (rides.isEmpty() || a.transitLegs.size != b.transitLegs.size) return false
+        if (abs(a.walkingTime - b.walkingTime) > 4 * 60 || abs(a.duration - b.duration) > 10 * 60) return false
+        var differentBus = false
+        for ((mine, theirs) in rides) {
+            val line = Journey.normalise(mine.line ?: "")
+            val other = Journey.normalise(theirs.line ?: "")
+            if (mine.mode.family == theirs.mode.family && line.isNotEmpty() && line == other) {
+                // The same line: between the same places, as far as either source says where it goes.
+                val known = (mine.start != null && theirs.start != null) || (mine.fromName.isNotEmpty() && theirs.fromName.isNotEmpty())
+                if (known && !(sameStopArea(mine.fromName, mine.start, theirs.fromName, theirs.start, 250.0) &&
+                        sameStopArea(mine.toName, mine.end, theirs.toName, theirs.end, 250.0))
+                ) return false
+                continue
+            }
+            if (mine.mode != LegMode.bus || theirs.mode != LegMode.bus || line.isEmpty() || other.isEmpty()) return false
+            if (!sameStopArea(mine.fromName, mine.start, theirs.fromName, theirs.start, 220.0) ||
+                !sameStopArea(mine.toName, mine.end, theirs.toName, theirs.end, 250.0) ||
+                abs(mine.duration - theirs.duration) > 6 * 60
+            ) return false
+            // Past what the live map can follow, a bus keeps a card of its own rather than vanish.
+            val listed = mine.allLines.map(Journey::normalise).toSet()
+            val added = theirs.allLines.map(Journey::normalise).count { it !in listed }
+            if (mine.alternativeLines.size + added > Leg.MAX_ALTERNATIVES) return false
+            differentBus = true
+        }
+        return differentBus
+    }
+
+    private fun sameStopArea(nameA: String, a: Coordinate?, nameB: String, b: Coordinate?, metres: Double): Boolean {
+        if (a != null && b != null) return a.distance(b) <= metres
+        return nameA.isNotEmpty() && nameB.isNotEmpty() && NetworkStatus.stationKey(nameA) == NetworkStatus.stationKey(nameB)
+    }
+
+    private fun fold(leader: RouteOption, other: RouteOption): RouteOption = leader.copy(
+        journey = StaleResults.copyAlternatives(other.journey, leader.journey),
+        otherDepartures = distinctDepartures(leader.journey.departure, leader.otherDepartures, listOf(other.journey.departure) + other.otherDepartures),
+        foldedSignatures = leader.foldedSignatures + other.foldedSignatures + leader.journey.routeSignature + other.journey.routeSignature,
+    )
 
     /**
      * `a` can't sit above `b`: `b`'s card shows a sooner time and the screen has no reason to give

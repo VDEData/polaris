@@ -2,6 +2,7 @@ package polaris.android.home
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import polaris.android.ui.QuietButton
+import polaris.android.go.GoWords
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -69,7 +70,6 @@ import polaris.android.ui.FractalStar
 import polaris.android.ui.PolarisType
 import polaris.android.ui.SectionHeader
 import polaris.android.ui.Symbol
-import polaris.android.ui.Clock
 import polaris.android.ui.polaris
 import polaris.android.ui.surface
 import polaris.engine.Place
@@ -332,7 +332,7 @@ private fun TripRow(trip: polaris.engine.LiveTrip, openGo: () -> Unit) {
         Symbol(R.drawable.go_arrow, null, Modifier.size(22.dp), tint = c.tint)
         androidx.compose.foundation.layout.Column(Modifier.weight(1f)) {
             Text(stringResource(R.string.go_home_trip, trip.query.destination.name), style = MaterialTheme.typography.titleSmall, color = c.ink, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-            Text(stringResource(R.string.go_arrive, Clock.of(trip.eta)), style = MaterialTheme.typography.bodyMedium, color = c.inkSoft)
+            Text(GoWords(androidx.compose.ui.platform.LocalContext.current.resources).arrive(trip), style = MaterialTheme.typography.bodyMedium, color = c.inkSoft)
         }
         Symbol(R.drawable.sym_chevron_right, null, Modifier.size(20.dp), tint = c.inkFaint)
     }

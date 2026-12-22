@@ -39,7 +39,13 @@ object Snapshot {
     fun decodeQuery(text: String): JourneyQuery? = runCatching { HTTP.json.decodeFromString<QueryDTO>(text).model() }.getOrNull()
 
     @Serializable
-    internal data class CoordinateDTO(val latitude: Double, val longitude: Double)
+    internal data class CoordinateDTO(val latitude: Double, val longitude: Double) {
+        fun model() = Coordinate(latitude, longitude)
+
+        companion object {
+            fun of(c: Coordinate) = CoordinateDTO(c.latitude, c.longitude)
+        }
+    }
 
     /** The shape Swift's `Place` encodes to, so the two platforms' saved places read alike. */
     @Serializable
@@ -89,6 +95,26 @@ object Snapshot {
     }
 
     @Serializable
+    internal data class AlternativeDTO(
+        val line: String,
+        val color: String? = null,
+        val headsign: String? = null,
+        val from: String? = null,
+        val start: CoordinateDTO? = null,
+        val end: CoordinateDTO? = null,
+    ) {
+        fun model() = Leg.AlternativeLine(line, RGB.hex(color), headsign, from, start?.model(), end?.model())
+
+        companion object {
+            fun of(a: Leg.AlternativeLine) =
+                AlternativeDTO(a.line, a.lineColor?.let(JourneyMap::hex), a.headsign, a.fromName, a.start?.let(CoordinateDTO::of), a.end?.let(CoordinateDTO::of))
+        }
+    }
+
+    @Serializable
+    internal data class ReportDTO(val title: String, val detail: String, val isLine: Boolean = true)
+
+    @Serializable
     internal data class LegDTO(
         val id: String,
         val mode: String,
@@ -106,6 +132,10 @@ object Snapshot {
         val realtime: Boolean = false,
         val platform: String? = null,
         val calls: List<String> = emptyList(),
+        /** Missing from files written before a ride knew its other buses. */
+        val alternatives: List<AlternativeDTO> = emptyList(),
+        /** Missing from files written before a ride carried what was said about it. */
+        val reports: List<ReportDTO> = emptyList(),
     ) {
         fun model() = Leg(
             id = id, mode = LegMode.entries.firstOrNull { it.name == mode } ?: LegMode.other, line = line,
@@ -114,6 +144,8 @@ object Snapshot {
             stopCount = stops, distanceMeters = metres,
             path = path.chunked(2).filter { it.size == 2 }.map { Coordinate(it[0], it[1]) },
             isRealtime = realtime, platform = platform, intermediateStops = calls,
+            alternativeLines = alternatives.map { it.model() },
+            reports = reports.map { Leg.Report(it.title, it.detail, it.isLine) },
         )
 
         companion object {
@@ -121,6 +153,7 @@ object Snapshot {
                 l.id, l.mode.name, l.line, l.lineColor?.let(JourneyMap::hex), l.headsign, l.fromName, l.toName,
                 l.departure.toEpochMilli(), l.arrival.toEpochMilli(), l.stopCount, l.distanceMeters,
                 l.path.flatMap { listOf(it.latitude, it.longitude) }, l.isRealtime, l.platform, l.intermediateStops,
+                l.alternativeLines.map(AlternativeDTO::of), l.reports.map { ReportDTO(it.title, it.detail, it.isLine) },
             )
         }
     }

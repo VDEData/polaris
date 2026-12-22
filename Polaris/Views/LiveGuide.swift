@@ -27,7 +27,7 @@ struct GuidanceBanner: View {
                     .monospacedDigit()
                     // Two lines, so a long station ("Get off at Farringdon Underground Station") is
                     // whole; more at the largest sizes.
-                    .lineLimit(typeSize.isAccessibilitySize ? 4 : 2)
+                    .lineLimit(typeSize.isAccessibilitySize ? 3 : 2)
                     .minimumScaleFactor(0.85)
                     .fixedSize(horizontal: false, vertical: true)
                 Text(banner.detail)
@@ -35,7 +35,10 @@ struct GuidanceBanner: View {
                     // The platform comes last: whole at the larger sizes too, however many
                     // lines that takes beside the cover's clock.
                     .lineLimit(typeSize.isAccessibilitySize ? nil : router.isNarrow ? 3 : 2)
-                if let offer = trip.offerMessage {
+                if trip.phase == .waiting, let sooner = banner.then {
+                    // A bus to get on now comes before a faster way, which the sheet offers if it's faster still.
+                    Text(GoWords.keepingUnits(sooner)).font(.subheadline.weight(.semibold)).lineLimit(typeSize.isAccessibilitySize ? 3 : 2)
+                } else if let offer = trip.offerMessage {
                     // A faster way takes the last line, in blue: the whole line where it fits, the
                     // gain and the time where the banner is narrow (beside the cover's clock).
                     ViewThatFits(in: .horizontal) {
@@ -47,7 +50,7 @@ struct GuidanceBanner: View {
                     .foregroundStyle(Theme.tint)
                 } else if let then = banner.then {
                     // Two lines on a narrow window, so the platform at its end isn't cut.
-                    Text(then).font(.subheadline).foregroundStyle(.white.opacity(0.75)).lineLimit(router.isNarrow || typeSize.isAccessibilitySize ? 2 : 1)
+                    Text(then).font(.subheadline).foregroundStyle(.white.opacity(0.75)).lineLimit(router.isNarrow && !typeSize.isAccessibilitySize ? 2 : 1)
                 }
             }
             Spacer(minLength: 0)
@@ -60,8 +63,9 @@ struct GuidanceBanner: View {
         .glassEffect(.regular.tint(.black.opacity(0.55)), in: .rect(cornerRadius: 24))
         .environment(\.colorScheme, .dark)
         .padding(.horizontal, 10)
-        // A sign over the map: past this size it would cover the map it describes.
-        .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+        // A sign over the map: past this size it would cover the map it describes, and push the
+        // map's buttons under the sheet.
+        .dynamicTypeSize(...(router.isShort || router.isNarrow ? DynamicTypeSize.accessibility1 : .accessibility2))
         // With no status bar above (the Duo's cover) the banner would touch the top edge.
         .padding(.top, router.hasNoTopInset ? 10 : 2)
         .accessibilityElement(children: .combine)
@@ -119,15 +123,18 @@ struct LiveGuide: View {
     @Environment(LiveBusStore.self) private var buses
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.openURL) private var openURL
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var raisedForSetting = false
 
     /// True when the top map banner is faded out behind a full-height sheet on phone/cover.
     private var bannerHidden: Bool { router.foldX == nil && router.detent == .large }
 
     var body: some View {
         let card = trip.card
-        let cardIsUrgent = card?.urgent == true || card?.actions.isEmpty == false
+        let cardIsUrgent = card?.urgent == true || card?.asks == true
         VStack(alignment: .leading, spacing: 14) {
-            LiveGuideHeader(trip: trip, onSettings: onSettings, onEnd: onEnd)
+            // Held above the scrolling page otherwise.
+            if typeSize.isAccessibilitySize { LiveGuideHeader(trip: trip, onSettings: onSettings, onEnd: onEnd) }
 
             // When the sheet is dragged to full height, the floating map banner hides behind it:
             // keep a compact one-row summary of the current instruction right under the header.
@@ -157,7 +164,7 @@ struct LiveGuide: View {
             // the card follows it.
             if stepLeads { stepButton }
 
-            if !cardIsUrgent, trip.offer == nil, let card {
+            if !cardIsUrgent, trip.offerMessage == nil, let card {
                 GoCardView(card: card, onBoarded: { trip.take(.boarded($0)) }, onMissed: trip.missedIt,
                            onGotOff: { trip.take(.gotOff($0)) }, onFindWay: trip.findFasterFromHere,
                            onOpenSettings: openAppSettings)
@@ -209,8 +216,18 @@ struct LiveGuide: View {
         .onChange(of: trip.offer?.journey.id) { _, offered in
             if offered != nil { raise() }
         }
-        .onChange(of: card?.actions.isEmpty == false) { _, asks in
+        .onChange(of: card?.asks == true) { _, asks in
             if asks { raise() }
+        }
+        // A setting to change raises it once: left off on purpose, it isn't news at every stop.
+        .onChange(of: card?.actions == [.openSettings], initial: true) { _, isSetting in
+            guard isSetting, !raisedForSetting else { return }
+            raisedForSetting = true
+            raise()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            // Back from Settings, perhaps.
+            if phase == .active { Task { await trip.checkPermissions() } }
         }
     }
 
@@ -234,7 +251,7 @@ struct LiveGuide: View {
             VStack(alignment: .leading, spacing: 1) {
                 switch banner.headline {
                 case .text(let text):
-                    Text(text).font(.subheadline.weight(.semibold)).lineLimit(1)
+                    Text(text).font(.subheadline.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
                 case .countdown(let to):
                     if to > trip.now {
                         Text(timerInterval: trip.now...to, countsDown: true)
@@ -261,7 +278,7 @@ struct LiveGuide: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
             Spacer(minLength: 4)
-            Button("Undo") { trip.undo() }
+            Button { trip.undo() } label: { Text("Undo").foregroundStyle(Theme.tintInk).tapRoom(horizontal: 12, vertical: 14) }
                 .font(.footnote.weight(.semibold))
                 .buttonStyle(.bordered)
                 .buttonBorderShape(.capsule)
@@ -274,16 +291,17 @@ struct LiveGuide: View {
     }
 
     private func rideProgressRow(stopsLeft: Int, progress: LiveTrip.RideProgress) -> some View {
+        let stop = StopName.short(trip.leg.toName)
         let title: String = if stopsLeft == 0 {
-            progress.isEstimated ? "Due at \(trip.leg.toName) soon" : "Arriving at \(trip.leg.toName)"
+            progress.isEstimated ? "Due at \(stop) soon" : "Arriving at \(stop)"
         } else if progress.isEstimated {
-            stopsLeft == 1 ? "About 1 stop left to \(trip.leg.toName)" : "About \(stopsLeft) stops left to \(trip.leg.toName)"
+            stopsLeft == 1 ? "About 1 stop left to \(stop)" : "About \(stopsLeft) stops left to \(stop)"
         } else {
-            stopsLeft == 1 ? "1 stop left to \(trip.leg.toName)" : "\(stopsLeft) stops left to \(trip.leg.toName)"
+            stopsLeft == 1 ? "1 stop left to \(stop)" : "\(stopsLeft) stops left to \(stop)"
         }
         var subtitleParts: [String] = []
         if !progress.isEstimated, let next = progress.nextStopName, !next.isEmpty, next != trip.leg.toName {
-            subtitleParts.append("Next: \(next)")
+            subtitleParts.append("Next: \(StopName.short(next))")
         }
         if progress.isEstimated {
             subtitleParts.append(trip.trustedPosition == nil ? "Estimated by timetable" : "Estimated along route")
@@ -345,7 +363,7 @@ struct LiveGuide: View {
                 }
                 Spacer(minLength: 4)
                 if trip.canFindFaster {
-                    Button("Try again") { trip.findFaster() }
+                    Button { trip.findFaster() } label: { Text("Try again").foregroundStyle(Theme.tintInk).tapRoom(horizontal: 12, vertical: 14) }
                         .font(.footnote.weight(.semibold))
                         .buttonStyle(.bordered)
                         .buttonBorderShape(.capsule)
@@ -356,7 +374,9 @@ struct LiveGuide: View {
             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
         default:
             if trip.canFindFaster {
-                Button("Find a faster way", systemImage: "arrow.triangle.branch") { trip.findFaster() }
+                Button { trip.findFaster() } label: {
+                    Label("Find a faster way", systemImage: "arrow.triangle.branch").foregroundStyle(Theme.tintInk)
+                }
                     .font(.subheadline.weight(.semibold))
                     .buttonStyle(.bordered)
                     .buttonBorderShape(.capsule)
@@ -374,8 +394,9 @@ struct LiveGuide: View {
     @ViewBuilder private var stepButton: some View {
         if let step = trip.manualStep {
             Button { trip.take(step) } label: {
-                Label(title(step), systemImage: symbol(step))
+                Label(trip.title(of: step), systemImage: symbol(step))
                     .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Theme.tintInk)
                     .frame(maxWidth: .infinity, minHeight: 32)
             }
             .buttonStyle(.bordered)
@@ -383,14 +404,6 @@ struct LiveGuide: View {
             // On a table the flat half is the control surface: a bigger target.
             .controlSize(router.inTablePose ? .large : .regular)
             .accessibilityHint(step == .here ? "Ends the journey" : "Moves Go on to the next step")
-        }
-    }
-
-    private func title(_ step: LiveTrip.Step) -> String {
-        switch step {
-        case .boarded(let ride): ride.line.map { "I'm on the \(LinePill.shortName($0))" } ?? "I'm on it"
-        case .gotOff: trip.isLastLeg ? "I'm there" : "I've got off"
-        case .here: "I'm here"
         }
     }
 
@@ -516,7 +529,7 @@ struct LiveGuideHeader: View {
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .monospacedDigit()
-                .lineLimit(typeSize.isAccessibilitySize ? 5 : 3)
+                .lineLimit(3)
                 .minimumScaleFactor(0.85)
         }
         // Keyed to the title as shown: a walk moves the estimate by seconds every tick.
@@ -560,7 +573,7 @@ struct LiveGuideHeader: View {
                     Button("End Journey", role: .destructive, action: onEnd)
                     Button("Keep Going", role: .cancel) {}
                 } message: {
-                    Text("Live tracking, get-off alerts and the Lock Screen view will stop.")
+                    Text(trip.endingStops)
                 }
         }
     }

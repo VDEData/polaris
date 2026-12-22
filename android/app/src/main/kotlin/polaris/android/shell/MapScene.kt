@@ -37,10 +37,16 @@ class MapScene {
         val frame: JourneyMap.Bounds? = drawing?.bounds,
         /** During Go on a ride with no fix: where it has got to by the clock. */
         val estimate: polaris.engine.Coordinate? = null,
-        /** See `PolarisMap`'s fitKey: Go refits when the window changes shape. */
+        /** See `PolarisMap`'s fitKey: a route and Go are framed again when the window changes shape. */
         val fitKey: String? = null,
         /** Single-line live bus tracking (Journey, LineScreen, Go). */
         val busWatch: polaris.engine.BusWatch? = null,
+        /** Which of those buses is the one you're going for, and which of the rest to draw. */
+        val busMarks: polaris.engine.LiveBusStore.Marks? = null,
+        /** Whether this view has room for the bus you're waiting for: not when a train or a walk is picked out. */
+        val holdsBus: Boolean = false,
+        /** During Go, the stop you're at for a bus: the map holds you both as it comes. */
+        val waiting: Waiting? = null,
         /** Pressed bus stop live tracking (BusStopPage). */
         val busStopWatch: polaris.engine.BusStopWatch? = null,
         /** Prominent selected stop pin shown while viewing BusStopPage. */
@@ -111,6 +117,17 @@ fun SceneEffect(key: NavKey, content: MapScene.Content) {
     DisposableEffect(key) { onDispose { scene.clear(key) } }
 }
 
+/**
+ * A route's page and Go frame the map again whenever the screen is made anew (a fold, a turn, a
+ * change of language, text size or appearance), where other pages keep their camera: the sheet then
+ * covers another part of the map, and the route would be behind it or off the edge.
+ */
+@Composable
+fun framedAgainKey(): String {
+    val instance = androidx.compose.runtime.remember { java.util.UUID.randomUUID().toString() }
+    return androidx.compose.ui.platform.LocalConfiguration.current.let { "${it.screenWidthDp}x${it.screenHeightDp}:$instance" }
+}
+
 /** Measures a page's low-rest bar for the sheet without drawing it or showing it to TalkBack. */
 @Composable
 fun MeasuredBar(onHeight: (Int) -> Unit, content: @Composable () -> Unit) {
@@ -142,7 +159,13 @@ data class WindowLayout(
     val safeStart: androidx.compose.ui.unit.Dp = 0.dp,
     /** A fold running across the window (open tall): where its lower edge is, in pixels from the top. */
     val foldBottomPx: Float? = null,
-)
+) {
+    /** Room for a ride's full departures beside its route, on the map half: not on a short landscape phone. */
+    val docks: Boolean get() = wide && !short
+
+    /** An unfolded phone held tall: the phone's layout with more room, its fold running across. */
+    val isOpenTall: Boolean get() = !wide && foldBottomPx != null
+}
 
 val LocalWindowLayout = compositionLocalOf { WindowLayout() }
 

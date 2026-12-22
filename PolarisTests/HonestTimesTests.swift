@@ -271,28 +271,6 @@ struct HonestTimesTests {
         #expect(StaleResults.leading(option, in: closed, now: thu(14, 3)).journey.departure == thu(14, 20))
     }
 
-    @Test func aCardMovedOnBorrowsTheBoardAlreadyLoaded() {
-        let (option, journeys) = foldedCard()
-        let rides = StaleResults.folded(option, in: journeys).compactMap { $0.transitLegs.first }
-        #expect(rides.map(\.departure) == [option.journey.legs[1].departure, journeys[3].legs[1].departure, journeys[2].legs[1].departure])
-        func departure(_ id: String, at time: Date) -> Departure {
-            Departure(id: id, line: "Jubilee", mode: .tube, headsign: "Stratford", stopName: "Station",
-                      stopCoordinate: .init(latitude: 51.5, longitude: -0.1), scheduled: time, expected: time,
-                      isRealtime: true, isCancelled: false)
-        }
-        let board = DepartureBoard(stopName: "Station", departures: rides.enumerated().map { departure("d\($0.offset)", at: $0.element.departure) },
-                                   plannedID: "d1")
-        // Loaded for the 14:12 when the card appeared; the clock then moves it on to the 14:20.
-        let loaded: (Leg) -> Loadable<DepartureBoard>? = { $0.id == rides[1].id ? .loaded(board) : nil }
-        #expect(StaleResults.boardState(for: rides[2], among: rides, lookup: loaded)?.value?.plannedID == "d2")
-        #expect(StaleResults.boardState(for: rides[1], among: rides, lookup: loaded)?.value?.plannedID == "d1", "its own")
-        // One that is still loading or failed gives way to a loaded one; with none, it says so.
-        let loading: (Leg) -> Loadable<DepartureBoard>? = { $0.id == rides[2].id ? .failed("No board") : loaded($0) }
-        #expect(StaleResults.boardState(for: rides[2], among: rides, lookup: loading)?.value?.plannedID == "d2")
-        let none: (Leg) -> Loadable<DepartureBoard>? = { $0.id == rides[2].id ? .loading : nil }
-        if case .loading? = StaleResults.boardState(for: rides[2], among: rides, lookup: none) {} else { Issue.record("not loading") }
-    }
-
     @Test func theBarFollowsTheLeadCardsDepartures() {
         let (option, journeys) = foldedCard()
         let reason = { (now: Date) in
@@ -301,24 +279,6 @@ struct HonestTimesTests {
         }
         #expect(reason(thu(14, 3)) == nil, "the 14:12 can still be caught")
         #expect(reason(thu(14, 25)) == .leadGone(at: thu(14, 20)))
-    }
-
-    @Test func aPromotedCardsBoardIsTheOneLoadedPointedAtItsTrain() {
-        let (option, journeys) = foldedCard()
-        let ride = option.journey.legs[1]
-        func departure(_ id: String, at time: Date) -> Departure {
-            Departure(id: id, line: "Jubilee", mode: .tube, headsign: "Stratford", stopName: "Station",
-                      stopCoordinate: .init(latitude: 51.5, longitude: -0.1), scheduled: time, expected: time,
-                      isRealtime: true, isCancelled: false)
-        }
-        let loaded = DepartureBoard(stopName: "Station", departures: [departure("a", at: ride.departure),
-                                                                     departure("b", at: ride.departure.addingTimeInterval(12 * 60))],
-                                    plannedID: "a")
-        let promoted = StaleResults.leading(option, in: journeys, now: thu(14, 3)).journey.legs[1]
-        #expect(StaleResults.board(loaded, pointedAt: promoted).plannedID == "b")
-        #expect(StaleResults.board(loaded, pointedAt: ride).plannedID == "a")
-        let beyond = journeys[2].legs[1]   // the 14:20's train, past what the board holds
-        #expect(StaleResults.board(loaded, pointedAt: beyond).plannedID == nil)
     }
 
     @Test func theBarShowsOnceTheBestRouteHasLeftSinceTheSearch() {
@@ -472,10 +432,14 @@ struct HonestTimesTests {
         return DepartureBoard(stopName: "Station", departures: departures, plannedID: "planned")
     }
 
+    /// What the route's page has at `at`, and so what its Share sends.
+    private func shared(_ route: Journey, at: Date, board: DepartureBoard?) -> TripTimeline {
+        PlannedTrip.make(route, leaving: .leaveNow, now: at) { $0.id == route.legs[1].id ? board : nil }.shared
+    }
+
     @Test func shareSendsTheLiveArrival() {
         let route = journey(leaves: thu(14, 8))   // the Jubilee 14:12 to 14:32, then 3 min: 14:35
-        let ride = route.legs[1]
-        let live = JourneySheet.liveTimes(route, now: now) { $0.id == ride.id ? board(for: ride, plannedLate: 3) : nil }
+        let live = shared(route, at: now, board: board(for: route.legs[1], plannedLate: 3))
         let text = JourneySheet.shareText(route, live: live, destination: "B", now: now, calendar: calendar)
         #expect(text.contains("Arriving about 14:38"), "\(text)")
         #expect(text.contains("On my way to B, taking the Jubilee"))
@@ -484,44 +448,76 @@ struct HonestTimesTests {
     @Test func aGuessIsNotSentAsTheArrival() {
         // The planned train has gone and the board knows nothing later: Go would guess.
         let route = journey(leaves: thu(13, 50))
-        let ride = route.legs[1]
-        let live = JourneySheet.liveTimes(route, now: now) { $0.id == ride.id ? board(for: ride, plannedLate: 0, later: false) : nil }
+        let live = shared(route, at: now, board: board(for: route.legs[1], plannedLate: 0, later: false))
         let text = JourneySheet.shareText(route, live: live, destination: "B", now: now, calendar: calendar)
         #expect(!text.contains("Arriving"), "\(text)")
         #expect(!text.contains(clock(route.arrival)), "the planned arrival can't happen either")
     }
 
-    @Test func anArrivalOffATrainTheWalkCantReachIsNotSent() {
+    @Test func theArrivalSharedIsOffATrainYouCanWalkTo() {
         // Set off at 14:05 with a 4 min walk to the 14:09. Shared at 14:08, the walk there runs to
-        // 14:12, so the 14:09 can't be the train: the page's strip has it dimmed.
+        // 14:12, so the 14:09 can't be the train: the page has gone on to the 14:14.
         let route = journey(leaves: thu(14, 5))
         let ride = route.legs[1]
-        let live = JourneySheet.liveTimes(route, now: now) { $0.id == ride.id ? board(for: ride, plannedLate: 0) : nil }
-        let text = JourneySheet.shareText(route, live: live, destination: "B", now: now, calendar: calendar)
-        #expect(!text.contains("Arriving"), "\(text)")
+        let live = shared(route, at: now, board: board(for: ride, plannedLate: 0))
+        #expect(JourneySheet.shareText(route, live: live, destination: "B", now: now, calendar: calendar).contains("Arriving about 14:37"))
+        // With nothing after it, the page can only show the one you'd miss: no arrival goes.
+        let none = shared(route, at: now, board: board(for: ride, plannedLate: 0, later: false))
+        #expect(!JourneySheet.shareText(route, live: none, destination: "B", now: now, calendar: calendar).contains("Arriving"))
         // A minute after setting off the walk still makes it: the arrival goes.
-        let early = JourneySheet.liveTimes(route, now: thu(14, 5)) { $0.id == ride.id ? board(for: ride, plannedLate: 0) : nil }
+        let early = shared(route, at: thu(14, 5), board: board(for: ride, plannedLate: 0))
         #expect(JourneySheet.shareText(route, live: early, destination: "B", now: thu(14, 5), calendar: calendar)
                     .contains("Arriving about \(clock(route.arrival))"))
     }
 
     @Test func aTripForLaterSaysItsDayWhenShared() {
         let route = journey(leaves: thu(9, 45, plusDays: 1))
-        let live = JourneySheet.liveTimes(route, now: now) { _ in nil }
+        let live = PlannedTrip.make(route, leaving: .departAt(route.departure), now: now) { _ in nil }.shared
         let text = JourneySheet.shareText(route, live: live, destination: "B", now: now, calendar: calendar)
         #expect(!text.hasPrefix("On my way"), "\(text)")
         #expect(text.contains("tomorrow at 09:45"), "\(text)")
         #expect(text.contains("Arriving about \(clock(route.arrival))"))
     }
 
+    // MARK: The walk to the first ride
+
+    /// Its times are for what's left of it, so its words are too: no "Walk 3 min" between 11:46 and 11:46.
+    @Test func aWalkSaysWhatsLeftOfIt() {
+        let walk = Leg(mode: .walk, fromName: "King's Cross", toName: "Stop E", departure: now, arrival: now.addingTimeInterval(180), distanceMeters: 210)
+        #expect(RouteSteps.walkText(walk) == "Walk 3 min · 210 m")
+        #expect(RouteSteps.walkText(walk, left: 180, to: .bus) == "Walk 3 min · 210 m")
+        #expect(RouteSteps.walkText(walk, left: 60, to: .bus) == "Walk 1 min · 70 m")
+        #expect(RouteSteps.walkText(walk, left: 0, to: .bus) == "You're at the stop")
+        #expect(RouteSteps.walkText(walk, left: 0, to: .tube) == "You're at the station")
+        #expect(RouteSteps.walkText(walk, isChange: true) == "Change, 3 min · 210 m")
+        var down = walk
+        (down.arrival, down.distanceMeters) = (now.addingTimeInterval(420), 80)
+        #expect(RouteSteps.walkText(down) == "Walk 7 min", "no one takes seven minutes over 80 m")
+    }
+
+    /// The stop is right outside and the bus stops at the door: no "Walk 0 min, 10 m", and the end said once.
+    @Test func aWalkOfNothingIsNoStep() {
+        func leg(_ mode: LegMode, _ from: String, _ to: String, _ start: Double, _ end: Double, metres: Double? = nil) -> Leg {
+            Leg(mode: mode, line: mode == .bus ? "73" : nil, fromName: from, toName: to, departure: now.addingTimeInterval(start), arrival: now.addingTimeInterval(end), distanceMeters: metres)
+        }
+        func route(_ legs: [Leg]) -> Journey { Journey(departure: now, arrival: legs.last!.arrival, legs: legs, sources: []) }
+        let ride = leg(.bus, "Stop E", "Newington Green", 0, 1200)
+        let door = route([leg(.walk, "Home", "Stop E", 0, 0, metres: 10), ride, leg(.walk, "Newington Green", "Newington Green", 1200, 1220, metres: 4)])
+        #expect(door.steps == [1])
+        #expect(RouteSteps.place(1, of: door, origin: "Home") == "Stop E")
+        // Half a minute, or a way that no one timed, is still a walk.
+        #expect(route([leg(.walk, "Home", "Stop E", 0, 40, metres: 40), ride, leg(.walk, "Newington Green", "Work", 1200, 1200, metres: 300)]).steps == [0, 1, 2])
+        #expect(route([leg(.walk, "Home", "Next door", 0, 20, metres: 20)]).steps == [0], "the walk is all there is")
+    }
+
     // MARK: The timeline's "Now"
 
     @Test func nowOnlyWhileTheTripIsUnderWay() {
         // Under way: done, the step you're on, still to come.
-        #expect((0..<4).map { Itinerary.state($0, legIndex: 1, upcoming: false, arrived: false) } == [.done, .current, .planned, .planned])
+        #expect((0..<4).map { RouteSteps.state($0, legIndex: 1, upcoming: false, arrived: false) } == [.done, .current, .planned, .planned])
         // Set for tomorrow: nothing is happening yet.
-        #expect((0..<4).map { Itinerary.state($0, legIndex: 0, upcoming: true, arrived: false) } == [.planned, .planned, .planned, .planned])
+        #expect((0..<4).map { RouteSteps.state($0, legIndex: 0, upcoming: true, arrived: false) } == [.planned, .planned, .planned, .planned])
         // Arrived: the last step is done, not "Now".
-        #expect((0..<4).map { Itinerary.state($0, legIndex: 3, upcoming: false, arrived: true) } == [.done, .done, .done, .done])
+        #expect((0..<4).map { RouteSteps.state($0, legIndex: 3, upcoming: false, arrived: true) } == [.done, .done, .done, .done])
     }
 }

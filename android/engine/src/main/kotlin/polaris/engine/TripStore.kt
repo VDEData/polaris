@@ -26,6 +26,17 @@ data class SavedTrip(
     val arrival: Instant,
     /** The re-plan reason of a faster way on show when this was saved (the offer itself isn't kept). */
     val offerKey: String? = null,
+    /** The departure that left with no word of you, the one you said you missed, the one you were seen to miss, and the one being waited for. */
+    val gone: Waited? = null,
+    val missedSaid: Waited? = null,
+    val missedSeen: Waited? = null,
+    val waitingFor: Waited? = null,
+    /** When the ride you were on would get in, where it had been seen to be running late. */
+    val rideArrival: Instant? = null,
+    /** The departure each ride is going for, by the ride's id. */
+    val picks: Map<String, DeparturePick> = emptyMap(),
+    /** Rides whose "get off next" has gone out by where you were, so a relaunch doesn't say it again. */
+    val nudged: Set<Int> = emptySet(),
 ) {
     /** Still worth putting you back in Go: no more than half an hour past the arrival it had. */
     fun isResumable(now: Instant): Boolean =
@@ -35,6 +46,10 @@ data class SavedTrip(
     fun sameAs(other: SavedTrip): Boolean =
         journey == other.journey && query == other.query && legIndex == other.legIndex && log == other.log &&
             replanWatch == other.replanWatch && checkedWaits == other.checkedWaits && offerKey == other.offerKey &&
+            // Not the one being waited for, nor how late a ride is running: they move with every look, and go along with the next save.
+            gone == other.gone && missedSaid == other.missedSaid && missedSeen == other.missedSeen && nudged == other.nudged &&
+            // Which departures, not how their times shift.
+            picks.mapValues { it.value.id to it.value.byYou } == other.picks.mapValues { it.value.id to it.value.byYou } &&
             abs(arrival since other.arrival) < 5 * 60
 
     companion object {
@@ -95,6 +110,18 @@ data class SavedTrip(
     internal data class EndedDTO(val leg: Int, val at: Long)
 
     @Serializable
+    internal data class WaitedDTO(val leg: Int, val departure: Long, val service: DepartureDTO? = null) {
+        fun model() = Waited(leg, Instant.ofEpochMilli(departure), service?.model())
+
+        companion object {
+            fun of(w: Waited) = WaitedDTO(w.leg, w.departure.toEpochMilli(), w.service?.let(DepartureDTO::of))
+        }
+    }
+
+    @Serializable
+    internal data class PickDTO(val ride: String, val departure: DepartureDTO, val byYou: Boolean = false, val seen: Long? = null)
+
+    @Serializable
     internal data class WatchDTO(
         val searches: Int = 0,
         val failures: Int = 0,
@@ -116,6 +143,13 @@ data class SavedTrip(
         val checkedWaits: List<String> = emptyList(),
         val arrival: Long,
         val offerKey: String? = null,
+        val gone: WaitedDTO? = null,
+        val missedSaid: WaitedDTO? = null,
+        val missedSeen: WaitedDTO? = null,
+        val waitingFor: WaitedDTO? = null,
+        val rideArrival: Long? = null,
+        val picks: List<PickDTO> = emptyList(),
+        val nudged: List<Int> = emptyList(),
     ) {
         fun model(): SavedTrip? {
             if (version != CURRENT_VERSION) return null
@@ -133,6 +167,10 @@ data class SavedTrip(
                 checkedWaits = checkedWaits.toSet(),
                 arrival = Instant.ofEpochMilli(arrival),
                 offerKey = offerKey,
+                gone = gone?.model(), missedSaid = missedSaid?.model(), missedSeen = missedSeen?.model(), waitingFor = waitingFor?.model(),
+                rideArrival = rideArrival?.let(Instant::ofEpochMilli),
+                picks = picks.associate { it.ride to DeparturePick(it.departure.model(), it.byYou, it.seen?.let(Instant::ofEpochMilli)) },
+                nudged = nudged.toSet(),
             )
         }
 
@@ -149,6 +187,11 @@ data class SavedTrip(
                 checkedWaits = t.checkedWaits.sorted(),
                 arrival = t.arrival.toEpochMilli(),
                 offerKey = t.offerKey,
+                gone = t.gone?.let(WaitedDTO::of), missedSaid = t.missedSaid?.let(WaitedDTO::of),
+                missedSeen = t.missedSeen?.let(WaitedDTO::of), waitingFor = t.waitingFor?.let(WaitedDTO::of),
+                rideArrival = t.rideArrival?.toEpochMilli(),
+                picks = t.picks.map { (ride, pick) -> PickDTO(ride, DepartureDTO.of(pick.departure), pick.byYou, pick.seen?.toEpochMilli()) },
+                nudged = t.nudged.sorted(),
             )
         }
     }

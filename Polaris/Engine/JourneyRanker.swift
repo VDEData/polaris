@@ -190,15 +190,20 @@ enum JourneyRanker {
     /// - Parameter keeping: the lines (`routeSignature`) of the route that led the last search for
     ///   this trip. It keeps the lead while it's within `keepLeadWithin` of the best and every
     ///   route it stays above still reads honestly beside it.
+    /// - Parameter asOf: when the trip starts from: the time asked for, or the search. A planner can
+    ///   answer with a trip that set off minutes before it. Its card leads with the route's next one,
+    ///   so that is what it's ranked by, and a route with no other goes below every one still to catch.
     static func rank(_ journeys: [Journey], arriveBy: Bool, sort: SortOrder = .best, filter: RouteFilter = .init(),
-                     keeping: String? = nil) -> Ranked {
+                     keeping: String? = nil, asOf: Date? = nil) -> Ranked {
         let allowed = journeys.filter(filter.allows)
+        let gone = missed(allowed, asOf: asOf)
         let hidden = Set(journeys.map(\.routeSignature)).subtracting(allowed.map(\.routeSignature)).count
 
         let cost = { (journey: Journey) in score(journey, arriveBy: arriveBy, sort: sort) }
         let precedes = { (a: Journey, b: Journey) -> Bool in
             // A route that isn't running goes after every one that is.
             if a.isBlocked != b.isBlocked { return !a.isBlocked }
+            if gone.contains(a.id) != gone.contains(b.id) { return gone.contains(b.id) }
             let (ca, cb) = (cost(a), cost(b))
             if ca != cb { return ca < cb }
             if a.departure != b.departure { return a.departure > b.departure }
@@ -230,14 +235,14 @@ enum JourneyRanker {
         let orders = sort == .best ? [SortOrder.best] : [.best, sort]
         let thresholds = orders.compactMap { order -> (SortOrder, Double)? in
             let cost = { (journey: Journey) in score(journey, arriveBy: arriveBy, sort: order) }
-            guard let lead = options.filter({ !$0.journey.isBlocked }).min(by: { cost($0.journey) < cost($1.journey) }) else { return nil }
+            guard let lead = options.filter({ !$0.journey.isBlocked && !gone.contains($0.id) }).min(by: { cost($0.journey) < cost($1.journey) }) else { return nil }
             return (order, cost(lead.journey) + max(10, lead.journey.duration / 60 * 0.35))
         }
-        let leader = options.first { !$0.journey.isBlocked }?.journey
+        let leader = options.first { !$0.journey.isBlocked && !gone.contains($0.id) }?.journey
         var ranked = Ranked(hidden: hidden)
         for option in options {
             // Only a route that should work can beat another; one not running never leads.
-            let beaten = options.contains { !$0.journey.isBlocked && dominates($0.journey, option.journey, arriveBy: arriveBy) }
+            let beaten = options.contains { !$0.journey.isBlocked && !gone.contains($0.id) && dominates($0.journey, option.journey, arriveBy: arriveBy) }
             let close = thresholds.contains { order, limit in score(option.journey, arriveBy: arriveBy, sort: order) <= limit }
                 || leader.map { sooner(option.journey, than: $0, arriveBy: arriveBy) } ?? false
             if option.journey.isBlocked || beaten || !close {
@@ -251,7 +256,7 @@ enum JourneyRanker {
         // above arrives sooner without a reason the screen can give.
         if let keeping, let i = ranked.top.firstIndex(where: {
             $0.journey.routeSignature == keeping || $0.foldedSignatures.contains(keeping)
-        }), i > 0 {
+        }), i > 0, !gone.contains(ranked.top[i].id) {
             let kept = ranked.top[i]
             if cost(kept.journey) <= cost(ranked.top[0].journey) + keepLeadWithin,
                ranked.top[..<i].allSatisfy({ !mustFollow(kept.journey, $0.journey, arriveBy: arriveBy) }) {
@@ -259,9 +264,22 @@ enum JourneyRanker {
                 ranked.top.insert(kept, at: 0)
             }
         }
+        // One that's gone has no time to be put by: it keeps its place at the end of its list.
+        let (missedTop, missedMore) = (ranked.top.filter { gone.contains($0.id) }, ranked.more.filter { gone.contains($0.id) })
+        ranked.top.removeAll { gone.contains($0.id) }
+        ranked.more.removeAll { gone.contains($0.id) }
         honour(&ranked, arriveBy: arriveBy)
         explain(&ranked, arriveBy: arriveBy)
+        ranked.top += missedTop
+        ranked.more.insert(contentsOf: missedMore, at: ranked.more.firstIndex { $0.journey.isBlocked } ?? ranked.more.endIndex)
         return ranked
+    }
+
+    /// The trips that had set off before `asOf`, unless that's all there are.
+    private static func missed(_ journeys: [Journey], asOf: Date?) -> Set<UUID> {
+        guard let asOf else { return [] }
+        let gone = journeys.filter { StaleResults.isGone($0, now: asOf) }
+        return journeys.contains { !$0.isBlocked && !StaleResults.isGone($0, now: asOf) } ? Set(gone.map(\.id)) : []
     }
 
     /// `a` can't sit above `b`: `b`'s card shows a sooner time and the screen has no reason to give

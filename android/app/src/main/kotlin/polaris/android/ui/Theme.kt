@@ -104,10 +104,10 @@ fun spokenList(items: List<String>, joiner: String, separator: String = ", "): S
 
 /**
  * Between the parts of a detail line ("12:09 · platform 2 · 1 change"): the dot stays with what
- * follows it (a no-break space after it), so a line never ends with a dot; where a line must
- * break between parts, the next one starts with it.
+ * comes before it (a no-break space before it), so where a line breaks between parts the next one
+ * starts with its words, not with a dot.
  */
-const val SEPARATOR = " ·\u00A0"
+const val SEPARATOR = "\u00A0· "
 
 fun RGB.toColor() = androidx.compose.ui.graphics.Color(r.toFloat(), g.toFloat(), b.toFloat())
 

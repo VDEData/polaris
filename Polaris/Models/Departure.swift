@@ -45,8 +45,34 @@ struct DepartureBoard: Hashable, Sendable {
     /// The one the journey plans to catch, when the timetable has it.
     var plannedID: String?
     var alerts: [ServiceAlert] = []
+    /// Bus lines TfL has just listed every bus of (`BusSnapshot.followed`).
+    var followed: Set<String> = []
+    /// No board at all: only the departure you were going for, with nothing else known.
+    var isOnlyYours = false
+    /// TfL's live buses with no timetable after them, so nothing past the half hour it looks ahead.
+    var isLiveOnly = false
 
     var planned: Departure? { departures.first { $0.id == plannedID } }
+
+    /// Whether one leaving at `time` would be on it. (A board with nothing on it says nothing: a source
+    /// that spells the stop off another way leaves them all out.)
+    func lists(_ time: Date, at now: Date) -> Bool {
+        !isOnlyYours && !departures.isEmpty && (!isLiveOnly || time < now.addingTimeInterval(Self.liveCover))
+    }
+
+    /// What the stop's own feed warns of, unless `notices` on the ride already say it: TfL's word on
+    /// the line is the better one, but "Stop closed" is not about the line.
+    func alert(besides notices: [ServiceNotice], line: String?) -> ServiceAlert? {
+        guard !notices.isEmpty else { return alerts.first }
+        return alerts.first { alert in
+            let header = alert.header
+            if let line, !line.isEmpty, header.range(of: "\\b\(NSRegularExpression.escapedPattern(for: line))\\b",
+                                                     options: [.regularExpression, .caseInsensitive]) != nil { return false }
+            return !notices.contains {
+                $0.title.localizedCaseInsensitiveContains(header) || $0.detail.localizedCaseInsensitiveContains(header)
+            }
+        }
+    }
 
     /// The board as it reads at `now`: a departure struck on TfL's word goes back to the timetable,
     /// keeping when TfL said so, once that word is older than a search would use. A board left
@@ -96,6 +122,16 @@ struct DepartureBoard: Hashable, Sendable {
         guard let planned else { return nil }
         let mine = planned.arrivalThere ?? planned.expected
         return (other.arrivalThere ?? other.expected).timeIntervalSince(mine)
+    }
+
+    /// The same by the clock times shown: 10:20 to 10:23 is 3 minutes, whatever the seconds.
+    func shownDifference(_ other: Departure) -> TimeInterval? {
+        guard let planned else { return nil }
+        return Self.shown(other.arrivalThere ?? other.expected, after: planned.arrivalThere ?? planned.expected)
+    }
+
+    static func shown(_ time: Date, after other: Date) -> TimeInterval {
+        TimeInterval(JourneyRanker.minute(time) - JourneyRanker.minute(other)) * 60
     }
 
     /// Other verified bus lines leaving this stop that also call at `leg`'s alighting stop

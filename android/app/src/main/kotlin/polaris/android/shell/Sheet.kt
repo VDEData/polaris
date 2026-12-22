@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -24,6 +23,7 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.listSaver
@@ -43,6 +43,8 @@ import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
@@ -82,6 +84,9 @@ class SheetState(initial: Rest, remembered: Rest, private val animator: SheetAni
         private set
     var remembered by mutableStateOf(remembered)
         private set
+    /** The rest it last came to a stop on: what the map is framed above, once there is no more room to come or go. */
+    var settled by mutableStateOf(initial)
+        private set
 
     private var offset by mutableFloatStateOf(Float.NaN)
     internal var anchors by mutableStateOf<Map<Rest, Float>>(emptyMap())
@@ -89,6 +94,9 @@ class SheetState(initial: Rest, remembered: Rest, private val animator: SheetAni
 
     /** The sheet's top edge, for the map's padding and its credit. */
     val top: Float get() = offset
+
+    /** Stopped on its rest: not under a finger, nor on its way to another. */
+    val isStill: Boolean get() = rest == settled && (offset.isNaN() || anchors[rest]?.let { abs(it - offset) < 1 } ?: true)
 
     val rests: List<Rest> get() = Rest.entries.filter { it in anchors }
 
@@ -120,7 +128,10 @@ class SheetState(initial: Rest, remembered: Rest, private val animator: SheetAni
         rest = to
         val y = anchors[to] ?: return
         animation?.cancel()
-        animation = scope.launch { animator.animate(offset, y) { offset = it } }
+        animation = scope.launch {
+            animator.animate(offset, y) { offset = it }
+            settled = to
+        }
     }
 
     private fun nearestAvailable(target: Rest): Rest = when {
@@ -136,6 +147,7 @@ class SheetState(initial: Rest, remembered: Rest, private val animator: SheetAni
         val y = new[target] ?: return
         if (animation?.isActive == true) moveTo(scope, target) else {
             rest = target
+            settled = target
             offset = y
         }
     }
@@ -185,6 +197,7 @@ class SheetState(initial: Rest, remembered: Rest, private val animator: SheetAni
             rest = at
             remembered = at
         }
+        settled = at
     }
 
     companion object {
@@ -204,6 +217,9 @@ fun sheetNestedScroll(state: SheetState, scope: CoroutineScope) = object : Neste
     /** This gesture moved the sheet (not only the list inside it). */
     private var moved = false
 
+    /** This gesture's flick has sent the sheet on its way to a rest. */
+    private var flicked = false
+
     override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
         val dy = available.y
         // Up: grow the sheet before scrolling the list.
@@ -221,14 +237,16 @@ fun sheetNestedScroll(state: SheetState, scope: CoroutineScope) = object : Neste
         if (anchors.isEmpty()) return Velocity.Zero
         val top = anchors.min()
         // Mid-way between rests: the fling settles the sheet rather than the list.
-        return if (state.top > top + 1 && available.y < 0) {
-            state.settle(scope, available.y)
-            available
-        } else Velocity.Zero
+        flicked = state.top > top + 1 && available.y < 0
+        if (!flicked) return Velocity.Zero
+        state.settle(scope, available.y)
+        return available
     }
 
     override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
-        if (state.anchors.values.none { abs(it - state.top) < 1 }) state.settle(scope, available.y)
+        // Part-way because it's on its way: settling it again, with no speed left, would take it back.
+        if (flicked) Unit
+        else if (state.anchors.values.none { abs(it - state.top) < 1 }) state.settle(scope, available.y)
         // Only a gesture that moved the sheet chooses a rest: a list flung inside a sheet a page
         // asked for leaves the person's own rest as it was.
         else if (moved) state.landed()
@@ -274,6 +292,18 @@ fun DragHandle(state: SheetState, modifier: Modifier = Modifier) {
 }
 
 /**
+ * How wide the sheet, and Go's sign over the map, are: the whole of a phone, however big, so no
+ * sliver of map shows down each side; in a wider window (open tall) a phone's width, centred.
+ */
+internal fun phoneWidth(available: Dp): Dp = if (available < 600.dp) available else 440.dp
+
+internal fun Modifier.phoneWidth(): Modifier = layout { measurable, constraints ->
+    val width = phoneWidth(constraints.maxWidth.toDp()).roundToPx().coerceAtMost(constraints.maxWidth)
+    val placeable = measurable.measure(constraints.copy(minWidth = width, maxWidth = width))
+    layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+}
+
+/**
  * The sheet itself, over the map. [anchorsFor] gives each rest's top edge for the window's
  * height; [bar] is the page's one-row bar shown at the low rest instead of a slice of its list.
  */
@@ -286,19 +316,19 @@ fun BottomSheet(
     val scope = rememberCoroutineScope()
     val c = polaris
     val drag = rememberDraggableState { delta -> state.dragBy(delta) }
+    // Kept for the whole of a gesture: it knows whether that gesture has moved the sheet, and every frame of one draws this anew.
+    val nested = remember(state, scope) { sheetNestedScroll(state, scope) }
     val density = androidx.compose.ui.platform.LocalDensity.current
     val statusTop = androidx.compose.foundation.layout.WindowInsets.statusBars.getTop(density)
     val corner = (28f * ((if (state.top.isNaN()) 1f else state.top / statusTop.coerceAtLeast(1)).coerceIn(0f, 1f))).dp
     Column(
         modifier
             .offset { IntOffset(0, if (state.top.isNaN()) 0 else state.top.roundToInt()) }
-            // A phone's width at most, centred, in a very wide window (open tall).
-            .widthIn(max = 440.dp)
-            .fillMaxWidth()
+            .phoneWidth()
             // Square at full height, where the top edge meets the screen's.
             .background(c.paper, RoundedCornerShape(topStart = corner, topEnd = corner))
             .draggable(drag, Orientation.Vertical, onDragStopped = { v -> state.settle(scope, v) })
-            .nestedScroll(sheetNestedScroll(state, scope))
+            .nestedScroll(nested)
             // Under the status bar at full height, the content starts below it.
             .padding(top = with(density) { (statusTop - (if (state.top.isNaN()) statusTop.toFloat() else state.top)).coerceAtLeast(0f).toDp() }),
     ) {

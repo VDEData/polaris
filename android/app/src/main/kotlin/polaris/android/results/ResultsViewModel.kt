@@ -24,6 +24,7 @@ import polaris.engine.SearchModel
 import polaris.engine.ServiceNotice
 import polaris.engine.Snapshot
 import polaris.engine.SortOrder
+import polaris.engine.StaleResults
 import polaris.engine.TimeMode
 import java.time.Instant
 import java.util.concurrent.atomic.AtomicReference
@@ -54,6 +55,8 @@ class ResultsViewModel(
         val statuses: Map<ProviderID, ProviderStatus> = emptyMap(),
         val journeys: List<Journey> = emptyList(),
         val networkChecked: Boolean = false,
+        /** TfL's line status is still on its way: delays can yet change the order. */
+        val checkingNetwork: Boolean = false,
         val sort: SortOrder = SortOrder.best,
         val filter: RouteFilter = RouteFilter(),
         val selectedId: String? = null,
@@ -72,13 +75,23 @@ class ResultsViewModel(
         val old: Boolean = false,
         /** The trip as searched, with Current Location given its fix; null until a search has resolved it. */
         val resolved: JourneyQuery? = null,
+        /** The lines that led this trip's last search a few minutes ago: they keep the lead while they are about as good. */
+        val keeping: String? = null,
+        /** When this list was searched for (or the kept copy found). */
+        val searchedAt: Instant? = null,
     ) {
-        val isSearching: Boolean get() = locating || statuses.values.any { it == ProviderStatus.Loading }
-        val ranked: JourneyRanker.Ranked by lazy { JourneyRanker.rank(journeys, query.time.isArriveBy, sort, filter) }
+        val isSearching: Boolean get() = locating || checkingNetwork || statuses.values.any { it == ProviderStatus.Loading }
+        val ranked: JourneyRanker.Ranked by lazy { JourneyRanker.rank(journeys, query.time.isArriveBy, sort, filter, keeping, asOf = startsFrom) }
+        /** The soonest you could set off on this list's routes: when it was searched for, or the later time asked for. */
+        private val startsFrom: Instant? get() = searchedAt?.let { maxOf(it, (query.time as? TimeMode.DepartAt)?.at ?: it) }
+        /** Why there is no route to show, once the search is over; null while there is one or may yet be, or where the page says something else. */
+        val nothing: NoRoute? get() = when {
+            isSearching || restoring || stale || noFix || statuses.isEmpty() || ranked.top.isNotEmpty() || ranked.hidden > 0 -> null
+            ranked.more.isNotEmpty() -> NoRoute.NoneRunning
+            else -> NoRoute.of(statuses)
+        }
         /** The gold star: the first of the top routes (the ranker never puts one through a closure there). */
         val best: RouteOption? get() = ranked.top.firstOrNull()
-        /** What the map draws in colour: the picked route if it is still listed, else the best. */
-        val shown: RouteOption? get() = (ranked.top + ranked.more).firstOrNull { it.id == selectedId } ?: best
         /** Everything TfL reports about these routes, worst first, each once. */
         val notices: List<ServiceNotice> get() = notices(ranked)
         /** Leaving now, the best first, nothing filtered: Options has nothing to put back. */
@@ -90,6 +103,11 @@ class ResultsViewModel(
 
     private var model: SearchModel? = null
     private var searching: Job? = null
+
+    /** Routes opened from their cards, by id: what each card had become (more buses, a later departure). */
+    private val opened = mutableMapOf<String, Journey>()
+    /** When the routes shown were found: opening one keeps it again without making it any newer. */
+    private var foundAt: Instant? = null
 
     // Declared before init, which may archive straight away on the main thread.
     /** The copy waiting to be written; each write takes the latest, so an older copy never lands last. */
@@ -124,7 +142,8 @@ class ResultsViewModel(
             _ui.value = if (copy == null || Snapshot.encode(copy.query) != Snapshot.encode(ui.query)) {
                 ui.copy(restoring = false, stale = true)
             } else {
-                ui.copy(restoring = false, statuses = copy.statuses, journeys = copy.journeys, networkChecked = copy.networkChecked, restoredFrom = copy.savedAt)
+                ui.copy(restoring = false, statuses = copy.statuses, journeys = copy.journeys, networkChecked = copy.networkChecked,
+                    restoredFrom = copy.savedAt, searchedAt = copy.savedAt)
             }
             watchAge()
         }
@@ -170,7 +189,8 @@ class ResultsViewModel(
     /** Remembered between searches, as on iOS. No request. */
     fun setSort(sort: SortOrder) {
         graph.settings.sortOrder = sort
-        _ui.value = _ui.value.copy(sort = sort)
+        val ui = _ui.value
+        _ui.value = ui.copy(sort = sort, keeping = graph.lastLeads.of(ui.resolved ?: ui.query, sort, now()))
     }
 
     /** Remembered between searches, as on iOS. No request. */
@@ -192,6 +212,19 @@ class ResultsViewModel(
     fun select(journeyId: String) {
         handle[SELECTED] = journeyId
         _ui.value = _ui.value.copy(selectedId = journeyId)
+    }
+
+    /**
+     * Picks a card, and keeps the route it leads with now, as planned, for the page that opens from
+     * it: the page times it by the same live bus. No request.
+     */
+    fun open(card: RouteCards.Card) {
+        select(card.id)
+        val journey = card.planned
+        if (_ui.value.journeys.none { it == journey }) {
+            opened[journey.id] = journey
+            archive(foundAt ?: _ui.value.restoredFrom ?: now())
+        }
     }
 
     fun toggleMore() {
@@ -217,8 +250,10 @@ class ResultsViewModel(
         searching?.cancel()
         val query = _ui.value.query
         _ui.value = _ui.value.copy(stale = false, noFix = false, selectedId = null, locating = query.usesHere,
-            statuses = emptyMap(), journeys = emptyList(), networkChecked = false, restoring = false, restoredFrom = null, resolved = null, old = false)
+            statuses = emptyMap(), journeys = emptyList(), networkChecked = false, checkingNetwork = false, restoring = false, restoredFrom = null, resolved = null, old = false, searchedAt = null)
         ageing?.cancel()
+        opened.clear()
+        foundAt = null
         val model = model ?: graph.searchModel().also { model = it }
         searching = viewModelScope.launch {
             var resolved = query
@@ -233,22 +268,27 @@ class ResultsViewModel(
                     destination = if (query.destination.isCurrentLocation) query.destination.copy(coordinate = here) else query.destination,
                 )
             }
-            _ui.value = _ui.value.copy(locating = false, resolved = resolved)
+            _ui.value = _ui.value.copy(locating = false, resolved = resolved, keeping = graph.lastLeads.of(resolved, _ui.value.sort, now()), searchedAt = now())
             val follow = launch {
                 model.state.collect { s ->
                     if (s.query != resolved) return@collect
-                    _ui.value = _ui.value.copy(statuses = s.statuses, journeys = s.journeys, networkChecked = s.network != null)
-                    archive()
+                    _ui.value = _ui.value.copy(statuses = s.statuses, journeys = s.journeys, networkChecked = s.network != null, checkingNetwork = s.checkingNetwork)
+                    archive(now().also { foundAt = it })
                 }
             }
             model.search(resolved, graph.settings)
             follow.cancel()
+            // Every source has answered and TfL's status is in: what leads now is what the next search keeps.
+            val ui = _ui.value
+            if (ui.resolved == resolved) ui.best?.let { graph.lastLeads.remember(it.journey.routeSignature, resolved, ui.sort, now()) }
         }
     }
 
-    private fun archive() {
+    private fun archive(found: Instant) {
         val ui = _ui.value
-        val copy = Snapshot.Search(ui.query, ui.statuses, ui.journeys, ui.networkChecked, now())
+        // A route opened from its card keeps the card's other buses; everything else is as the sources last said.
+        val journeys = ui.journeys.map { j -> opened[j.id]?.let { StaleResults.copyAlternatives(it, j) } ?: j }
+        val copy = Snapshot.Search(ui.query, ui.statuses, journeys, ui.networkChecked, found)
         graph.archive.hold(id, copy)
         unwritten.set(copy)
         viewModelScope.launch(io) {
@@ -266,9 +306,14 @@ class ResultsViewModel(
 
         private val JourneyQuery.usesHere get() = origin.isCurrentLocation || destination.isCurrentLocation
 
+        /** What came with one ride (`Leg.reports`) is about that route alone: its card and its page say it. */
         fun notices(ranked: JourneyRanker.Ranked): List<ServiceNotice> {
             val seen = mutableSetOf<String>()
-            return (ranked.top + ranked.more).flatMap { it.journey.notices }
+            return (ranked.top + ranked.more).map { it.journey }
+                .flatMap { j ->
+                    val reported = j.legs.flatMap { it.reports }.map { it.detail }.toSet()
+                    j.notices.filter { it.severity != ServiceNotice.Severity.minor || it.detail !in reported }
+                }
                 .filter { seen.add(it.title + it.detail) }
                 .sortedWith(compareByDescending<ServiceNotice> { it.severity }.thenBy { it.title })
         }

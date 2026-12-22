@@ -112,7 +112,7 @@ fun TonalButton(
         onClick = onClick,
         modifier = modifier.heightIn(min = Dimens.control),
         enabled = enabled,
-        colors = ButtonDefaults.filledTonalButtonColors(containerColor = c.tint.copy(alpha = if (c.isNight) 0.22f else 0.12f), contentColor = c.tint),
+        colors = ButtonDefaults.filledTonalButtonColors(containerColor = c.tonal, contentColor = c.tint),
         content = Label(content),
     )
 }

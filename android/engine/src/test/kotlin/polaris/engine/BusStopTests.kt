@@ -360,6 +360,26 @@ class BusStopTests {
         job.cancel()
     }
 
+    /** A stop TfL couldn't be reached for is asked again when the person says so, not at the next round. */
+    @Test fun aStopThatFailedIsAskedAgainAtOnce() = runBlocking {
+        val stop = BusStop.of("STOP1", "Woolwich Arsenal", coordinate = Coordinate(51.490, 0.069), lines = listOf("380"))
+        val asked = AtomicInteger(0)
+        val http = httpWith { req ->
+            if (!req.url.contains("/StopPoint/STOP1/Arrivals")) jsonResponse("[]")
+            else if (asked.incrementAndGet() == 1) throw java.io.IOException("down")
+            else jsonResponse("[]")
+        }
+        val store = LiveBusStore(http = http, budget = TfLRequestBudget(limit = 100, clock = { t0 }), clock = { t0 }, sleeper = { delay(60_000) })
+        store.askAgain() // nothing watched: nothing happens
+        val job = launch { store.runStop(BusStopWatch(stop, lineFilter = null), appKey = { "k" }) }
+        waitUntil { store.sheet.value.problem == LiveBusStore.PROBLEM_UNREACHABLE && !store.sheet.value.isLoading }
+        assertEquals(1, asked.get())
+        store.askAgain()
+        waitUntil { store.sheet.value.problem == null && !store.sheet.value.isLoading }
+        assertEquals(2, asked.get())
+        job.cancel()
+    }
+
     @Test fun liveBusStoreReusesFreshArrivalsOnFilterSwitchAndPreservesUntrackedSelection() = runBlocking {
         val now = t0
         val stop = BusStop.of("STOP1", "Woolwich", coordinate = Coordinate(51.490, 0.069), lines = listOf("380", "244"))

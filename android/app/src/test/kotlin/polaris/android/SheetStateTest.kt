@@ -1,11 +1,13 @@
 package polaris.android
 
+import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import polaris.android.shell.Rest
 import polaris.android.shell.SheetAnimator
 import polaris.android.shell.SheetState
+import polaris.android.shell.phoneWidth
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
@@ -17,6 +19,12 @@ class SheetStateTest {
 
     private fun kotlinx.coroutines.test.TestScope.sheet(rest: Rest = Rest.Half) =
         SheetState(rest, rest, instant).also { it.updateAnchors(this, anchors) }
+
+    @Test fun theSheetFillsAnyPhoneAndKeepsAPhonesWidthInAWiderWindow() {
+        // 443 is a fold's cover: capped at 440 it left a sliver of map down each side.
+        for (phone in listOf(360.dp, 440.dp, 443.dp, 480.dp)) assertEquals(phone, phoneWidth(phone))
+        assertEquals(440.dp, phoneWidth(673.dp))
+    }
 
     @Test fun aDragMovesTheSheetAtOnceWithinItsRests() = runTest {
         val s = sheet()
@@ -34,6 +42,30 @@ class SheetStateTest {
         s.restore(this); advanceUntilIdle()
         assertEquals(Rest.Low, s.rest)
         assertEquals(1800f, s.top)
+    }
+
+    /** Go's map is framed in the room a rest leaves, which it isn't leaving until the sheet has stopped there. */
+    @Test fun aRestIsSettledOnlyOnceTheSheetHasStoppedOnIt() = runTest {
+        val arrives = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val s = SheetState(Rest.Low, Rest.Low) { _, to, onValue -> arrives.await(); onValue(to) }
+        s.updateAnchors(this, anchors)
+        assertEquals(Rest.Low, s.settled)
+        s.personChose(this, Rest.Half); testScheduler.runCurrent()
+        assertEquals(Rest.Half, s.rest)
+        assertEquals(Rest.Low, s.settled, "still where it was")
+        assertEquals(false, s.isStill)
+        arrives.complete(Unit); advanceUntilIdle()
+        assertEquals(Rest.Half, s.settled)
+        assertEquals(1000f, s.top)
+        assertEquals(true, s.isStill)
+        s.dragBy(-40f)
+        assertEquals(false, s.isStill, "under a finger")
+        s.dragBy(40f)
+        // A new window shape puts it on its rest at once, and a scroll can leave it on one.
+        s.updateAnchors(this, anchors + (Rest.Half to 900f))
+        assertEquals(Rest.Half, s.settled)
+        s.dragBy(-5000f); s.landed()
+        assertEquals(Rest.Full, s.settled)
     }
 
     @Test fun aSlowReleaseGoesToTheNearestRestAndAFlickToTheNext() = runTest {
@@ -80,6 +112,28 @@ class SheetStateTest {
         advanceUntilIdle()
         assertEquals(Rest.Full, s.rest)
         assertEquals(Rest.Full, s.remembered)
+    }
+
+    /** A flick up on a list part-way up the sheet: the sheet is on its way when the list's own fling ends, and carries on. */
+    @Test fun aFlickOnTheListCarriesTheSheetToTheNextRest() = runTest {
+        val arrives = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val s = SheetState(Rest.Half, Rest.Half) { _, to, onValue -> arrives.await(); onValue(to) }.also { it.updateAnchors(this, anchors) }
+        val connection = polaris.android.shell.sheetNestedScroll(s, this)
+        connection.onPreScroll(androidx.compose.ui.geometry.Offset(0f, -200f), androidx.compose.ui.input.nestedscroll.NestedScrollSource.UserInput)
+        val flick = androidx.compose.ui.unit.Velocity(0f, -3000f)
+        assertEquals(flick, connection.onPreFling(flick), "the sheet's, not the list's")
+        connection.onPostFling(androidx.compose.ui.unit.Velocity.Zero, androidx.compose.ui.unit.Velocity.Zero)
+        arrives.complete(Unit); advanceUntilIdle()
+        assertEquals(Rest.Full, s.rest)
+        assertEquals(0f, s.top)
+        // The next gesture settles by itself, even when it cut a flick short: let go a little way down, it goes back up.
+        s.dragBy(100f)
+        connection.onPreFling(flick)
+        connection.onPostScroll(androidx.compose.ui.geometry.Offset.Zero, androidx.compose.ui.geometry.Offset(0f, 200f), androidx.compose.ui.input.nestedscroll.NestedScrollSource.UserInput)
+        connection.onPreFling(androidx.compose.ui.unit.Velocity.Zero)
+        connection.onPostFling(androidx.compose.ui.unit.Velocity.Zero, androidx.compose.ui.unit.Velocity.Zero)
+        advanceUntilIdle()
+        assertEquals(0f, s.top)
     }
 
     /** A list flung inside a sheet a page asked for doesn't make that rest the person's own. */

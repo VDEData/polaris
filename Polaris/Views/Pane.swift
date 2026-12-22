@@ -215,7 +215,8 @@ struct MapHalf: View {
 
     var body: some View {
         ZStack(alignment: .bottomTrailing) {
-            if let foldX = router.foldX, router.isPane, let panel = router.panel {
+            // Not beside a page that has taken over the pane: that one is modal.
+            if let foldX = router.foldX, router.isPane, router.covers.isEmpty, let panel = router.panel {
                 panel.content
                     .environment(\.paneClose, PaneClose { [router, id = panel.id] in router.close(id) })
                     // Its leading edge 24 pt past the fold, clear of the crease.
@@ -234,6 +235,7 @@ struct MapHalf: View {
             }
         }
         .animation(.snappy, value: router.panel?.id)
+        .animation(.snappy, value: router.covers.isEmpty)
     }
 }
 
@@ -244,6 +246,25 @@ extension View {
     func lowRestBar<Bar: View>(@ViewBuilder _ bar: () -> Bar) -> some View { modifier(LowRestBar(bar: bar())) }
 
     func lowRestBar() -> some View { lowRestBar { EmptyView() } }
+
+    /// A page's list held under its title rather than behind it. The sheet is glass, and a list's
+    /// colours smeared through the bar as they passed. A line shows once there's something above it.
+    func heldUnderBar(_ isHeld: Bool = true) -> some View { modifier(HeldUnderBar(isHeld: isHeld)) }
+}
+
+private struct HeldUnderBar: ViewModifier {
+    /// False where the page has its own line above the list.
+    let isHeld: Bool
+    @State private var isScrolled = false
+
+    func body(content: Content) -> some View {
+        VStack(spacing: 0) {
+            if isHeld { Divider().opacity(isScrolled ? 1 : 0) }
+            content.onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y + $0.contentInsets.top > 1 } action: { _, scrolled in
+                isScrolled = scrolled
+            }
+        }
+    }
 }
 
 private struct LowRestBar<Bar: View>: ViewModifier {

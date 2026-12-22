@@ -8,6 +8,10 @@ struct BusMarker: View {
     var label: String?
     var isYours: Bool
     var isSelected: Bool
+    /// How much it says: when it's due, its line, or a dot in the line's colour.
+    var mark = BusRenderState.Mark.due
+    /// Its minutes over it rather than under it: the stop, and you, are where they'd go.
+    var minutesAbove = false
     /// Limits continuous pulse animations to stop browsing (or the rider's/selected bus) so Go
     /// mode and long bus lines don't animate 20–40 markers simultaneously.
     var allowAmbientPulse: Bool = false
@@ -37,93 +41,109 @@ struct BusMarker: View {
         let rx = badgeWidth / 2 + 6
         let ry = badgeHeight / 2 + 6
 
-        Button(action: onTap) {
-            VStack(spacing: 2) {
-                ZStack {
-                    if shouldPulse {
-                        Capsule()
-                            .fill(fill.opacity(pulse ? 0.0 : 0.28))
-                            .frame(width: badgeWidth + (pulse ? 14 : 4), height: badgeHeight + (pulse ? 14 : 4))
-                    }
-                    if let heading = bus.heading {
-                        let relative = heading - scene.cameraHeading
-                        let rad = relative * .pi / 180
-                        Image(systemName: "arrowtriangle.up.fill")
-                            .font(.system(size: 9, weight: .bold))
-                            .foregroundStyle(fill)
-                            .shadow(color: .white, radius: 0.75)
-                            .rotationEffect(.degrees(relative))
-                            .offset(x: sin(rad) * rx, y: -cos(rad) * ry)
-                    }
-                    HStack(spacing: 3) {
-                        Image(systemName: "bus.fill")
-                            .font(.system(size: 10, weight: .bold))
-                        if !bus.lineName.isEmpty {
-                            Text(bus.lineName)
-                                .font(.system(size: 11, weight: .heavy, design: .rounded))
-                                .monospacedDigit()
-                                .lineLimit(1)
+        if mark == .dot {
+            Button(action: onTap) {
+                Circle()
+                    .fill(fill)
+                    .strokeBorder(.white, lineWidth: 1.5)
+                    .frame(width: 13, height: 13)
+                    .shadow(color: .black.opacity(0.28), radius: 1.5, y: 0.5)
+                    .padding(8)
+                    .contentShape(.circle)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(accessibilityText)
+            .accessibilityHint("Focuses this bus on the map")
+        } else {
+            Button(action: onTap) {
+                VStack(spacing: 2) {
+                    ZStack {
+                        if shouldPulse {
+                            Capsule()
+                                .fill(fill.opacity(pulse ? 0.0 : 0.28))
+                                .frame(width: badgeWidth + (pulse ? 14 : 4), height: badgeHeight + (pulse ? 14 : 4))
                         }
+                        if let heading = bus.heading {
+                            let relative = heading - scene.cameraHeading
+                            let rad = relative * .pi / 180
+                            Image(systemName: "arrowtriangle.up.fill")
+                                .font(.system(size: 9, weight: .bold))
+                                .foregroundStyle(fill)
+                                .shadow(color: .white, radius: 0.75)
+                                .rotationEffect(.degrees(relative))
+                                .offset(x: sin(rad) * rx, y: -cos(rad) * ry)
+                        }
+                        HStack(spacing: 3) {
+                            Image(systemName: "bus.fill")
+                                .font(.system(size: 10, weight: .bold))
+                            if !bus.lineName.isEmpty {
+                                Text(bus.lineName)
+                                    .font(.system(size: 11, weight: .heavy, design: .rounded))
+                                    .monospacedDigit()
+                                    .lineLimit(1)
+                            }
+                        }
+                        .foregroundStyle(onFill)
+                        .frame(width: badgeWidth, height: badgeHeight)
+                        .background(fill, in: .capsule)
+                        .overlay(Capsule().strokeBorder(highlighted ? Theme.tint : .white, lineWidth: highlighted ? 2.5 : 1.5))
+                        .shadow(color: .black.opacity(0.28), radius: 2.5, y: 1)
                     }
-                    .foregroundStyle(onFill)
-                    .frame(width: badgeWidth, height: badgeHeight)
-                    .background(fill, in: .capsule)
-                    .overlay(Capsule().strokeBorder(highlighted ? Theme.tint : .white, lineWidth: highlighted ? 2.5 : 1.5))
-                    .shadow(color: .black.opacity(0.28), radius: 2.5, y: 1)
-                }
-                .frame(width: badgeWidth + 18, height: badgeHeight + 18)
+                    .frame(width: badgeWidth + 18, height: badgeHeight + 18)
 
-                // Constant height slot underneath the badge so ETA appearing/disappearing never shifts
-                // the vehicle marker relative to the road polyline.
-                ZStack {
-                    Text("Due")
-                        .font(.caption2.weight(.bold))
-                        .monospacedDigit()
-                        .lineLimit(1)
-                        .fixedSize()
-                        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 1.5)
-                        .hidden()
-                    if let label {
-                        Text(label)
+                    // Constant height slot underneath the badge so ETA appearing/disappearing never shifts
+                    // the vehicle marker relative to the road polyline.
+                    ZStack {
+                        Text("Due")
                             .font(.caption2.weight(.bold))
                             .monospacedDigit()
                             .lineLimit(1)
                             .fixedSize()
                             .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-                            .foregroundStyle(Theme.ink)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 1.5)
-                            .background(Theme.surface, in: .capsule)
-                            .overlay(Capsule().strokeBorder(highlighted ? Theme.tint : Theme.hairline, lineWidth: highlighted ? 1 : 0.5))
-                            .shadow(color: .black.opacity(0.12), radius: 1.5, y: 0.5)
+                            .hidden()
+                        if let label, mark == .due {
+                            Text(label)
+                                .font(.caption2.weight(.bold))
+                                .monospacedDigit()
+                                .lineLimit(1)
+                                .fixedSize()
+                                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                                .foregroundStyle(Theme.ink)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1.5)
+                                .background(Theme.surface, in: .capsule)
+                                .overlay(Capsule().strokeBorder(highlighted ? Theme.tint : Theme.hairline, lineWidth: highlighted ? 1 : 0.5))
+                                .shadow(color: .black.opacity(0.12), radius: 1.5, y: 0.5)
+                        }
                     }
+                    // Moved, not laid out again, so the bus itself stays put on the road.
+                    .offset(y: minutesAbove ? -(badgeHeight + 36) : -5)
                 }
-                .offset(y: -5)
+                .fixedSize()
+                .contentShape(.rect)
             }
-            .fixedSize()
-            .contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-        .onAppear {
-            guard shouldPulse else { return }
-            withAnimation(.easeOut(duration: 2.2).repeatForever(autoreverses: false)) {
-                pulse = true
-            }
-        }
-        .onChange(of: shouldPulse) { _, active in
-            if active {
-                pulse = false
+            .buttonStyle(.plain)
+            .onAppear {
+                guard shouldPulse else { return }
                 withAnimation(.easeOut(duration: 2.2).repeatForever(autoreverses: false)) {
                     pulse = true
                 }
-            } else {
-                pulse = false
             }
+            .onChange(of: shouldPulse) { _, active in
+                if active {
+                    pulse = false
+                    withAnimation(.easeOut(duration: 2.2).repeatForever(autoreverses: false)) {
+                        pulse = true
+                    }
+                } else {
+                    pulse = false
+                }
+            }
+            .accessibilityLabel(accessibilityText)
+            .accessibilityHint("Focuses this bus on the map")
         }
-        .accessibilityLabel(accessibilityText)
-        .accessibilityHint("Focuses this bus on the map")
     }
 
     private var accessibilityText: String {
@@ -162,23 +182,43 @@ struct LiveBusMarkersLayer: MapContent {
     var render: BusRenderState
     var yours: String?
     var selected: String?
+    /// When the soonest you could catch is due, on the way to a bus.
+    var from: Date?
     var allowAmbientPulse: Bool = false
+    /// Planning a route: only the buses still coming to its stop.
+    var onlyComing = false
+    /// A route's map, where a street can have a bus a minute: each says no more than there's room for
+    /// (`BusRenderState.marks`). A stop's own map says when each is due.
+    var isRoute = false
+    /// The whole route is in view.
+    var isWholeRoute = false
+    /// The map's scale, north to south.
+    var degreesPerPoint = 0.0
+    /// The stop you're waiting for them at.
+    var stop: Coordinate?
     var scene: MapScene
     var onSelectBus: (BusRenderState.Bus) -> Void
 
     var body: some MapContent {
-        let pulseBuses = allowAmbientPulse && render.buses.count <= 6
-        ForEach(render.buses) { bus in
+        let coming = onlyComing ? BusRenderState.coming(render.buses, yours: yours, selected: selected, from: from)
+            : BusRenderState.catchable(render.buses, yours: yours, selected: selected, from: from)
+        let marks = isRoute ? BusRenderState.marks(coming, yours: yours, selected: selected, isWholeRoute: isWholeRoute, degreesPerPoint: degreesPerPoint) : nil
+        let buses = marks.map { marks in coming.filter { marks[$0.id] != nil } } ?? coming
+        let pulseBuses = allowAmbientPulse && !render.isStale && buses.count <= 6
+        ForEach(buses) { bus in
             Annotation("", coordinate: bus.coordinate.clLocation, anchor: .center) {
                 BusMarker(
                     bus: bus,
                     label: bus.dueAtStop.map { Self.label(due: $0, now: render.labelNow) },
                     isYours: bus.id == yours,
                     isSelected: bus.id == selected,
+                    mark: marks?[bus.id] ?? .due,
+                    minutesAbove: isRoute && stop.map { BusRenderState.isMinutesPlace(of: bus.coordinate, $0, degreesPerPoint: degreesPerPoint) } ?? false,
                     allowAmbientPulse: pulseBuses,
                     scene: scene,
                     onTap: { onSelectBus(bus) }
                 )
+                .opacity(render.isStale ? 0.5 : 1)
             }
             .annotationTitles(.hidden)
         }
@@ -421,6 +461,7 @@ struct StopSheet: View {
             .padding(.bottom, 30)
         }
         .scrollIndicators(.hidden)
+        .heldUnderBar()
         .navigationTitle(router.detent == Router.low ? stop.name : stop.barTitle)
         .navigationSubtitle(router.detent == Router.low ? lowRestSubtitle : "")
         .lowRestBar()
@@ -732,6 +773,7 @@ struct StopSheet: View {
                         approachRow(approach)
                     }
                     .buttonStyle(.plain)
+                    .accessibilityAddTraits(store.selectedVehicleID == approach.arrival.vehicleID ? .isSelected : [])
                     .accessibilityHint("Shows this bus moving on the map")
                 }
             }
@@ -895,10 +937,37 @@ struct LineSheet: View {
     @Environment(MapScene.self) private var scene
     @Environment(Router.self) private var router
     @Environment(LiveBusStore.self) private var store
+    @Environment(DepartureStore.self) private var departures
+    @Environment(LocationService.self) private var location
+    @Environment(\.dynamicTypeSize) private var typeSize
     /// The map has been moved to show the next bus coming.
     @State private var framedBus = false
+    /// The column of times beside the buses, as wide as "12 min" is at the text size.
+    @ScaledMetric(relativeTo: .body) private var timeWidth: CGFloat = 58
 
     private var watch: BusWatch? { BusWatch(nearby: line) }
+
+    /// Departures still to come: one that left more than 30 s ago is off the list, not "Now" for good.
+    nonisolated static func stillToCome(_ departures: [Departure], now: Date) -> [Departure] {
+        departures.filter { $0.expected.timeIntervalSince(now) >= -30 }
+    }
+
+    /// The line as the board has it now. Only the same line at the same stop: the board follows
+    /// you, and gives each line from whichever stop is nearest.
+    nonisolated static func latest(_ line: NearbyLine, in board: [NearbyLine]?) -> NearbyLine {
+        board?.first { $0.id == line.id && $0.stopName == line.stopName } ?? line
+    }
+
+    /// The stop's letter where there is one, else the line. The stop's name is in the header,
+    /// where a long one has room.
+    nonisolated static func title(_ line: NearbyLine, stopLetter: String?) -> String {
+        if let stopLetter { return "Stop \(stopLetter)" }
+        switch line.mode {
+        case .bus, .coach: return "\(line.mode.label) \(line.line)"
+        case .tube: return line.line.lowercased().hasSuffix("line") ? line.line : "\(line.line) line"
+        default: return line.line
+        }
+    }
 
     var body: some View {
         ScrollView {
@@ -914,11 +983,10 @@ struct LineSheet: View {
             .padding(.bottom, 30)
         }
         .scrollIndicators(.hidden)
-        // A bus stop's full name is often longer than the title row ("King's Cross St. Pancras
-        // Underground Station") and is in the header below, so the title is its stop letter. The
-        // system's own title, as on every other page, so it sits where theirs do: on the leading
-        // side on the Duo's cover, centred elsewhere.
-        .navigationTitle(stopLetter.map { "Stop \($0)" } ?? line.stopName)
+        .heldUnderBar()
+        // The system's own title, as on every other page, so it sits where theirs do: on the
+        // leading side on the Duo's cover, centred elsewhere.
+        .navigationTitle(Self.title(line, stopLetter: stopLetter))
         .lowRestBar()
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
@@ -942,12 +1010,15 @@ struct LineSheet: View {
     }
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
+        let stacked = typeSize.isAccessibilitySize
+        let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
+        return VStack(alignment: .leading, spacing: 6) {
+            layout {
                 LinePill(mode: line.mode, line: line.line, color: line.lineColor, compact: false)
-                Text(line.headsign.isEmpty ? line.line : "to \(line.headsign)")
+                Text(line.headsign.isEmpty ? line.line : "to \(StopName.short(line.headsign))")
                     .font(.headline)
-                    .lineLimit(2)
+                    .lineLimit(stacked ? nil : 2)
+                    .fixedSize(horizontal: false, vertical: stacked)
             }
             Text(stopText)
                 .font(.subheadline)
@@ -963,7 +1034,7 @@ struct LineSheet: View {
     }
 
     private var stopText: String {
-        var parts = [line.stopName]
+        var parts = [StopName.short(line.stopName)]
         if store.watch == watch, let route = store.route, let stop = store.stopIndex, let letter = route.stops[stop].letter {
             parts[0] += ", stop \(letter)"
         }
@@ -979,27 +1050,13 @@ struct LineSheet: View {
         } else {
             VStack(spacing: 0) {
                 ForEach(Array(approaching.prefix(6).enumerated()), id: \.element.id) { index, approach in
-                    if index > 0 { Divider().padding(.leading, 74) }
+                    if index > 0 { Divider().padding(.leading, typeSize.isAccessibilitySize ? 12 : timeWidth + 16) }
                     // A button rather than a tap gesture, so VoiceOver reads the row as one.
                     Button {
                         store.selectedVehicleID = approach.bus.id
                         scene.frame([approach.bus.coordinate, line.stopCoordinate], margin: 400)
                     } label: {
-                        HStack(spacing: 12) {
-                            Text(LiveBusMarkersLayer.label(approach, now: store.now))
-                                .font(.body.weight(.semibold))
-                                .monospacedDigit()
-                                .frame(width: 58, alignment: .leading)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(LiveBusSummary.stopsAway(approach)).font(.subheadline.weight(.medium))
-                                Text("Here at \(approach.due.clock)").font(.caption).foregroundStyle(.secondary)
-                            }
-                            Spacer(minLength: 0)
-                            LiveDot()
-                        }
-                        .padding(.horizontal, 12)
-                        .frame(minHeight: 56)
-                        .contentShape(.rect)
+                        approachRow(approach)
                     }
                     .buttonStyle(.plain)
                     .accessibilityHint("Shows this bus on the map")
@@ -1014,23 +1071,85 @@ struct LineSheet: View {
             .padding(.horizontal, 4)
     }
 
+    /// A bus on its way: how long, how many stops off, and when it's here. At the largest text
+    /// sizes the words go under the time, where they have the whole width.
+    private func approachRow(_ approach: LiveBusStore.Approach) -> some View {
+        let time = Text(LiveBusMarkersLayer.label(approach, now: store.now)).font(.body.weight(.semibold)).monospacedDigit()
+        let words = VStack(alignment: .leading, spacing: 2) {
+            Text(LiveBusSummary.stopsAway(approach)).font(.subheadline.weight(.medium))
+            Text("Here at \(approach.due.clock)").font(.caption).foregroundStyle(.secondary)
+        }
+        return Group {
+            if typeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        time
+                        Spacer(minLength: 8)
+                        LiveDot()
+                    }
+                    words
+                }
+                .multilineTextAlignment(.leading)
+                .padding(.vertical, 10)
+            } else {
+                HStack(spacing: 12) {
+                    time.frame(width: timeWidth, alignment: .leading)
+                    words
+                    Spacer(minLength: 0)
+                    LiveDot()
+                }
+                .padding(.vertical, 8)
+            }
+        }
+        .padding(.horizontal, 12)
+        .frame(minHeight: 56)
+        .contentShape(.rect)
+    }
+
     private var timetable: some View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Leaving").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
-                ForEach(line.departures) { departure in
-                    HStack {
-                        Text(departure.expected.clock).font(.subheadline.weight(.semibold)).monospacedDigit()
-                        if departure.isRealtime { LiveDot() }
-                        Spacer()
-                        let minutes = Int(departure.expected.timeIntervalSince(context.date) / 60)
-                        Text(minutes < 1 ? "Now" : "\(minutes) min").font(.subheadline).monospacedDigit().foregroundStyle(.secondary)
+            let left = Self.stillToCome(Self.latest(line, in: departures.nearby?.value).departures, now: context.date)
+            Group {
+                if left.isEmpty {
+                    AskAgain(why: "No more departures listed", button: "Refresh", isAsking: departures.isLoadingNearby,
+                             isReady: { departures.canLoadNearby(location.last) }) { Task { await refresh() } }
+                } else {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Leaving").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+                        ForEach(left) { timetableRow($0, now: context.date) }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(14)
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(14)
             .surface()
         }
+    }
+
+    /// The clock time and the wait side by side, or one under the other where they don't fit.
+    private func timetableRow(_ departure: Departure, now: Date) -> some View {
+        let minutes = Int(departure.expected.timeIntervalSince(now) / 60)
+        let clock = HStack {
+            Text(departure.expected.clock).font(.subheadline.weight(.semibold)).monospacedDigit()
+            if departure.isRealtime { LiveDot() }
+        }
+        let wait = Text(minutes < 1 ? "Now" : "\(minutes) min").font(.subheadline).monospacedDigit().foregroundStyle(.secondary)
+        return ViewThatFits(in: .horizontal) {
+            HStack {
+                clock
+                Spacer()
+                wait
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                clock
+                wait
+            }
+        }
+    }
+
+    /// Around you rather than the stop: the same board is Home's and the map's.
+    private func refresh() async {
+        guard let here = (try? await location.current()) ?? location.last else { return }
+        await departures.loadNearby(here)
     }
 }

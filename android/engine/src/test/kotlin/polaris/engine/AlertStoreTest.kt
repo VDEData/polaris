@@ -611,6 +611,33 @@ class AlertStoreTest {
         assertNull(rig.store.state.value.checkedAt)
     }
 
+    /**
+     * Last night's "Good service" isn't this morning's: once it's old, a check that fails leaves
+     * nothing but that it failed.
+     */
+    @Test fun anOldStatusDoesntOutliveAFailedCheck() = runTest {
+        fun reply(checked: String) = """{"checkedAt":"$checked","alerts":[{"id":"DISTRICT","issues":[],"upcoming":[]}]}"""
+        val wire = Wire().apply { reply = reply("2026-11-24T11:55:30Z") }
+        val rig = rig(wire = wire)
+        rig.store.refreshStatus()
+        advanceUntilIdle()
+        assertNotNull(rig.store.state.value.status["DISTRICT"])
+        wire.failing += "built.example.com"
+        rig.store.refreshStatus()
+        advanceUntilIdle()
+        assertNotNull(rig.store.state.value.status["DISTRICT"], "five minutes old still says something")
+
+        wire.failing.clear()
+        wire.reply = reply("2026-11-24T03:00:00Z")
+        rig.store.refreshStatus()
+        advanceUntilIdle()
+        wire.failing += "built.example.com"
+        rig.store.refreshStatus()
+        advanceUntilIdle()
+        assertTrue(rig.store.state.value.status.isEmpty())
+        assertTrue(rig.store.state.value.statusFailed)
+    }
+
     @Test fun tflIsAskedAtMostOnceAMinuteUnlessForced() = runTest {
         val wire = Wire().apply { reply = """{"checkedAt":"2026-11-24T12:00:00Z","alerts":[{"id":"DISTRICT","issues":[{"severity":"delays","title":"District line: severe delays","detail":"Signal failure."}],"upcoming":[]}]}""" }
         val rig = rig(wire = wire)

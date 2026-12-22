@@ -20,10 +20,13 @@ struct TripAlert: Equatable, Sendable {
     func offer(_ message: Replan.Message?)
     /// Fires a live proximity nudge immediately (e.g. "Get off at Bank next").
     func notifyNow(_ alert: TripAlert)
+    /// Whether Settings let them show, as of now; nil where nobody has been asked yet.
+    func allowed() async -> Bool?
 }
 
 extension TripAlertScheduling {
     func notifyNow(_ alert: TripAlert) {}
+    func allowed() async -> Bool? { true }
 }
 
 /// Timed nudges while a trip is live: when to leave, and when to get off. Timed
@@ -42,32 +45,45 @@ enum TripAlerts {
         let journey = timeline.journey
         var alerts: [TripAlert] = []
         for (offset, leg) in journey.legs.enumerated().dropFirst(index) where leg.mode.isTransit && log.ended[offset] == nil {
+            // A ride you aren't on, past what its departures cover: there's no saying when it gets in.
+            if timeline.steps[safe: offset]?.isEstimate == true, log.boardings[offset] == nil { continue }
             let then = followUpText(for: journey, timeline: timeline, after: offset, destination: destination)
-            // Long enough to get up and to the doors, scaled down for short 1–3 stop rides.
-            let lead = min(90, max(45, leg.duration * 0.4))
-            let getOff = leg.arrival.addingTimeInterval(-lead)
+            let getOff = leg.arrival.addingTimeInterval(-getOffLead(leg))
             if due("getoff.\(offset)", getOff, 30), leg.duration >= 90 {
-                alerts.append(TripAlert(id: "getoff.\(offset)", date: getOff, title: "Get off at \(leg.toName) next",
+                alerts.append(TripAlert(id: "getoff.\(offset)", date: getOff, title: "Get off at \(StopName.short(leg.toName)) next",
                                         body: then, timeSensitive: true))
             }
         }
-        // Started early: say when to set off for the first ride.
+        // Started early: say when to set off for the first ride. Not for a guess at one, past what its
+        // departures cover: there's nothing at that time to leave for.
         if index == 0, log.ended[0] == nil, let walk = journey.legs.first, walk.mode == .walk,
-           let ride = journey.legs.first(where: \.mode.isTransit), due("leave", journey.departure.addingTimeInterval(-60), 2 * 60) {
+           let first = journey.legs.firstIndex(where: \.mode.isTransit), timeline.steps[safe: first]?.isEstimate != true, due("leave", journey.departure.addingTimeInterval(-60), 2 * 60) {
+            let ride = journey.legs[first]
             alerts.append(TripAlert(id: "leave", date: journey.departure.addingTimeInterval(-60), title: "Time to leave",
-                                    body: "Walk \(walk.duration.minutesText) to \(ride.fromName) for the \(ride.departure.clock) \(LinePill.shortName(ride.line ?? ride.mode.label))."))
+                                    body: "Walk \(walk.duration.minutesText) to \(stop(of: ride, at: first, in: timeline)) for the \(ride.departure.clock) \(Replan.ride(first, of: timeline))."))
         }
         return alerts
     }
+
+    /// Where to walk to: the ride's stop, or the one its departure leaves from, by letter where the
+    /// two go by one name.
+    private static func stop(of ride: Leg, at index: Int, in timeline: TripTimeline) -> String {
+        guard let service = timeline.steps[safe: index]?.service, service.otherStop(from: ride) != nil else { return StopName.short(ride.fromName) }
+        let name = StopName.short(service.stopName.isEmpty ? ride.fromName : service.stopName)
+        return service.platform.map { "\(name), \(ride.standing(at: $0))" } ?? name
+    }
+
+    /// How long before a ride gets in its alert goes: long enough to get up and to the doors, scaled
+    /// down for short 1–3 stop rides.
+    nonisolated static func getOffLead(_ leg: Leg) -> TimeInterval { min(90, max(45, leg.duration * 0.4)) }
 
     /// What comes right after transit leg `offset`, accurately reflecting whether a walk follows or
     /// the ride itself ends at the destination.
     static func followUpText(for journey: Journey, timeline: TripTimeline, after offset: Int, destination: String) -> String {
         if let next = journey.legs.indices.dropFirst(offset + 1).first(where: { journey.legs[$0].mode.isTransit }) {
             let ride = journey.legs[next]
-            let line = timeline.steps[safe: next]?.service?.line ?? ride.line ?? ride.mode.label
             let when = timeline.steps[safe: next]?.isEstimate == true ? "" : " at \(ride.departure.clock)"
-            return "Then the \(LinePill.shortName(line))\(when) from \(ride.fromName)."
+            return "Then the \(Replan.ride(next, of: timeline))\(when) from \(StopName.short(ride.fromName))."
         }
         if let walk = journey.legs[safe: offset + 1], !walk.mode.isTransit {
             if walk.duration >= 5 * 60 {
@@ -125,11 +141,44 @@ extension TripAlerts {
 }
 
 /// Trip alerts as local notifications. Changes go one after another, so an End
-/// straight after a re-time can't leave alerts behind it; permission is asked once.
+/// straight after a re-time can't leave alerts behind it; permission is asked once, and what
+/// Settings say is read each time, as it can change on the way.
 @MainActor
 final class SystemTripAlerts: TripAlertScheduling {
+    private let status: @MainActor () async -> UNAuthorizationStatus
+    private let ask: @MainActor () async -> Bool
     private var queue: Task<Void, Never>?
-    private var authorised: Bool?
+
+    /// `status`: what Settings say. `ask`: the system's own question. Tests give their own.
+    init(status: @escaping @MainActor () async -> UNAuthorizationStatus = {
+             await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+         },
+         ask: @escaping @MainActor () async -> Bool = {
+             (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])) == true
+         }) {
+        self.status = status
+        self.ask = ask
+    }
+
+    /// After anything already on its way, so the answer to a question on screen is waited for.
+    func allowed() async -> Bool? {
+        await queue?.value
+        return switch await status() {
+        case .notDetermined: nil
+        case .denied: false
+        default: true
+        }
+    }
+
+    /// Whether a notification may go out now, asking where nobody has said yet.
+    func mayNotify() async -> Bool {
+        switch await status() {
+        case .notDetermined: await ask()
+        case .denied: false
+        default: true
+        }
+    }
+
     /// Monotonic token so a cancelled/withdrawn offer can never publish out of order after `offer(nil)`.
     private var offerToken = 0
 
@@ -181,10 +230,7 @@ final class SystemTripAlerts: TripAlertScheduling {
         center.removePendingNotificationRequests(withIdentifiers: [TripAlerts.offerID])
         center.removeDeliveredNotifications(withIdentifiers: [TripAlerts.offerID])
         guard let message, token == offerToken else { return }
-        if authorised == nil {
-            authorised = (try? await center.requestAuthorization(options: [.alert, .sound])) == true
-        }
-        guard authorised == true, token == offerToken else { return }
+        guard await mayNotify(), token == offerToken else { return }
         let content = UNMutableNotificationContent()
         content.title = message.title
         content.body = message.detail
@@ -196,10 +242,7 @@ final class SystemTripAlerts: TripAlertScheduling {
 
     private func deliverNow(_ alert: TripAlert) async {
         let center = UNUserNotificationCenter.current()
-        if authorised == nil {
-            authorised = (try? await center.requestAuthorization(options: [.alert, .sound])) == true
-        }
-        guard authorised == true else { return }
+        guard await mayNotify() else { return }
         let id = TripAlerts.prefix + alert.id
         // If this is an immediate proximity get-off nudge ("getoff.now.N"), remove any pending
         // timed copy ("getoff.N") without touching this immediate request ID during later `apply()`.
@@ -217,10 +260,7 @@ final class SystemTripAlerts: TripAlertScheduling {
 
     private func apply(_ alerts: [TripAlert]) async {
         let center = UNUserNotificationCenter.current()
-        if authorised == nil {
-            authorised = (try? await center.requestAuthorization(options: [.alert, .sound])) == true
-        }
-        guard authorised == true else { return }
+        guard await mayNotify() else { return }
         center.removePendingNotificationRequests(withIdentifiers: TripAlerts.allIDs)
         for alert in TripAlerts.toAdd(alerts, now: .now) {
             let content = UNMutableNotificationContent()

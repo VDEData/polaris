@@ -21,6 +21,8 @@ struct HomeSheet: View {
     @State private var didDemo = false
     /// When and where "Leaving near you" last asked for its board (`NearbyRefresh`).
     @State private var nearbyAsked: NearbyRefresh.Asked?
+    /// The last try at finding where you are, for "Leaving near you", came to nothing.
+    @State private var isLost = false
     /// The Home and Work circles, as Maps draws its Places: they grow with the text size.
     @ScaledMetric(relativeTo: .body) private var shortcutSize: CGFloat = 58
 
@@ -109,6 +111,8 @@ struct HomeSheet: View {
                         try? await Task.sleep(for: .milliseconds(1500))
                         if router.path.isEmpty, Demo.offline {
                             router.path.append(.journey(ReplanDemo.journey, ReplanDemo.query))
+                        } else if router.path.isEmpty, BusDemo.scenario != nil {
+                            router.path.append(.journey(BusDemo.journey, BusDemo.query))
                         } else if router.path.isEmpty {
                             router.path.append(.results(JourneyQuery(origin: Demo.origin, destination: Demo.destination, time: .leaveNow)))
                         }
@@ -119,11 +123,18 @@ struct HomeSheet: View {
         }
         .task(id: location.isAuthorized) { await refreshNearby() }
         // Walked or ridden somewhere else: what's leaving near you is about here now. The service
-        // moves `last` only on a move worth showing; this asks again only past 150 m, once a minute.
-        .onChange(of: location.last) { _, here in
+        // moves `recent` only on a move worth showing; this asks again only past 150 m, once a minute.
+        .onChange(of: location.recent) { _, here in
             guard let here, router.path.isEmpty, scenePhase == .active, location.isAuthorized,
                   NearbyRefresh.isDue(after: nearbyAsked, here: here, now: .now) else { return }
             Task { await refreshNearby(at: here) }
+        }
+        // Back in the app: what was leaving has left, and your lines may have changed since. Each
+        // is asked once a minute at most.
+        .onChange(of: scenePhase) { _, phase in
+            guard phase == .active, router.path.isEmpty else { return }
+            Task { await refreshNearby() }
+            Task { await alerts.refreshStatus() }
         }
         .paneSheet(item: $picking, id: "home-place") { picking in
             switch picking {
@@ -258,7 +269,7 @@ struct HomeSheet: View {
                         if index > 0 { Divider().padding(.leading, 12) }
                         Button { alerts.showAlerts = true } label: {
                             HStack {
-                                AlertRow(alert: alert, status: alerts.status[alert.id], compact: true)
+                                AlertRow(alert: alert, status: alerts.status[alert.id], problem: alerts.statusProblem, compact: true)
                                 Spacer(minLength: 8)
                                 Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
                             }
@@ -323,21 +334,35 @@ struct HomeSheet: View {
         VStack(alignment: .leading, spacing: 8) {
             SectionHeader("Leaving near you", trailing: {
                 if departures.nearby?.value != nil {
-                    Button("Refresh", systemImage: "arrow.clockwise") { Task { await refreshNearby(force: true) } }
-                        .labelStyle(.iconOnly)
+                    // Greyed until the board is a minute old and asking again would change it.
+                    TimelineView(.periodic(from: .now, by: 5)) { _ in
+                        Button { Task { await refreshNearby() } } label: {
+                            Image(systemName: "arrow.clockwise").tapRoom(horizontal: 14, vertical: 14)
+                        }
+                        .accessibilityLabel("Refresh")
+                        .disabled(departures.isLoadingNearby || !departures.canLoadNearby(location.last))
+                    }
                 }
             })
-            NearbyList(state: departures.nearby, locationOff: location.isDenied)
+            NearbyList(state: departures.nearby, locationOff: location.isDenied, isLost: isLost, isAsking: departures.isLoadingNearby,
+                       isReady: { departures.canLoadNearby(location.last) }) { Task { await refreshNearby() } }
         }
     }
 
-    private func refreshNearby(force: Bool = false, at fix: Coordinate? = nil) async {
+    private func refreshNearby(at fix: Coordinate? = nil) async {
         guard location.isAuthorized else { return }
         var here = fix
-        if here == nil { here = try? await location.current() }
-        guard let here else { return }
+        if here == nil {
+            isLost = false
+            here = try? await location.current()
+        }
+        guard let here else {
+            isLost = true
+            return
+        }
+        isLost = false
         nearbyAsked = .init(at: .now, around: here)
-        await departures.loadNearby(here, force: force)
+        await departures.loadNearby(here)
     }
 
     /// Plan from where you are (or a chosen start) to a place, straight away.
@@ -349,7 +374,8 @@ struct HomeSheet: View {
             defer { resolvingID = nil }
             var start = origin
             if start == nil {
-                guard let here = try? await location.current() else {
+                // No new fix: the last place you were seen is a better start than none, as in search.
+                guard let here = (try? await location.current()) ?? (location.isAuthorized ? location.last : nil) else {
                     stranded = destination
                     return
                 }
@@ -383,29 +409,44 @@ enum NearbyRefresh {
 struct NearbyList: View {
     var state: Loadable<[NearbyLine]>?
     var locationOff: Bool
+    /// Where you are couldn't be found, so nothing could be asked.
+    var isLost = false
+    var isAsking = false
+    /// Whether asking again would do anything yet.
+    var isReady: () -> Bool = { true }
+    var askAgain: () -> Void = {}
     @Environment(\.openURL) private var openURL
     /// Rows shown before "Show more"; the rest of the one request's lines are behind it.
     var collapsedCount = 3
     @State private var showAll = false
 
+    /// Without the lines whose last departure the board knew of has gone: a row with no time on
+    /// it says nothing.
+    static func leaving(_ lines: [NearbyLine], now: Date) -> [NearbyLine] {
+        lines.filter { !LineSheet.stillToCome($0.departures, now: now).isEmpty }
+    }
+
     var body: some View {
         Group {
             if locationOff {
-                Button("Turn on location", systemImage: "location") {
+                RowButton("Turn on location", symbol: "location") {
                     if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
                 }
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(Theme.tint)
-                .frame(maxWidth: .infinity, minHeight: 50)
+            } else if isLost, state?.value == nil {
+                AskAgain(why: "Can't find where you are", button: "Try again", isAsking: false, isReady: { true }, action: askAgain)
             } else {
                 switch state {
                 case .loaded(let lines) where lines.isEmpty:
                     note("Nothing leaving within 400 m")
                 case .loaded(let lines):
                     TimelineView(.periodic(from: .now, by: 30)) { context in
-                        let all = Array(lines.prefix(10))
+                        let all = Array(Self.leaving(lines, now: context.date).prefix(10))
                         let shown = showAll ? all : Array(all.prefix(collapsedCount))
                         VStack(spacing: 0) {
+                            // Everything the board knew of has gone, and no newer one could be had.
+                            if all.isEmpty {
+                                AskAgain(why: "No more departures listed", button: "Refresh", isAsking: isAsking, isReady: isReady, action: askAgain)
+                            }
                             ForEach(Array(shown.enumerated()), id: \.element.id) { index, line in
                                 if index > 0 { Divider().padding(.leading, 12) }
                                 NavigationLink(value: Page.line(line)) {
@@ -415,17 +456,14 @@ struct NearbyList: View {
                             }
                             if all.count > collapsedCount {
                                 Divider().padding(.leading, 12)
-                                Button(showAll ? "Show fewer" : "Show \(all.count - collapsedCount) more") {
+                                RowButton(showAll ? "Show fewer" : "Show \(all.count - collapsedCount) more") {
                                     withAnimation(.snappy) { showAll.toggle() }
                                 }
-                                .font(.subheadline.weight(.medium))
-                                .foregroundStyle(Theme.tint)
-                                .frame(maxWidth: .infinity, minHeight: 44)
                             }
                         }
                     }
                 case .failed(let reason):
-                    note(reason)
+                    AskAgain(why: reason, button: "Try again", isAsking: isAsking, isReady: isReady, action: askAgain)
                 case .loading, nil:
                     ProgressView()
                         .frame(maxWidth: .infinity, minHeight: 56)
@@ -449,17 +487,59 @@ struct NearbyRow: View {
     var line: NearbyLine
     var now: Date
     @Environment(Router.self) private var router
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
+        Group {
+            if typeSize.isAccessibilitySize { stacked } else { oneLine }
+        }
+        .padding(.horizontal, 12)
+        .frame(minHeight: 56)
+        .contentShape(.rect)
+        .accessibilityElement(children: .combine)
+        .accessibilityHint(line.mode == .bus ? "Shows where the buses are" : "Shows the next departures")
+    }
+
+    private var towards: String { line.headsign.isEmpty ? line.line : "to \(StopName.short(line.headsign))" }
+    private var stop: String { "\(StopName.short(line.stopName)) · \(Int((line.distance / 10).rounded()) * 10) m" }
+
+    /// The largest text sizes: the line and its times share a row where they fit, and the names
+    /// get the whole width under them, wrapping rather than cut.
+    private var stacked: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            let pill = LinePill(mode: line.mode, line: line.line, color: line.lineColor, compact: true)
+            let leaving = HStack(alignment: .firstTextBaseline, spacing: 4) {
+                Text(times).font(.subheadline.weight(.semibold)).monospacedDigit()
+                if line.departures.contains(where: \.isRealtime) { LiveDot() }
+            }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) {
+                    pill.fixedSize()
+                    Spacer(minLength: 8)
+                    leaving.fixedSize()
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    pill
+                    leaving
+                }
+            }
+            Text(towards).font(.subheadline.weight(.medium)).fixedSize(horizontal: false, vertical: true)
+            Text(stop).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, 10)
+    }
+
+    private var oneLine: some View {
         HStack(alignment: .center, spacing: 12) {
             LinePill(mode: line.mode, line: line.line, color: line.lineColor, compact: true)
                 .fixedSize(horizontal: router.isNarrow, vertical: false)
                 .frame(minWidth: 44, alignment: .leading)
             VStack(alignment: .leading, spacing: 2) {
-                Text(line.headsign.isEmpty ? line.line : "to \(line.headsign)")
+                Text(towards)
                     .font(.subheadline.weight(.medium))
                     .lineLimit(1)
-                Text("\(line.stopName) · \(Int((line.distance / 10).rounded()) * 10) m")
+                Text(stop)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -478,11 +558,6 @@ struct NearbyRow: View {
                     .foregroundStyle(.tertiary)
             }
         }
-        .padding(.horizontal, 12)
-        .frame(minHeight: 56)
-        .contentShape(.rect)
-        .accessibilityElement(children: .combine)
-        .accessibilityHint(line.mode == .bus ? "Shows where the buses are" : "Shows the next departures")
     }
 
     private var times: String {

@@ -306,6 +306,12 @@ class ReplanTest {
         assertNotEquals(before, Replan.fingerprint(timeline.copy(steps = later), 0))
     }
 
+    /** The same trains, but the last of them ten minutes late: a different trip, worth another look. */
+    @Test fun aLongDelayOnTheSameTrainsIsANewEvent() {
+        val timeline = TripTimeline.plan(toIsland)
+        assertNotEquals(Replan.fingerprint(timeline, 0), Replan.fingerprint(timeline.copy(journey = timeline.journey.copy(arrival = timeline.arrival.plusSeconds(600))), 0))
+    }
+
     // Where from
 
     @Test fun asksFromTheNextStopAtTheTimelinesTime() = runTest {
@@ -492,9 +498,14 @@ class ReplanTest {
         drive.steady("06:32:00")
         testScheduler.advanceUntilIdle()
         assertEquals(0, planner.queries.size)
+        // On the 06:41, so there's nothing to ask: with no word of you, Go wouldn't search on a guess.
+        drive.steady("06:41:20")
+        drive.trip.take(LiveTrip.Step.Boarded(journey.legs[1]))
+        testScheduler.advanceUntilIdle()
+        assertEquals(0, planner.queries.size)
         drive.boards[journey.legs[5].id] = Island.busBoard(journey.legs[5], cancelled = true)
-        // Thirteen minutes without a look.
-        drive.tick("06:45:00")
+        // Six minutes without a look.
+        drive.tick("06:47:20")
         testScheduler.advanceUntilIdle()
         assertEquals(1, planner.queries.size)
     }
@@ -706,6 +717,23 @@ class ReplanTest {
         drive.tick("06:40:20", Go.paddington)
         assertNotNull(drive.trip.offer)
         drive.tick("06:40:40", Go.paddington)
+        assertTrue(drive.trip.offer == null && drive.alerts.offered == null)
+    }
+
+    /** Your own trains make up the time: what was a faster way isn't one any more, and mustn't be offered as if it were. */
+    @Test fun anOfferThatNoLongerSavesAnythingIsWithdrawn() = runTest {
+        val (drive, _) = offeredAtTheStop()
+        val offer = assertNotNull(drive.trip.offer)
+        val legs = drive.trip.journey.legs
+        fun quicker(leg: Leg, leaves: String, there: String) {
+            val board = drive.boards.getValue(leg.id)
+            val train = board.planned!!.copy(expected = at(leaves), arrivalThere = at(there))
+            drive.boards[leg.id] = board.copy(departures = listOf(train))
+        }
+        quicker(legs[1], "06:37:00", "06:40:00")
+        quicker(legs[3], "06:44:30", "06:56:00")
+        drive.tick("06:36:20", Go.paddington)
+        assertTrue(drive.trip.eta < offer.journey.arrival)
         assertTrue(drive.trip.offer == null && drive.alerts.offered == null)
     }
 
