@@ -123,6 +123,20 @@ class BusStopAppTest {
         assertTrue(tracker.size <= 32, "cache size must stay bounded, was ${tracker.size}")
     }
 
+    /** A bus just short of its stop says when it's due over itself: the stop's ring and your dot are under it. */
+    @Test fun aBusesMinutesGoOverItWhereItsStopIsUnderIt() {
+        val stop = Coordinate(51.53, -0.12)
+        val scale = 0.0001
+        fun tier(up: Double, heading: Double?, at: Coordinate? = stop) = PolarisBusLayers.etaTier(Coordinate(51.53 + up * scale, -0.12), heading, at, scale)
+        assertEquals(PolarisBusLayers.ETA_ABOVE, tier(25.0, 180.0), "coming down the map, its arrow is under it")
+        assertEquals(PolarisBusLayers.ETA_ABOVE + 2, tier(0.0, 0.0), "clear of an arrow that points up")
+        assertEquals(2, tier(80.0, 180.0))
+        assertEquals(2, tier(25.0, 180.0, at = null), "a stop's own map keeps them under")
+        // The same gap over the pill as under it.
+        assertEquals(-(PolarisBusLayers.etaOffset(0) + 1.2f), PolarisBusLayers.etaOffset(PolarisBusLayers.ETA_ABOVE))
+        assertEquals(6, PolarisBusLayers.ETA_TIERS.map(PolarisBusLayers::etaOffset).distinct().size)
+    }
+
     @Test fun etaClearanceTierClearsSouthboundHeadingChevron() {
         assertEquals(0, PolarisBusLayers.etaClearanceTier(null))
         assertEquals(0, PolarisBusLayers.etaClearanceTier(0.0))

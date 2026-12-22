@@ -171,6 +171,8 @@ class LiveBusStore(
         val onlyComing: Boolean = false,
         /** All of the route is in view: yours (and one you've tapped) is named, the others are dots. */
         val isWholeRoute: Boolean = false,
+        /** On the way to a bus: when the soonest you could catch is due ([LiveBusStore.from]). */
+        val from: Instant? = null,
     )
 
     /** What a bus on a route's map is drawn as: its line with when it's due under it, its line alone, or a dot. */
@@ -183,6 +185,10 @@ class LiveBusStore(
         val updatedAt: Instant = Instant.EPOCH,
         /** They're a route's or Go's, so [marks] says what each is drawn as. A stop's own map says when every bus is due. */
         val isRoute: Boolean = false,
+        /** The stop a route's or Go's are coming to. */
+        val stop: Coordinate? = null,
+        /** The road they come in by is worth drawing ([LiveBusStore.showsRoad]). */
+        val showsRoad: Boolean = true,
     )
 
     data class ApproachingSummary(
@@ -305,7 +311,7 @@ class LiveBusStore(
     fun mark(marks: Marks?) = synchronized(lock) {
         if (marks == this.marks) return@synchronized
         this.marks = marks
-        if (activeRide != null) _rendered.value = _rendered.value.copy(buses = marked(onTheRoads), isRoute = isRoute)
+        if (activeRide != null) _rendered.value = ofRoute(_rendered.value.copy(buses = marked(onTheRoads)))
     }
 
     /** Selects or clears a focused bus on the map and sheet. One that isn't drawn yet is from the next motion tick. */
@@ -710,14 +716,21 @@ class LiveBusStore(
     /** Whose buses these are: a route being planned or Go, rather than a line or a stop looked at for itself. Call with the lock held. */
     private val isRoute: Boolean get() = activeRide?.let { marks != null || it.watch.isGoMode } == true
 
+    /** [state] with what the map needs of the ride it's of. Call with the lock held. */
+    private fun ofRoute(state: RenderedState): RenderedState = state.copy(
+        isRoute = isRoute, stop = activeRide?.watch?.boarding?.takeIf { isRoute }, showsRoad = showsRoad(marks, state.buses),
+    )
+
     /** [buses] with the selected one marked, and what [marks] makes of the rest. Call with the lock held. */
     private fun marked(buses: List<DrawnBus>): List<DrawnBus> {
         val marks = marks?.takeIf { activeRide != null }
-        val shown = if (marks?.onlyComing == true) coming(buses, marks.yours, selectedBusID) else buses
+        // In Go, until it's known which is yours, the one the plan's time picks.
+        val yours = marks?.yours ?: buses.firstOrNull { it.isYours }?.id?.takeIf { marks == null || activeRide?.watch?.isGoMode == true }
+        val shown = if (marks?.onlyComing == true) coming(buses, yours, selectedBusID, marks.from) else catchable(buses, yours, selectedBusID, marks?.from)
         return shown.map { bus ->
             val isSelected = bus.id == selectedBusID
-            val isYours = if (marks == null) bus.isYours else bus.id == marks.yours
-            val isDot = marks?.isWholeRoute == true && marks.yours != null && !isYours && !isSelected
+            val isYours = bus.id == yours
+            val isDot = marks?.isWholeRoute == true && yours != null && !isYours && !isSelected
             if (isSelected == bus.isSelected && isYours == bus.isYours && isDot == bus.isDot) bus else bus.copy(isSelected = isSelected, isYours = isYours, isDot = isDot)
         }
     }
@@ -818,7 +831,7 @@ class LiveBusStore(
             }
             onTheRoads = drawn
             val buses = marked(drawn)
-            _rendered.value = RenderedState(buses = buses, isGoMode = watch.isGoMode, updatedAt = now, isRoute = isRoute)
+            _rendered.value = ofRoute(RenderedState(buses = buses, isGoMode = watch.isGoMode, updatedAt = now))
             if (updateSheet) {
                 _sheet.value = SheetState(
                     isLoading = ride.isLoading || (isStale && problem == null),
@@ -1113,6 +1126,24 @@ class LiveBusStore(
             return kotlin.math.abs(side) < across && down > -maxOf(20.0, across / 2) && down < 40
         }
 
+        /**
+         * The road your bus comes in by. With the whole route in view and no bus of yours on the road
+         * yet it's a smudge beside the stop.
+         */
+        internal fun showsRoad(marks: Marks?, buses: List<DrawnBus>): Boolean =
+            marks?.isWholeRoute != true || (marks.yours != null && buses.any { it.id == marks.yours })
+
+        /**
+         * Whether a bus's stop is where its minutes would hang, just under it: they go over the bus
+         * then, so when it's due can be read. [degreesPerDp] is the map's scale, north to south.
+         */
+        fun isMinutesPlace(bus: Coordinate, stop: Coordinate, degreesPerDp: Double): Boolean {
+            if (degreesPerDp <= 0) return false
+            val across = (stop.longitude - bus.longitude) * kotlin.math.cos(Math.toRadians(bus.latitude)) / degreesPerDp
+            val down = (bus.latitude - stop.latitude) / degreesPerDp
+            return kotlin.math.abs(across) < 40 && down > -6 && down < 40
+        }
+
         const val MAX_TRACKED_VEHICLES = 10
         const val MAX_PER_LINE_IN_ALL = 2
         const val POLL_INTERVAL_MS = 30_000L
@@ -1132,13 +1163,27 @@ class LiveBusStore(
         const val PROBLEM_NO_TIMES = "TfL has no live times for this bus."
 
         /**
-         * While a route is being planned, the buses that matter: the next few coming to your stop, the
-         * one you're going for, and one you've tapped. Not the ones already past it.
+         * While a route is being planned, the buses that matter: the next few coming to your stop that
+         * you could be there for, the one you're going for, and one you've tapped. Not the ones already
+         * past it, nor one a minute away from a stop you're half an hour from.
          */
-        internal fun coming(buses: List<DrawnBus>, yours: String?, selected: String?): List<DrawnBus> {
-            val next = buses.filter { it.dueAtBoarding != null && it.stopsAway != null && !it.waiting }.sortedBy { it.dueAtBoarding }.take(3).map { it.id }.toSet()
+        internal fun coming(buses: List<DrawnBus>, yours: String?, selected: String?, from: Instant? = null): List<DrawnBus> {
+            val next = buses.filter { bus -> bus.dueAtBoarding?.let { from == null || it >= from } == true && bus.stopsAway != null && !bus.waiting }
+                .sortedBy { it.dueAtBoarding }.take(3).map { it.id }.toSet()
             return buses.filter { it.id in next || it.id == yours || it.id == selected }
         }
+
+        /** During Go, on the way to a bus: without those that will have left before you're at its stop. */
+        internal fun catchable(buses: List<DrawnBus>, yours: String?, selected: String?, from: Instant?): List<DrawnBus> =
+            if (from == null) buses
+            else buses.filter { bus -> bus.id == yours || bus.id == selected || bus.dueAtBoarding?.let { it >= from } != false }
+
+        /**
+         * The soonest due bus worth showing, for someone at the stop at [ready]: one you'd have to hurry
+         * for counts. To the half minute, so the map isn't told of every second.
+         */
+        fun from(ready: Instant): Instant =
+            Instant.ofEpochSecond(Math.floorDiv(ready.minusMillis((PlannedTrip.HURRY_SECONDS * 1000).toLong()).epochSecond, 30L) * 30)
 
         /**
          * Selects up to [MAX_TRACKED_VEHICLES] vehicles to draw on the map:

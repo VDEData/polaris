@@ -343,6 +343,16 @@ class LiveTrip(
         return minOf(planned, now.plusSeconds(walkLeftTimed ?: leg.duration))
     }
 
+    /** When the soonest bus you could catch is due, while you're on the way to one; null once you're on it. */
+    val busesFrom: Instant?
+        get() {
+            val ride = (if (leg.mode == LegMode.bus) leg else nextRide)?.takeIf { it.mode == LegMode.bus }
+            return ride?.let(::busesFrom)
+        }
+
+    /** The same for any ride still ahead, for its stop's own view. */
+    fun busesFrom(ride: Leg): Instant? = if (ride.id == leg.id && boarded) null else ready(ride)?.let(LiveBusStore::from)
+
     /** What [differences] was worked out from. */
     private data class Compared(val timeline: TripTimeline, val boards: List<DepartureBoard?>, val leg: Int, val minute: Long)
     private val compared = mutableMapOf<String, Pair<Compared, Map<String, Int>>>()

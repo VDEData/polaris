@@ -277,6 +277,76 @@ class MultiBusTest {
         assertEquals(listOf("a", "c", "d", "past"), LiveBusStore.coming(all, yours = null, selected = "past").map { it.id })
     }
 
+    /** Half an hour from the stop, the bus a minute away from it is nobody's. */
+    @Test fun aBusYouCantBeThereForIsNotOnTheMap() {
+        fun bus(id: String, due: Int?) = LiveBusStore.DrawnBus(id, "244", "244", stopA, null, "",
+            dueAtBoarding = due?.let { after(it * 60) }, stopsAway = due?.let { 3 }, isYours = false, isSelected = false, waiting = false)
+        val all = listOf(bus("a", 1), bus("b", 9), bus("c", 26), bus("d", 28), bus("past", null))
+        val from = LiveBusStore.from(ready = after(27 * 60))
+        assertEquals(after(26 * 60), from, "a minute late is a run")
+        assertEquals(from, LiveBusStore.from(ready = after(27 * 60 + 29)), "the map isn't told of every second")
+        assertEquals(listOf("c", "d"), LiveBusStore.coming(all, yours = null, selected = null, from = from).map { it.id })
+        assertEquals(listOf("a", "b", "c", "d"), LiveBusStore.coming(all, yours = "b", selected = "a", from = from).map { it.id })
+        assertEquals(listOf("c", "d", "past"), LiveBusStore.catchable(all, yours = null, selected = null, from = from).map { it.id })
+        assertEquals(listOf("a", "c", "d", "past"), LiveBusStore.catchable(all, yours = "a", selected = null, from = from).map { it.id })
+        assertEquals(5, LiveBusStore.catchable(all, yours = null, selected = null, from = null).size, "on the bus, all of them as before")
+    }
+
+    /** In Go the one a minute away goes from the map while you walk, and is back with no new question once it's yours. */
+    @Test fun inGoTheBusYouCantBeThereForGoesFromTheMap() = runTest {
+        val aMinuteAway = arrayOf(prediction("BUS244", "244", 1, 60), prediction("BUS244", "244", 3, 780))
+        val store = store { if (it.arrivalLines != null) json(arrivalsJson(*bus380, *aMinuteAway)) else route(it) }
+        follow(store, watchBoth.copy(isGoMode = true))
+        fun drawn() = store.rendered.value.buses.map { it.id }.toSet()
+        assertEquals(setOf("BUS380", "BUS244"), drawn())
+        val asked = asked.size
+        store.mark(LiveBusStore.Marks(yours = "BUS380", from = after(120)))
+        assertEquals(setOf("BUS380"), drawn())
+        passTime(2.0)
+        assertEquals(setOf("BUS380"), drawn())
+        store.mark(LiveBusStore.Marks(yours = "BUS244", from = after(120)))
+        assertEquals(setOf("BUS380", "BUS244"), drawn())
+        // Before it's known which is yours, the plan's own time still picks one, and it stays.
+        store.mark(LiveBusStore.Marks(from = after(3600)))
+        assertEquals(mapOf("BUS244" to true), store.rendered.value.buses.associate { it.id to it.isYours })
+        assertEquals(asked, this@MultiBusTest.asked.size, "nothing more is asked of TfL for it")
+    }
+
+    /** With the whole route in view and no bus of yours on the road, the way in to the stop is only a smudge beside it. */
+    @Test fun theRoadInIsDrawnForYourBus() = runTest {
+        val store = store { if (it.arrivalLines != null) json(arrivalsJson(*bus380)) else route(it) }
+        follow(store, watchBoth)
+        store.mark(LiveBusStore.Marks(onlyComing = true, isWholeRoute = true))
+        assertTrue(!store.rendered.value.showsRoad)
+        passTime(2.0)
+        assertTrue(!store.rendered.value.showsRoad)
+        store.mark(LiveBusStore.Marks(yours = "NOTSEEN", onlyComing = true, isWholeRoute = true))
+        assertTrue(!store.rendered.value.showsRoad, "it isn't on the road yet")
+        store.mark(LiveBusStore.Marks(yours = "BUS380", onlyComing = true, isWholeRoute = true))
+        assertTrue(store.rendered.value.showsRoad)
+        // At the stop's own view, and in Go, it's what the map is about.
+        store.mark(LiveBusStore.Marks(onlyComing = true))
+        assertTrue(store.rendered.value.showsRoad)
+        assertEquals(watchBoth.boarding, store.rendered.value.stop)
+        store.mark(null)
+        assertTrue(store.rendered.value.showsRoad)
+        assertNull(store.rendered.value.stop, "a stop's own map keeps its minutes where they are")
+    }
+
+    /**
+     * A bus just short of its stop: its minutes would hang where the stop is, so they go over it.
+     * The bus isn't moved. One beside the stop or past it keeps them under.
+     */
+    @Test fun minutesGoOverABusThatIsJustAboveItsStop() {
+        val stop = Coordinate(51.53, -0.12)
+        val scale = 0.0001
+        fun isAbove(up: Double, across: Double = 0.0) = LiveBusStore.isMinutesPlace(
+            Coordinate(51.53 + up * scale, -0.12 + across * scale / kotlin.math.cos(Math.toRadians(51.53))), stop, scale)
+        assertTrue(isAbove(25.0) && isAbove(0.0) && isAbove(25.0, across = 20.0))
+        assertTrue(!isAbove(60.0) && !isAbove(-20.0) && !isAbove(25.0, across = 80.0))
+        assertTrue(!LiveBusStore.isMinutesPlace(stop, stop, 0.0), "before the map has a scale they stay under")
+    }
+
     /** The page's own pick is the one named, and moves without the ride being followed afresh. */
     @Test fun thePagesPickIsTheOneMarked() = runTest {
         // Both on the road: one still waiting at its first stop isn't shown until it's yours.

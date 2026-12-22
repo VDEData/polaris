@@ -115,6 +115,30 @@ class GoBusTest {
         assertTrue(road.trip(journey, plan.picks).legIndex > 0)
     }
 
+    // The buses on the map
+
+    /** On the way to the stop only the buses you could be there for; at it every one still to come; on the bus the map is left as it is. */
+    @Test fun theMapShowsOnlyBusesYouCouldCatch() = runTest {
+        val road = Road(this)
+        road.buses = bus("X", "244", 1 to 400, 3 to 1120) + bus("Y", "244", 1 to 960, 3 to 1680)
+        road.hear(ride)
+        road.see(home)
+        val trip = road.trip(journey)
+        trip.refresh()
+        assertEquals(0, trip.legIndex)
+        val from = assertNotNull(trip.busesFrom)
+        assertTrue(from > after(60) && from <= after(300), "$from")
+        road.now = after(300)
+        road.see(stop)
+        trip.refresh()
+        assertTrue(trip.isWaiting)
+        assertTrue(assertNotNull(trip.busesFrom) <= after(240))
+        road.now = after(410)
+        trip.take(LiveTrip.Step.Boarded(ride))
+        assertTrue(trip.isRiding)
+        assertNull(trip.busesFrom)
+    }
+
     // The bus you're going for
 
     /** Held at the lights: its time passes and TfL's next answer still has it coming. It's yours, not the one behind. */

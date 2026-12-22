@@ -112,6 +112,8 @@ internal object PolarisBusLayers {
     private const val ETA_TEXT_DP = 10.5f
     /** How far below a bus's middle its minutes start, in lines of them, by [etaClearanceTier]. */
     private val ETA_OFFSETS = floatArrayOf(1.45f, 2.05f, 2.65f)
+    /** The height of the minutes, in lines of them: over a bus they end where they'd have started under it. */
+    private const val ETA_LINE = 1.2f
     private const val GROUP_STOPS = "stops"
     private const val GROUP_BUSES = "buses"
     private const val GROUP_SHARED = "shared"
@@ -252,12 +254,10 @@ internal object PolarisBusLayers {
                     PropertyFactory.textSize(ETA_TEXT_DP),
                     PropertyFactory.textAnchor(Property.TEXT_ANCHOR_TOP),
                     PropertyFactory.textOffset(
-                        Expression.switchCase(
-                            Expression.eq(Expression.get("etaTier"), Expression.literal(2)),
-                            Expression.literal(arrayOf(0f, ETA_OFFSETS[2])),
-                            Expression.eq(Expression.get("etaTier"), Expression.literal(1)),
-                            Expression.literal(arrayOf(0f, ETA_OFFSETS[1])),
-                            Expression.literal(arrayOf(0f, ETA_OFFSETS[0])),
+                        Expression.match(
+                            Expression.toNumber(Expression.get("etaTier")),
+                            Expression.literal(arrayOf(0f, etaOffset(0))),
+                            *ETA_TIERS.map { Expression.stop(it, Expression.literal(arrayOf(0f, etaOffset(it)))) }.toTypedArray(),
                         ),
                     ),
                     PropertyFactory.textColor(if (colors.isNight) Color.WHITE else PolarisColors.Navy.toArgb()),
@@ -355,6 +355,7 @@ internal object PolarisBusLayers {
         now: Instant,
         degreesPerDp: Double = 0.0,
         isRoute: Boolean = false,
+        stop: Coordinate? = null,
     ) {
         val source = style.getSourceAs<GeoJsonSource>(BUSES_SOURCE) ?: return
         val shown = if (isRoute) clearOfNamed(buses, positions, degreesPerDp) else buses
@@ -376,7 +377,8 @@ internal object PolarisBusLayers {
         val features = prepared.map { (bus, highlighted, key) ->
             val coord = positions[bus.id] ?: bus.coordinate
             val heading = headingShown(bus)
-            val etaLabel = if (bus.isDot || !bus.saysDue || minutesCoverYours(bus, shown, positions, degreesPerDp)) "" else formatEtaLabel(context, bus.etaSeconds(now))
+            val tier = etaTier(coord, heading, stop, degreesPerDp)
+            val etaLabel = if (bus.isDot || !bus.saysDue || minutesCoverYours(bus, shown, positions, degreesPerDp, stop)) "" else formatEtaLabel(context, bus.etaSeconds(now))
             cache.ensure(style, key) {
                 if (bus.isDot) liveBusDotBitmap(context, colors, bus.isStale)
                 else liveBusPillBitmap(
@@ -405,7 +407,7 @@ internal object PolarisBusLayers {
                     put("hasHeading", heading != null)
                     put("heading", heading ?: 0.0)
                     put("eta", etaLabel)
-                    put("etaTier", etaClearanceTier(heading))
+                    put("etaTier", tier)
                     put("priority", priority)
                     // The arrow of a bus shown where it was when TfL went quiet; its pill fades by its fill.
                     put("opacity", if (bus.isStale) 1f - STALE_FADE else 1f)
@@ -433,10 +435,12 @@ internal object PolarisBusLayers {
      * Whether the minutes under this bus would print over the pill of yours, or of the one you tapped:
      * every bus's minutes are drawn above every pill, and "476" with "3 min" on it says neither.
      */
-    internal fun minutesCoverYours(bus: LiveBusStore.DrawnBus, buses: List<LiveBusStore.DrawnBus>, positions: Map<String, Coordinate>, degreesPerDp: Double): Boolean {
+    internal fun minutesCoverYours(
+        bus: LiveBusStore.DrawnBus, buses: List<LiveBusStore.DrawnBus>, positions: Map<String, Coordinate>, degreesPerDp: Double, stop: Coordinate? = null,
+    ): Boolean {
         if (bus.isYours || bus.isSelected || degreesPerDp <= 0) return false
         val at = positions[bus.id] ?: bus.coordinate
-        val below = (ETA_OFFSETS[etaClearanceTier(headingShown(bus))] + 0.6f) * ETA_TEXT_DP
+        val below = (etaOffset(etaTier(at, headingShown(bus), stop, degreesPerDp)) + ETA_LINE / 2) * ETA_TEXT_DP
         return buses.any { other ->
             if (!other.isYours && !other.isSelected) return@any false
             val pill = positions[other.id] ?: other.coordinate
@@ -566,6 +570,20 @@ internal object PolarisBusLayers {
             else -> 0
         }
     }
+
+    /**
+     * Where a bus's minutes go: under it, clear of its arrow, or from [ETA_ABOVE] over it, where its
+     * stop (and you, waiting there) would be on top of them.
+     */
+    internal fun etaTier(at: Coordinate, heading: Double?, stop: Coordinate?, degreesPerDp: Double): Int =
+        if (stop != null && LiveBusStore.isMinutesPlace(at, stop, degreesPerDp)) ETA_ABOVE + etaClearanceTier(heading?.plus(180.0))
+        else etaClearanceTier(heading)
+
+    /** Where a bus's minutes start from its middle, down, in lines of them. */
+    internal fun etaOffset(tier: Int): Float = if (tier < ETA_ABOVE) ETA_OFFSETS[tier] else -(ETA_OFFSETS[tier - ETA_ABOVE] + ETA_LINE)
+
+    internal const val ETA_ABOVE = 3
+    internal val ETA_TIERS = 0..5
 
     /** Linearly interpolates bus positions between ticks (teleporting across large jumps > 400 m). */
     fun interpolatePositions(

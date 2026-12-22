@@ -5,6 +5,8 @@ import androidx.compose.ui.unit.IntSize
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import polaris.engine.BusStop
 import polaris.engine.BusStopVisibility
 import polaris.engine.Coordinate
@@ -288,9 +290,8 @@ fun PolarisMap(
     LaunchedEffect(style, liveBuses) {
         val s = style ?: return@LaunchedEffect
         val store = liveBuses ?: return@LaunchedEffect
-        store.polylines.collect { overlays ->
-            PolarisBusLayers.showCorridors(s, overlays)
-        }
+        combine(store.polylines, store.rendered.map { it.showsRoad }.distinctUntilChanged()) { overlays, shows -> if (shows) overlays else emptyList() }
+            .distinctUntilChanged().collect { PolarisBusLayers.showCorridors(s, it) }
     }
     LaunchedEffect(map, style, imageCache, liveBuses, colors) {
         val s = style ?: return@LaunchedEffect
@@ -313,7 +314,7 @@ fun PolarisMap(
                 val interp = PolarisBusLayers.interpolatePositions(startPositions, state.buses, fraction)
                 PolarisBusLayers.showBuses(
                     context, s, cache, colors, state.buses, interp, latestClock(),
-                    PolarisBusLayers.degreesPerDp(m, mapSize.width, mapSize.height, density.density), state.isRoute,
+                    PolarisBusLayers.degreesPerDp(m, mapSize.width, mapSize.height, density.density), state.isRoute, state.stop,
                 )
                 previousPositions = interp
                 if (step < steps) delay(stepMs)

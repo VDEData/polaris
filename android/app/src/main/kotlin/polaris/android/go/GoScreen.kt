@@ -309,7 +309,7 @@ internal fun OnTheMap(key: NavKey, graph: AppGraph, trip: LiveTrip, words: GoWor
     // The timetable at the stop knows more buses that would do than the plan may: the map follows those too.
     val busRide = trip.leg.takeIf { BusWatch.fromLeg(it) != null } ?: trip.nextRide
     val otherBuses = busRide?.let { graph.departures.board(it)?.value?.alternativeBusLines(it) }.orEmpty()
-    GoMap(key, trip, trip.journey, trip.legIndex, trip.estimatedPosition, busRide, otherBuses, trip.markedBus)
+    GoMap(key, trip, trip.journey, trip.legIndex, trip.estimatedPosition, busRide, otherBuses, trip.markedBus, trip.busesFrom)
     Banner(key, trip, words, now)
 }
 
@@ -317,7 +317,7 @@ internal fun OnTheMap(key: NavKey, graph: AppGraph, trip: LiveTrip, words: GoWor
 @Composable
 private fun GoMap(
     key: NavKey, trip: LiveTrip, journey: polaris.engine.Journey, index: Int, estimate: polaris.engine.Coordinate?,
-    busRide: Leg?, otherBuses: List<Leg.AlternativeLine>, yours: String?,
+    busRide: Leg?, otherBuses: List<Leg.AlternativeLine>, yours: String?, from: Instant?,
 ) {
     val night = polaris.isNight
     val drawing = remember(journey, night) {
@@ -344,7 +344,7 @@ private fun GoMap(
             estimate = estimate,
             fitKey = window,
             busWatch = busWatch,
-            busMarks = yours?.let { LiveBusStore.Marks(yours = it) },
+            busMarks = if (yours == null && from == null) null else LiveBusStore.Marks(yours = yours, from = from),
             waiting = waiting,
             allowsBusStopLayer = false,
             allowJourneyStopTap = false,
