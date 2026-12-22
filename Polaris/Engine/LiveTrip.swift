@@ -63,7 +63,7 @@ final class LiveTrip {
         var overshotStop: Bool
         var splicedFrom: Int?
         var splicedProvider: ProviderID?
-        var chosenBus: (ride: UUID, vehicle: String)?
+        var picks: [UUID: DeparturePick]
         var boardedAlternativeBus: Leg.AlternativeLine?
         var confirmedBusMatch: (lineName: String, destination: String)?
         var earlyAlightLeg: Int?
@@ -168,9 +168,10 @@ final class LiveTrip {
     /// An acceptable alternative bus line you actually boarded (e.g. a board-discovered 380),
     /// kept in `busWatch` for the remainder of the leg even if later timetable refreshes omit it.
     private var boardedAlternativeBus: Leg.AlternativeLine?
-    /// The bus you're going for, by ride, so two about as near the timetable's time
-    /// don't take turns being it as TfL's times shift.
-    private var chosenBus: (ride: UUID, vehicle: String)?
+    /// The departure each ride is going for: as the route's page had it when you pressed Go
+    /// (`PlannedTrip`), so Go sets off for the same bus, then the live bus you're heading for, so
+    /// two about as near the timetable's time don't take turns being it as TfL's times shift.
+    private var picks: [UUID: DeparturePick] = [:]
     private let activity: any TripActivityDriving
     /// Where the trip is kept for a relaunch; nil keeps it in memory only (tests).
     private let store: TripStore?
@@ -226,7 +227,9 @@ final class LiveTrip {
          isOnline: (@MainActor () -> Bool)? = nil,
          activity: (any TripActivityDriving)? = nil,
          store: TripStore? = nil,
+         picks: [UUID: DeparturePick] = [:],
          saved: SavedTrip? = nil) {
+        self.picks = picks
         self.journey = saved?.journey ?? journey
         self.query = saved?.query ?? query
         self.location = location
@@ -384,8 +387,8 @@ final class LiveTrip {
     /// TfL's live buses for the bus you're going for, otherwise the timetable's.
     private func rawBoard(for ride: Leg) -> DepartureBoard? {
         let timetable = timetable(ride)
-        let preferred = chosenBus?.ride == ride.id ? chosenBus?.vehicle : nil
-        return buses.board(for: ride, timetable: timetable, preferred: preferred, at: now) ?? timetable
+        let pick = picks[ride.id]
+        return buses.board(for: ride, timetable: timetable, pick: pick, at: now) ?? timetable?.going(for: pick)
     }
 
     /// When the ride you're walking to leaves: the departure the timeline has you catching.
@@ -432,12 +435,14 @@ final class LiveTrip {
         return leg.path
     }
 
+    /// The registration of the live bus a ride is going for.
+    private func chosenBus(_ ride: Leg) -> String? { picks[ride.id].flatMap { BusSnapshot.vehicle($0.id) } }
+
     /// The bus you're on, from TfL's live positions: matched by route progress & proximity, and
     /// re-evaluated if a previously locked vehicle drifts far away from fresh GPS.
     var yourBus: TfLBuses.Bus? {
         guard boarded, let watch = busWatch, leg.mode == .bus else { return nil }
-        let chosen = chosenBus?.ride == leg.id ? chosenBus?.vehicle : nil
-        return buses.matchBus(for: watch, near: trustedPosition ?? position, preferredID: yourBusID, chosenID: chosen, at: now)
+        return buses.matchBus(for: watch, near: trustedPosition ?? position, preferredID: yourBusID, chosenID: chosenBus(leg), at: now)
     }
 
     /// Live progress along the ride you're currently on: stops remaining, next stop, and whether
@@ -616,7 +621,7 @@ final class LiveTrip {
             label: label, at: capturedAt, journey: journey, legIndex: legIndex, log: log,
             gone: gone, waitingFor: waitingFor, missedSaid: missedSaid, missedSeenFor: missedSeenFor,
             replan: replan, replanWatch: replanWatch, checkedWaits: checkedWaits, overshotStop: overshotStop,
-            splicedFrom: splicedFrom, splicedProvider: splicedProvider, chosenBus: chosenBus,
+            splicedFrom: splicedFrom, splicedProvider: splicedProvider, picks: picks,
             boardedAlternativeBus: boardedAlternativeBus, confirmedBusMatch: confirmedBusMatch,
             earlyAlightLeg: earlyAlightLeg
         )
@@ -659,7 +664,7 @@ final class LiveTrip {
         overshotStop = snap.overshotStop
         splicedFrom = snap.splicedFrom
         splicedProvider = snap.splicedProvider
-        chosenBus = snap.chosenBus
+        picks = snap.picks
         boardedAlternativeBus = snap.boardedAlternativeBus
         confirmedBusMatch = snap.confirmedBusMatch
         pendingBusMatch = nil
@@ -1087,7 +1092,7 @@ final class LiveTrip {
             let busIndex = busWatch != nil ? (leg.mode == .bus ? legIndex : (nextRide?.mode == .bus ? legIndex + 1 : nil)) : nil
             let corroborated: Int? = if let watch = busWatch, let busIndex, busIndex >= scanFrom {
                 buses.corroboratingBus(for: watch, near: fix.coordinate,
-                                       chosenID: chosenBus?.ride == journey.legs[busIndex].id ? chosenBus?.vehicle : nil,
+                                       chosenID: chosenBus(journey.legs[busIndex]),
                                        at: now) != nil ? busIndex : nil
             } else {
                 nil
@@ -1143,8 +1148,8 @@ final class LiveTrip {
 
         // Hold on to the bus you're going for while it's still coming.
         if let ride = nextRide ?? (isWaiting ? leg : nil), ride.mode == .bus,
-           let id = rawBoard(for: ride)?.plannedID, id.hasPrefix("tfl-") {
-            chosenBus = (ride.id, String(id.dropFirst(4)))
+           let bus = rawBoard(for: ride)?.planned, bus.isTracked {
+            picks[ride.id] = DeparturePick(bus, byYou: picks[ride.id]?.byYou ?? false)
         }
         retime()
         watchDeparture()
@@ -1220,7 +1225,8 @@ final class LiveTrip {
         if !leg.mode.isTransit, let progress = walkProgress { walkLeft = progress.remaining / pace }
         let live = boarded ? yourBus.flatMap(buses.arrival(of:)) : nil
         timeline = TripTimeline.make(journey, log: log, current: legIndex, now: now,
-                                     liveArrival: live, walkLeft: walkLeft) { rawBoard(for: $0) }
+                                     liveArrival: live, walkLeft: walkLeft,
+                                     insisted: Set(picks.filter(\.value.byYou).keys)) { rawBoard(for: $0) }
     }
 
     /// Location and the Live Activity, once Go has started and the trip isn't set for later: not
@@ -1688,7 +1694,7 @@ final class LiveTrip {
         replan = .idle
         alerts.offer(nil)
         checkedWaits = []
-        chosenBus = nil
+        picks = picks.filter { pick in journey.legs.contains { $0.id == pick.key } }
         detector.reset()
         alightingDetector.reset()
         dwellDetector.reset()

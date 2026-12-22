@@ -72,8 +72,8 @@ struct BusTests {
                               stopAlong: Geometry.snap(path, to: path).along)
     }
 
-    static func prediction(_ stop: Int, in seconds: TimeInterval, from now: Date) -> TfLBuses.Prediction {
-        TfLBuses.Prediction(vehicleID: "LX11", stopID: "s\(stop)", direction: "outbound", destination: "Stop 2",
+    static func prediction(_ stop: Int, in seconds: TimeInterval, from now: Date, vehicle: String = "LX11") -> TfLBuses.Prediction {
+        TfLBuses.Prediction(vehicleID: vehicle, stopID: "s\(stop)", direction: "outbound", destination: "Stop 2",
                             expected: now.addingTimeInterval(seconds))
     }
 
@@ -145,29 +145,30 @@ struct BusTests {
 
     // MARK: Go on live times
 
-    static func approach(_ vehicle: String, at stop: Date, off: Date?) -> LiveBusStore.Approach {
-        var due = ["s1": stop]
-        if let off { due["s2"] = off }
-        let bus = TfLBuses.Bus(id: vehicle, coordinate: line().stops[0].coordinate, heading: 90, destination: "Stop 2",
-                               nextStop: 1, due: due)
-        return LiveBusStore.Approach(bus: bus, due: stop, stopsAway: 0, near: "Stop 1")
-    }
-
     static func ride(leaving: Date) -> Leg {
         Leg(mode: .bus, line: "241", fromName: "Stop 1", toName: "Stop 2", departure: leaving,
             arrival: leaving.addingTimeInterval(600), path: line().stops.dropFirst().map(\.coordinate))
     }
 
+    /// What TfL said about line 241 at `t`: each bus with its time at Stop 1 and, where it has one, Stop 2.
+    static func snapshot(_ buses: [(id: String, at: TimeInterval, off: TimeInterval?)], asOf t: Date) -> BusSnapshot {
+        let route = line()
+        let watched = BusWatch(leg: ride(leaving: t))!
+        let predictions = buses.flatMap { bus in
+            [prediction(1, in: bus.at, from: t, vehicle: bus.id)] + (bus.off.map { [prediction(2, in: $0, from: t, vehicle: bus.id)] } ?? [])
+        }
+        return BusSnapshot(watch: watched, lines: ["241": .init(line: watched.allLines[0], route: route, stopIndex: 1, endIndex: 2)],
+                           predictions: predictions, updatedAt: t)
+    }
+
     @Test func goTakesTheRealBusNotTheTimetablesOne() throws {
         let t = Self.recordedAt
         let ride = Self.ride(leaving: t.addingTimeInterval(600))
-        let board = { (buses: [LiveBusStore.Approach], preferred: String?) in
-            LiveBusStore.board(for: ride, approaching: buses, route: Self.line(), stop: 1, end: 2, timetable: nil, preferred: preferred)
+        let board = { (buses: [(id: String, at: TimeInterval, off: TimeInterval?)], pick: DeparturePick?) in
+            DepartureBoard.merging(Self.snapshot(buses, asOf: t).departures(for: ride, at: t), for: ride, with: nil, at: t).going(for: pick)
         }
         // A bus three minutes before the timetable's counts as yours; when it gets you off comes from TfL too.
-        let early = [Self.approach("A", at: t.addingTimeInterval(420), off: t.addingTimeInterval(900)),
-                     Self.approach("B", at: t.addingTimeInterval(1380), off: nil)]
-        let near = try #require(board(early, nil))
+        let near = board([("A", 420, 900), ("B", 1380, nil)], nil)
         #expect(near.planned?.id == "tfl-A")
         #expect(near.planned?.arrivalThere == t.addingTimeInterval(900))
         #expect(near.planned?.isRealtime == true)
@@ -176,16 +177,44 @@ struct BusTests {
         #expect(near.departures.last?.arrivalThere == t.addingTimeInterval(1380 + 480))
         #expect(near.arrivalDifference(try #require(near.nextAfterPlanned)) == 960)
         // The timetabled one has gone (or never ran): the next real one is yours.
-        let gone = [Self.approach("A", at: t.addingTimeInterval(300), off: nil),
-                    Self.approach("B", at: t.addingTimeInterval(1380), off: nil)]
-        #expect(board(gone, nil)?.planned?.id == "tfl-B")
+        #expect(board([("A", 300, nil), ("B", 1380, nil)], nil).planned?.id == "tfl-B")
         // Once picked, it stays yours while it's coming, even if another drifts nearer the timetable.
-        let drifted = [Self.approach("A", at: t.addingTimeInterval(400), off: nil),
-                       Self.approach("B", at: t.addingTimeInterval(640), off: nil)]
-        #expect(board(drifted, "A")?.planned?.id == "tfl-A")
-        #expect(board(drifted, nil)?.planned?.id == "tfl-B")
-        // Nothing near enough: the timetable stands.
-        #expect(board([Self.approach("A", at: t.addingTimeInterval(60), off: nil)], nil) == nil)
+        let drifted: [(id: String, at: TimeInterval, off: TimeInterval?)] = [("A", 400, nil), ("B", 640, nil)]
+        let picked = DeparturePick(try #require(near.planned))
+        #expect(board(drifted, picked).planned?.id == "tfl-A")
+        #expect(board(drifted, nil).planned?.id == "tfl-B")
+        // Nothing near enough: none of them is the plan's.
+        #expect(board([("A", 60, nil)], nil).planned == nil)
+    }
+
+    @Test func aBusHeldAtTheStopHasntGoneUntilTfLSaysSo() throws {
+        let t = Self.recordedAt
+        // Due in 40 seconds when TfL last said, with no answer since.
+        let snapshot = Self.snapshot([("A", 40, 500)], asOf: t)
+        #expect(snapshot.approaching(at: t.addingTimeInterval(30)).map(\.bus.id) == ["A"])
+        let held = try #require(snapshot.approaching(at: t.addingTimeInterval(70)).first)
+        #expect(held.bus.id == "A")
+        #expect(held.stopsAway == 0)
+        // A minute past its time and it's taken as gone.
+        #expect(snapshot.approaching(at: t.addingTimeInterval(120)).isEmpty)
+        // The next answer has it still coming, later: the same bus, never lost in between.
+        let late = Self.snapshot([("A", 25, 480)], asOf: t.addingTimeInterval(75))
+        #expect(late.approaching(at: t.addingTimeInterval(80)).map(\.bus.id) == ["A"])
+    }
+
+    @Test func aBusThatFinishesBeforeYourStopIsLeftOut() {
+        let t = Self.recordedAt
+        let route = Self.line()
+        let watched = BusWatch(leg: Self.ride(leaving: t))!
+        // One more stop on the way than the ride needs: B's times end there, well inside the half hour.
+        var short = BusSnapshot(watch: watched, lines: ["241": .init(line: watched.allLines[0], route: route, stopIndex: 0, endIndex: 2)],
+                                predictions: [Self.prediction(0, in: 300, from: t, vehicle: "A"), Self.prediction(2, in: 700, from: t, vehicle: "A"),
+                                              Self.prediction(0, in: 400, from: t, vehicle: "B"), Self.prediction(1, in: 600, from: t, vehicle: "B")],
+                                updatedAt: t)
+        #expect(short.approaching(at: t).map(\.bus.id) == ["A"])
+        // Running out half an hour ahead is only as far as TfL looks.
+        short.predictions += [Self.prediction(0, in: 1300, from: t, vehicle: "C"), Self.prediction(1, in: 1500, from: t, vehicle: "C")]
+        #expect(short.approaching(at: t).map(\.bus.id) == ["A", "C"])
     }
 
     @Test func missingItGoesByTheLiveTime() {
