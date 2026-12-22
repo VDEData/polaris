@@ -108,6 +108,7 @@ import polaris.engine.RouteOption
 import polaris.engine.ServiceNotice
 import polaris.engine.SortOrder
 import polaris.engine.StaleResults
+import polaris.engine.StopName
 import polaris.engine.TimeMode
 import java.time.Instant
 import kotlin.math.roundToInt
@@ -709,7 +710,8 @@ private fun NoticeList(notices: List<ServiceNotice>, summarised: Boolean = false
         }
         if (notices.size > 3) {
             HorizontalDivider(Modifier.padding(start = 40.dp), color = c.hairline)
-            QuietButton(onClick = { all = !all }, modifier = Modifier.padding(start = 28.dp)) {
+            // As wide as the card it closes: all of the row takes the tap.
+            QuietButton(onClick = { all = !all }, modifier = Modifier.fillMaxWidth()) {
                 Text(if (all) stringResource(R.string.common_show_fewer) else pluralStringResource(R.plurals.notices_more_reported, notices.size - 3, notices.size - 3), fontWeight = FontWeight.SemiBold)
             }
         }
@@ -733,14 +735,14 @@ fun RouteCard(option: RouteOption, isBest: Boolean, isShown: Boolean, reference:
     }
     val platformWords = j.transitLegs.firstOrNull()?.let { ride -> ride.platform?.let { standingText(ride, it) } }
     val boarding = j.transitLegs.firstOrNull()?.let { ride ->
-        listOfNotNull(Clock.of(ride.departure), platformWords, ride.fromName).joinToString(SEPARATOR)
+        listOfNotNull(Clock.of(ride.departure), platformWords, StopName.short(ride.fromName)).joinToString(SEPARATOR)
     }
     val details = details(j)
     val and = stringResource(R.string.list_and)
     val or = stringResource(R.string.list_or)
     val separator = stringResource(R.string.list_separator)
     // Another bus that leaves from a different stop: said here, before anyone walks to the wrong one.
-    val otherStops = j.transitLegs.flatMap { it.fromOtherStops }.map { stringResource(R.string.route_line_from, it.line, it.fromName.orEmpty()) }
+    val otherStops = j.transitLegs.flatMap { it.fromOtherStops }.map { stringResource(R.string.route_line_from, it.line, StopName.short(it.fromName.orEmpty())) }
         .joinToString(SEPARATOR).ifEmpty { null }
     val later = StaleResults.stillToCome(option.otherDepartures, now)
     val otherTimes = spokenList(later.take(3).map { Clock.of(it) }, or, separator)
@@ -785,7 +787,9 @@ fun RouteCard(option: RouteOption, isBest: Boolean, isShown: Boolean, reference:
                 )
             }
         }
-        boarding?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = c.inkSoft, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+        // Where to stand is the one line here nobody can guess: large text wraps it as far as it needs.
+        val large = LocalDensity.current.fontScale >= 1.3f
+        boarding?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = c.inkSoft, maxLines = if (large) Int.MAX_VALUE else 2, overflow = TextOverflow.Ellipsis) }
         otherStops?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = c.inkSoft) }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp), itemVerticalAlignment = Alignment.CenterVertically) {
             Text(details, style = MaterialTheme.typography.bodySmall, color = c.inkSoft)
