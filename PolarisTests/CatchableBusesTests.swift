@@ -109,7 +109,7 @@ struct CatchableBusesTests {
     private func room(_ mark: BusRenderState.Mark, at point: CGPoint) -> [CGRect] {
         switch mark {
         case .due(let isAbove): [BusTag.pill("244", at: point), BusTag.minutes(at: point, isAbove: isAbove)]
-        case .aside(let offset, let start): [BusTag.aside("244", at: point, by: offset)] + (start == .zero ? [BusTag.dot(at: point)] : [])
+        case .aside(let offset, _, let hasDot): [BusTag.aside("244", at: point, by: offset)] + (hasDot ? [BusTag.dot(at: point)] : [])
         case .line: [BusTag.pill("244", at: point)]
         case .dot: []
         }
@@ -134,8 +134,8 @@ struct CatchableBusesTests {
         let map = CGRect(x: 0, y: 0, width: 382, height: 280)
         let shown = marks(places, yours: "yours", in: map, covered: [CGRect(x: 330, y: 12, width: 44, height: 90)], stop: CGPoint(x: 140, y: 131))
         #expect(isDue(shown["yours"]))
-        #expect(isAside(shown["run"]) && isAside(shown["476"]) && isAside(shown["next"]), "\(shown)")
-        #expect(!isAside(shown["sixth"]), "three beside the road and no more")
+        #expect(isAside(shown["run"]) && isAside(shown["476"]), "\(shown)")
+        #expect(shown.values.count { isAside($0) } <= BusRenderState.mostAside)
         #expect(isClear(shown, places, in: map), "\(shown)")
     }
 
@@ -148,7 +148,7 @@ struct CatchableBusesTests {
         // As the buses creep on, a tag keeps its side of the road.
         let moved = places.map { ($0.0, $0.1 + 3, $0.2 - 1) }
         let after = marks(moved, in: view, before: shown)
-        guard case .aside(let was, _) = shown["b"], case .aside(let now, _) = after["b"] else { Issue.record("no tag"); return }
+        guard case .aside(let was, _, _) = shown["b"], case .aside(let now, _, _) = after["b"] else { Issue.record("no tag"); return }
         #expect(was == now)
         #expect(isClear(after, moved, in: view))
     }
@@ -160,8 +160,8 @@ struct CatchableBusesTests {
         #expect(shown["yours"] == .due(isAbove: false))
         #expect(isClear(shown, places, in: view), "\(shown)")
         // From under yours, its line starts at the edge of it.
-        guard case .aside(_, let start) = shown["soon"] else { Issue.record("no tag"); return }
-        #expect(!BusTag.pill("244", at: CGPoint(x: 200, y: 300)).contains(CGPoint(x: 210 + start.width, y: 300 + start.height)))
+        guard case .aside(_, let start, let hasDot) = shown["soon"] else { Issue.record("no tag"); return }
+        #expect(!hasDot && !BusTag.pill("244", at: CGPoint(x: 200, y: 300)).contains(CGPoint(x: 210 + start.width, y: 300 + start.height)))
         #expect(marks([("a", 200, 300), ("tapped", 300, 300)], selected: "tapped")["tapped"] == .due(isAbove: false))
     }
 

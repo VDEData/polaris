@@ -43,8 +43,8 @@ struct BusMarker: View {
         let rx = badgeWidth / 2 + 6
         let ry = badgeHeight / 2 + 6
 
-        if case .aside(let offset, let start) = mark, let label {
-            aside(label, by: offset, from: start, fill: fill, onFill: onFill)
+        if case .aside(let offset, let start, let hasDot) = mark, let label {
+            aside(label, by: offset, from: start, hasDot: hasDot, fill: fill, onFill: onFill)
         } else if mark == .dot {
             Button(action: onTap) {
                 dot(fill)
@@ -160,7 +160,7 @@ struct BusMarker: View {
     }
 
     /// Its line and minutes beside the road, on a line from where it is.
-    private func aside(_ label: String, by offset: CGSize, from start: CGSize, fill: Color, onFill: Color) -> some View {
+    private func aside(_ label: String, by offset: CGSize, from start: CGSize, hasDot: Bool, fill: Color, onFill: Color) -> some View {
         let size = CGSize(width: BusTag.asideWidth(bus.lineName), height: BusTag.asideHeight)
         // About the bus, so the bus stays at its middle, and all of it inside, so a tap on the tag lands.
         let whole = CGSize(width: 2 * abs(offset.width) + size.width + 8, height: 2 * abs(offset.height) + size.height + 8)
@@ -171,7 +171,7 @@ struct BusMarker: View {
         return ZStack {
             lead.stroke(Theme.surface, style: StrokeStyle(lineWidth: 3.5, lineCap: .round)).allowsHitTesting(false)
             lead.stroke(fill, style: StrokeStyle(lineWidth: 1.5, lineCap: .round)).allowsHitTesting(false)
-            if start == .zero { dot(fill).allowsHitTesting(false) }
+            if hasDot { dot(fill).allowsHitTesting(false) }
             Button(action: onTap) {
                 HStack(spacing: 0) {
                     name

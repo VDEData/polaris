@@ -296,8 +296,8 @@ final class BusRenderState {
         /// Its line and its minutes, which go over it where something's in the way under it.
         case due(isAbove: Bool)
         /// Both in a tag beside the road, this far from it, where there's no room for them on it. Its
-        /// line starts at `from`, clear of whatever the bus itself is under.
-        case aside(by: CGSize, from: CGSize)
+        /// line starts at `from`, the edge of whatever the bus is under, or at a dot where it's clear.
+        case aside(by: CGSize, from: CGSize, hasDot: Bool)
         case line, dot
     }
 
@@ -340,14 +340,15 @@ final class BusRenderState {
         let yoursAndTapped = taken
         let others = buses.filter { marks[$0.id] == nil }
             .sorted { ($0.dueAtStop ?? .distantFuture, $0.id) < ($1.dueAtStop ?? .distantFuture, $1.id) }
-        /// Where a line out from the bus comes clear of what it's under; nil where it would cross another.
+        var dots: [CGRect] = []
+        /// Where a line out from the bus comes clear of what it's under; nil where it would cross
+        /// another's words. It can pass a dot.
         func start(from point: CGPoint, to offset: CGSize) -> CGSize? {
-            // Near enough that its dot would touch counts as under.
-            let near = taken.map { ($0, $0.insetBy(dx: -7, dy: -7)) }
-            let under = near.filter { $0.1.contains(point) }.map(\.1), over = near.filter { !$0.1.contains(point) }.map(\.0)
+            let words = taken.filter { !dots.contains($0) }
+            let under = words.filter { $0.contains(point) }, over = words.filter { !$0.contains(point) }
             var start: CGSize?
-            for step in 0...12 {
-                let part = CGFloat(step) / 12, by = CGSize(width: offset.width * part, height: offset.height * part)
+            for step in 0...24 {
+                let part = CGFloat(step) / 24, by = CGSize(width: offset.width * part, height: offset.height * part)
                 let at = CGPoint(x: point.x + by.width, y: point.y + by.height)
                 if over.contains(where: { $0.contains(at) }) { return nil }
                 if start == nil, !under.contains(where: { $0.contains(at) }) { start = by }
@@ -370,17 +371,21 @@ final class BusRenderState {
             }
             if says, aside < mostAside, view.map({ $0.contains(point) }) ?? true {
                 var offsets = BusTag.asides(bus.lineName)
-                if case .aside(let last, _) = before[bus.id] { offsets.insert(last, at: 0) }
+                if case .aside(let last, _, _) = before[bus.id] { offsets.insert(last, at: 0) }
                 let free = offsets.lazy.compactMap { offset -> (CGSize, CGSize)? in
                     let rect = BusTag.aside(bus.lineName, at: point, by: offset)
                     guard view?.contains(rect) ?? true, isFree(rect), isWhole(rect), isOffPlaces(rect), let start = start(from: point, to: offset) else { return nil }
                     return (offset, start)
                 }.first
                 if let (offset, start) = free {
-                    marks[bus.id] = .aside(by: offset, from: start)
+                    let hasDot = isFree(BusTag.dot(at: point))
+                    marks[bus.id] = .aside(by: offset, from: start, hasDot: hasDot)
                     aside += 1
                     taken.append(BusTag.aside(bus.lineName, at: point, by: offset))
-                    if start == .zero { taken.append(BusTag.dot(at: point)) }
+                    if hasDot {
+                        dots.append(BusTag.dot(at: point))
+                        taken.append(BusTag.dot(at: point))
+                    }
                     continue
                 }
             }
