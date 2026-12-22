@@ -1,0 +1,246 @@
+import Foundation
+import Testing
+@testable import Polaris
+
+/// The departures a ride offers, what each says, and the planner behind the route's page: which
+/// bus it goes for, what a tap does, and that Go starts from the same one.
+@MainActor
+struct TripPlannerTests {
+    typealias Plan = PlannedTripTests
+
+    final class Clock: @unchecked Sendable {
+        var now = PlannedTripTests.t0
+    }
+
+    // MARK: The control
+
+    private func choices(_ departures: [Departure], planned: String?, ready: Double, now: Double = 0, room: Int = 4) -> DepartureChoices {
+        let ride = Plan.bus().legs[1]
+        return DepartureChoices.make(Plan.board(departures, planned: planned), for: ride, ready: Plan.at(ready), now: Plan.at(now), room: room)
+    }
+
+    @Test func theControlStartsOneBeforeTheFirstYouCanMake() {
+        let all = [2, 4, 9, 15, 22, 30].map { Plan.departure("d\(Int($0))", at: $0) }
+        let shown = choices(all, planned: "d9", ready: 6)
+        #expect(shown.choices.map(\.id) == ["d4", "d9", "d15", "d22"])
+        #expect(shown.choices.map(\.caption) == ["too soon", "9 min", "+6 min", "+13 min"])
+        #expect(shown.choices.map(\.isYours) == [false, true, false, false])
+        #expect(shown.more == 2)
+    }
+
+    @Test func itDoesntMoveUnderYourFinger() {
+        let all = [4, 9, 15, 22, 30].map { Plan.departure("d\(Int($0))", at: $0) }
+        let before = choices(all, planned: "d9", ready: 6)
+        let after = choices(all, planned: "d15", ready: 6)
+        #expect(before.choices.map(\.id) == after.choices.map(\.id))
+        #expect(after.choices.map(\.caption) == ["too soon", "−6 min", "15 min", "+7 min"])
+        // One off the end is brought in, with the one after it.
+        #expect(choices(all, planned: "d30", ready: 6, room: 3).choices.map(\.id) == ["d15", "d22", "d30"])
+        #expect(choices(all, planned: "d22", ready: 6, room: 3).choices.map(\.id) == ["d15", "d22", "d30"])
+    }
+
+    @Test func oneThatHasGoneOrIsCancelledIsNoChoice() {
+        let all = [Plan.departure("gone", at: -3), Plan.departure("off", at: 7, cancelled: true), Plan.departure("next", at: 12)]
+        let shown = choices(all, planned: "next", ready: 6)
+        #expect(shown.choices.map(\.id) == ["off", "next"])
+        #expect(shown.choices[0].isOff && shown.choices[0].caption == "cancelled")
+    }
+
+    @Test func anotherLineIsNamedAndSpokenWhole() {
+        let ride = Plan.bus().legs[1]
+        let board = Plan.board([Plan.departure("a", at: 9), Plan.departure("b", "380", at: 12)], planned: "a")
+        let shown = DepartureChoices.make(board, for: ride, ready: Plan.at(6), now: Plan.t0, room: 4)
+        #expect(shown.choices.map(\.line) == [nil, "380"])
+        let clock = { Plan.at($0).clock }
+        #expect(DepartureChoices.spoken(shown.choices[0], ride: ride, now: Plan.t0) == "\(clock(9)), leaves in 9 min, live")
+        #expect(DepartureChoices.spoken(shown.choices[1], ride: ride, now: Plan.t0) == "\(clock(12)), 380, gets you there 3 min later, live")
+    }
+
+    @Test func theControlShowsOnlyWhatFitsWhole() {
+        // The Duo's cover, a 390 pt phone and the largest: each after the rail and the page's margins.
+        #expect(DeparturePicker.room(width: 298, segment: 58) == 4)
+        #expect(DeparturePicker.room(width: 318, segment: 58) == 4)
+        #expect(DeparturePicker.room(width: 368, segment: 58) == 5)
+        #expect(DeparturePicker.room(width: 80, segment: 58) == 1)
+    }
+
+    @Test func theFullListKeepsTheLastCoupleThatHaveGone() {
+        let all = [-20, -12, -5, 3, 9].map { Plan.departure("d\(Int($0))", at: $0) }
+        #expect(BoardSheet.listed(Plan.board(all), now: Plan.t0).map(\.id) == ["d-12", "d-5", "d3", "d9"])
+    }
+
+    // MARK: The line under it
+
+    @Test func theLineSaysWhereYourBusIsOrWhyItIsnt() {
+        let service = Plan.departure("tfl-A", at: 9)
+        func status(_ service: Departure?, lost: DeparturePick? = nil, state: RideTimes.State? = .live, ready: Double = 6, now: Double = 0) -> RideStatus? {
+            RideStatus.make(service, bus: nil, lost: lost, state: state, ready: Plan.at(ready), now: Plan.at(now), notRunningShown: false)
+        }
+        #expect(status(service) == nil, "nothing to add to the control")
+        #expect(status(service, ready: 10) == .warning("Tight: you'd have to hurry"))
+        let timetable = Departure(id: "t", line: "244", mode: .bus, headsign: "", stopName: "Stop A", stopCoordinate: Plan.stop,
+                                  scheduled: Plan.at(9), expected: Plan.at(9), isRealtime: false, isCancelled: false)
+        #expect(status(timetable, state: .loading) == .looking)
+        #expect(status(timetable, state: .unavailable) == .quiet("Live times unavailable"))
+        #expect(status(timetable, state: .noBuses) == .quiet("Timetable only, no live bus yet"))
+        // Outside London there's nothing live to miss, so nothing is said.
+        #expect(status(timetable, state: .notTfL) == nil)
+        let lost = DeparturePick(Plan.departure("tfl-Z", at: -2), byYou: true)
+        #expect(status(service, lost: lost) == .warning("The \(Plan.at(-2).clock) has gone. This is the \(Plan.at(9).clock)."))
+    }
+
+    // MARK: Which stop
+
+    @Test func theSameLetterIsTheSameStopHoweverFarApartTheSourcesPutIt() {
+        var ride = Plan.bus().legs[1]
+        var bus = Plan.departure("tfl-A", at: 9)
+        bus.stopCoordinate = Coordinate(latitude: Plan.stop.latitude + 0.0005, longitude: Plan.stop.longitude) // 56 m
+        #expect(bus.otherStop(from: ride) == nil, "no letters: near enough to be one stop")
+        (ride.platform, bus.platform) = ("E", "Stop E")
+        #expect(bus.otherStop(from: ride) == nil)
+        bus.platform = "F"
+        #expect(bus.otherStop(from: ride).map { Int($0) } == 55)
+    }
+
+    // MARK: The planner
+
+    private func planner(_ departures: [Departure], clock: Clock, planned: String? = nil) -> (TripPlanner, DepartureStore) {
+        let store = DepartureStore(clock: { clock.now }) { _ in Plan.board(departures, planned: planned) }
+        let buses = LiveBusStore(transport: { _ in throw URLError(.notConnectedToInternet) }, clock: { clock.now })
+        return (TripPlanner(departures: store, buses: buses, clock: { clock.now }), store)
+    }
+
+    @Test func aTapTakesADepartureAndTappingItsOwnChoiceHandsItBack() async throws {
+        let clock = Clock()
+        let journey = Plan.bus()
+        let ride = journey.legs[1]
+        let trains = [Plan.departure("a", at: 6, mode: .rail), Plan.departure("b", at: 12, mode: .rail), Plan.departure("c", at: 20, mode: .rail)]
+        let (planner, store) = planner(trains, clock: clock, planned: "a")
+        await store.load(ride)
+        let plan = { planner.plan(journey, leaving: .leaveNow, at: clock.now) }
+        #expect(plan().service(ride)?.id == "a")
+        planner.take(trains[1], for: ride, of: journey, leaving: .leaveNow)
+        #expect(plan().service(ride)?.id == "b")
+        #expect(Plan.minutes(plan().journey.arrival) == 26, "and the rest of the route goes with it")
+        #expect(planner.picks[ride.id]?.byYou == true)
+        planner.take(trains[0], for: ride, of: journey, leaving: .leaveNow)
+        #expect(plan().service(ride)?.id == "a")
+        #expect(planner.picks[ride.id]?.byYou == false, "its own choice: free to move on when that's gone")
+
+        // Taken, then gone: it says so, and goes for the next.
+        planner.take(trains[1], for: ride, of: journey, leaving: .leaveNow)
+        clock.now = Plan.at(14)
+        let after = plan()
+        #expect(after.lost[ride.id]?.id == "b")
+        planner.settle(after)
+        #expect(planner.lost[ride.id]?.id == "b")
+        #expect(plan().service(ride)?.id == "c")
+        planner.settle(plan())
+        #expect(planner.lost[ride.id]?.id == "b", "still said, until you tap another")
+        planner.take(trains[2], for: ride, of: journey, leaving: .leaveNow)
+        #expect(planner.lost[ride.id] == nil)
+    }
+
+    @Test func theWalkLeftCountsOnlyOnTheWay() throws {
+        let journey = Plan.bus()
+        let half = Coordinate(latitude: (Plan.home.latitude + Plan.stop.latitude) / 2, longitude: (Plan.home.longitude + Plan.stop.longitude) / 2)
+        let left = try #require(TripPlanner.walkLeft(journey, from: half))
+        #expect(abs(left - 150) < 5, "half of five minutes")
+        #expect(TripPlanner.walkLeft(journey, from: Plan.home) == nil, "all of it still to go: the plan's own")
+        #expect(TripPlanner.walkLeft(journey, from: Plan.off) == nil, "looking at it from somewhere else")
+    }
+
+    @Test func aRouteForThisEveningKeepsItsTimetable() {
+        let clock = Clock()
+        let (planner, _) = planner([], clock: clock)
+        #expect(planner.watches(Plan.bus(leaves: 20), at: clock.now).count == 1)
+        #expect(planner.watches(Plan.bus(leaves: 90), at: clock.now).isEmpty)
+        #expect(planner.liveState(Plan.bus(leaves: 90).legs[1], at: clock.now) == nil)
+    }
+
+    // MARK: The map
+
+    @Test func theMapShowsTheNextFewComingYoursAndTheOneYouTapped() {
+        func bus(_ id: String, due: Double?, waiting: Bool = false) -> BusRenderState.Bus {
+            BusRenderState.Bus(id: id, lineID: "244", lineName: "244", coordinate: Plan.stop, destination: "", dueAtStop: due.map(Plan.at), waiting: waiting)
+        }
+        let all = [bus("a", due: 1), bus("b", due: 4, waiting: true), bus("c", due: 6), bus("d", due: 9), bus("e", due: 15), bus("f", due: 22), bus("past", due: nil)]
+        #expect(BusRenderState.coming(all, yours: "e", selected: nil).map(\.id) == ["a", "c", "d", "e"])
+        #expect(BusRenderState.coming(all, yours: nil, selected: "past").map(\.id) == ["a", "c", "d", "past"])
+    }
+
+    @Test func busesStopWhenTfLStopsAnswering() {
+        let render = BusRenderState()
+        render.buses = [BusRenderState.Bus(id: "a", lineID: "244", lineName: "244", coordinate: Plan.stop, destination: "", dueAtStop: Plan.at(3), stopsAway: 2, waiting: false)]
+        render.hold(for: 150)
+        #expect(render.isStale)
+        #expect(render.buses.count == 1 && render.buses[0].dueAtStop == nil, "where it was, with no minutes")
+        render.hold(for: 400)
+        #expect(render.buses.isEmpty)
+    }
+
+    // MARK: The page and Go
+
+    private nonisolated static func route(_ line: String, letter: String = "K") -> Data {
+        Data("""
+        {"lineId":"\(line)","direction":"outbound","lineStrings":["[[[0.055,51.491],[0.065,51.491],[0.075,51.491],[0.085,51.491]]]"],
+         "stopPointSequences":[{"direction":"outbound","stopPoint":[
+           {"id":"\(line)-s0","name":"Before","lat":51.491,"lon":0.055},
+           {"id":"\(line)-s1","name":"Stop A","stopLetter":"\(letter)","lat":51.491,"lon":0.065},
+           {"id":"\(line)-s2","name":"Middle","lat":51.491,"lon":0.075},
+           {"id":"\(line)-s3","name":"Abbey Wood","lat":51.491,"lon":0.085}]}]}
+        """.utf8)
+    }
+
+    private nonisolated static func arrivals(_ buses: [(id: String, line: String, at: Double)]) -> Data {
+        let calls = buses.flatMap { bus in [("s1", 0.0), ("s3", 12.0)].map { stop, after in
+            """
+            {"vehicleId":"\(bus.id)","lineId":"\(bus.line)","lineName":"\(bus.line)","direction":"outbound","naptanId":"\(bus.line)-\(stop)",
+             "stationName":"Stop","destinationName":"Abbey Wood","expectedArrival":"\(Time.isoString(PlannedTripTests.at(bus.at + after)))"}
+            """
+        } }
+        return Data("[\(calls.joined(separator: ","))]".utf8)
+    }
+
+    /// The bus the page has said all along is the one Go starts with, off the same live answer: not
+    /// the 380 due before you could be there.
+    @Test func goStartsWithThePagesBus() async throws {
+        let clock = Clock()
+        var journey = Plan.bus()
+        journey.legs[1].alternativeLines = [Leg.AlternativeLine(line: "380", headsign: "Abbey Wood", fromName: "Stop A", start: Plan.stop, end: Plan.off)]
+        let ride = journey.legs[1]
+        let answer = Self.arrivals([("LTZ380", "380", 3), ("LTZ244", "244", 8), ("LTZ999", "244", 19)])
+        let buses = LiveBusStore(transport: { request in
+            let path = request.url?.path ?? ""
+            if path.contains("/Arrivals") { return answer }
+            guard path.contains("outbound") else { throw ProviderError.http(404) }
+            return Self.route(path.contains("/380/") ? "380" : "244")
+        }, budget: TfLRequestBudget(limit: 100), clock: { clock.now })
+        let departures = DepartureStore(clock: { clock.now }) { _ in throw URLError(.notConnectedToInternet) }
+        let planner = TripPlanner(departures: departures, buses: buses, clock: { clock.now })
+
+        #expect(planner.liveState(ride, at: clock.now) == .loading)
+        await buses.rides.refresh(planner.watches(journey, at: clock.now), appKey: nil)
+        #expect(planner.liveState(ride, at: clock.now) == .live)
+        let plan = planner.plan(journey, leaving: .leaveNow, at: clock.now)
+        #expect(plan.board(ride)?.departures.map(\.line) == ["380", "244", "244"])
+        #expect(plan.service(ride)?.id == "tfl-LTZ244")
+        #expect(Plan.minutes(plan.journey.arrival) == 22)
+        #expect(planner.bus(plan.service(ride), for: ride, at: clock.now)?.stopsAway == 0)
+
+        let query = JourneyQuery(origin: Place(name: "Home", coordinate: Plan.home), destination: Place(name: "Work", coordinate: Plan.home), time: .leaveNow)
+        let trip = LiveTrip(journey: journey, query: query, location: LocationService(), departures: departures, buses: buses,
+                            clock: { clock.now }, fix: { LiveTrip.Fix(coordinate: Plan.home, at: clock.now) }, loadBoard: { _ in },
+                            routeWalk: { _, _ in nil }, alerts: SmartTripDetectionTests.RecordingAlerts(), isOnline: { true }, picks: plan.picks)
+        #expect(trip.board(for: ride)?.planned?.id == "tfl-LTZ244")
+        #expect(trip.timeline.journey.arrival == plan.journey.arrival)
+
+        // Tapping the later one, before Go or during it, comes to the same thing.
+        let later = try #require(plan.board(ride)?.departures.last)
+        planner.take(later, for: ride, of: journey, leaving: .leaveNow)
+        #expect(planner.plan(journey, leaving: .leaveNow, at: clock.now).service(ride)?.id == "tfl-LTZ999")
+        trip.pick(later, for: ride)
+        #expect(trip.board(for: ride)?.planned?.id == "tfl-LTZ999")
+        #expect(trip.timeline.journey.arrival == planner.plan(journey, leaving: .leaveNow, at: clock.now).journey.arrival)
+    }
+}

@@ -118,10 +118,15 @@ has begun isn't told. National Rail strikes are not covered: TfL's feed doesn't 
 them.
 The home page shows each saved line's status.
 
-**Departure boards.** Every boarding stop shows the departures around yours, the
-ones that have just gone too, filtered to those that stop where you get off, with
-what each does to your arrival there ("+3 min", "−2 min") and the line's status.
-They come from Transitous's stop times (one request per board, kept for a minute).
+**A route's page** opens on when to leave and when you'll be there, with Go beside it,
+then the route as one line down the page. Each ride has the departures around yours as
+one control: how long until yours goes, what each of the others does to your arrival
+("+3 min", "−2 min") and which you can't get to in time. Tap another and the route is
+re-timed around it, later rides included; Go starts from the one you chose. For a London
+bus leaving within the half hour those are the buses TfL is following on the road, with
+how many stops away yours is, and Polaris goes for the first you can walk to, counting
+the walk you've already done. The last segment opens every departure from the stop that
+calls where you get off. The timetable comes from Transitous's stop times.
 
 **Places.** Search takes a chain or a kind of place as well as an address: "Apple
 Store" lists every one nearby with its distance and Apple's public transport time,
@@ -427,8 +432,10 @@ Every source here is free or has a free tier, run by people who ask for light us
 keeps to these limits, and changes should too:
 
 - **Transitous** (volunteer-run): one request per search, never fanned out into variants.
-  Departure boards are one stop-times request per board as it is shown, kept a minute;
-  during Go only the next ride's board refreshes, once a minute, and on Android the board of
+  Departure boards are one stop-times request per board as it is shown, kept a minute.
+  Before Go only one board refreshes while a route is on screen, at most once a minute: the
+  next ride's once it leaves within 45 minutes, or the one whose departures are open.
+  During Go only the next ride's board refreshes, once a minute, and on Android the board of
   the ride you are on too, for as long as you're on it, so a train held on the way is seen. What's leaving near you is one
   stop-times request within 400 m, only once location is allowed, kept a minute (and until you
   move 150 m); Refresh asks again. A descriptive User-Agent
@@ -439,7 +446,8 @@ keeps to these limits, and changes should too:
   for what is on screen, MapLibre's default cache, no offline downloads or prefetching, and
   the app's User-Agent on every request. Its credit is always visible on the map.
 - **TfL**: network status is two requests per search, kept three minutes. Live buses are one
-  arrivals request every 30 seconds while a bus line is on the map, and each line's route
+  arrivals request every 30 seconds for all the lines on show (a route's bus rides leaving
+  within 35 minutes, and the map), shared between them, and each line's route
   once per launch. The alerts server asks TfL only while someone is inside their travel
   times: one line-status and one station-disruptions request per two-minute run, cached a
   minute, plus planned works and a four-week look ahead for strikes once an evening (the

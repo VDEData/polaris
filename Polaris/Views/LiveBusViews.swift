@@ -163,12 +163,15 @@ struct LiveBusMarkersLayer: MapContent {
     var yours: String?
     var selected: String?
     var allowAmbientPulse: Bool = false
+    /// Planning a route: only the buses still coming to its stop.
+    var onlyComing = false
     var scene: MapScene
     var onSelectBus: (BusRenderState.Bus) -> Void
 
     var body: some MapContent {
-        let pulseBuses = allowAmbientPulse && render.buses.count <= 6
-        ForEach(render.buses) { bus in
+        let buses = onlyComing ? BusRenderState.coming(render.buses, yours: yours, selected: selected) : render.buses
+        let pulseBuses = allowAmbientPulse && !render.isStale && buses.count <= 6
+        ForEach(buses) { bus in
             Annotation("", coordinate: bus.coordinate.clLocation, anchor: .center) {
                 BusMarker(
                     bus: bus,
@@ -179,6 +182,7 @@ struct LiveBusMarkersLayer: MapContent {
                     scene: scene,
                     onTap: { onSelectBus(bus) }
                 )
+                .opacity(render.isStale ? 0.5 : 1)
             }
             .annotationTitles(.hidden)
         }

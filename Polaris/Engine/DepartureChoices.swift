@@ -1,0 +1,148 @@
+import Foundation
+
+/// The few departures a ride's row offers, around yours, and what each would mean.
+struct DepartureChoices: Equatable, Sendable {
+    struct Choice: Identifiable, Equatable, Sendable {
+        var departure: Departure
+        /// The one the route is going for.
+        var isYours: Bool
+        /// Under the time: how long until yours goes, or what another does to when you get off.
+        var caption: String
+        /// You can't be at the stop by then.
+        var isTooSoon = false
+        /// Its line, where it isn't the ride's.
+        var line: String?
+
+        var id: String { departure.id }
+        /// Struck through: cancelled, or on a line with no service.
+        var isOff: Bool { departure.isCancelled || departure.notRunning != nil }
+    }
+
+    var choices: [Choice] = []
+    /// How many more there are on the full list.
+    var more = 0
+
+    var yours: Choice? { choices.first(where: \.isYours) }
+
+    /// - Parameters:
+    ///   - ready: when you can be at the stop at the soonest.
+    ///   - room: how many fit.
+    static func make(_ board: DepartureBoard?, for ride: Leg, ready: Date, now: Date, room: Int) -> DepartureChoices {
+        guard let board else { return DepartureChoices() }
+        // Gone ones are no choice; yours stays until the route moves on from it.
+        let open = board.departures.filter { !$0.hasGone(at: now) || $0.id == board.plannedID }
+        guard !open.isEmpty, room > 0 else { return DepartureChoices() }
+        // From the one before the first you can make, so there's one to run for. It doesn't move when
+        // you tap: what you tapped stays under your finger.
+        let first = open.firstIndex { !$0.isCancelled && $0.expected >= ready.addingTimeInterval(-PlannedTrip.hurry) } ?? open.count - 1
+        var start = max(0, first - 1)
+        if let yours = open.firstIndex(where: { $0.id == board.plannedID }) {
+            if yours < start { start = yours }
+            // With one after it, to see what missing it costs.
+            if yours > start + room - 1 { start = yours - room + (yours < open.count - 1 && room > 1 ? 2 : 1) }
+        }
+        start = max(0, min(start, open.count - room))
+        let shown = open[start..<min(open.count, start + room)]
+        return DepartureChoices(choices: shown.map { departure in
+            choice(departure, on: board, for: ride, ready: ready, now: now)
+        }, more: open.count - shown.count)
+    }
+
+    static func choice(_ departure: Departure, on board: DepartureBoard, for ride: Leg, ready: Date, now: Date) -> Choice {
+        let yours = departure.id == board.plannedID
+        let tooSoon = !yours && departure.expected < ready.addingTimeInterval(-PlannedTrip.hurry)
+        let caption: String = if departure.notRunning != nil {
+            "not running"
+        } else if departure.isCancelled {
+            "cancelled"
+        } else if departure.reportedClosed != nil {
+            "may not run"
+        } else if yours {
+            wait(until: departure.expected, now: now)
+        } else if tooSoon {
+            "too soon"
+        } else {
+            change(board.arrivalDifference(departure) ?? departure.expected.timeIntervalSince(ride.departure))
+        }
+        let line = ride.line.flatMap { Journey.normalise($0) == Journey.normalise(departure.line) ? nil : LinePill.shortName(departure.line) }
+        return Choice(departure: departure, isYours: yours, caption: caption, isTooSoon: tooSoon, line: line)
+    }
+
+    /// "6 min", "now"; past an hour the time above says enough.
+    static func wait(until date: Date, now: Date) -> String {
+        let minutes = Int((date.timeIntervalSince(now) / 60).rounded(.down))
+        return minutes < 1 ? "now" : minutes < 60 ? "\(minutes) min" : "yours"
+    }
+
+    /// What another departure does to when you get off: "+3 min", "−6 min", "same".
+    static func change(_ seconds: TimeInterval) -> String {
+        abs(seconds) < 30 ? "same" : seconds.signedMinutesText
+    }
+
+    /// A choice in words, for VoiceOver.
+    static func spoken(_ choice: Choice, ride: Leg, now: Date) -> String {
+        var parts = [choice.departure.expected.clock]
+        if let line = choice.line { parts.append(line) }
+        if choice.isOff || choice.departure.reportedClosed != nil || choice.isTooSoon {
+            parts.append(choice.isTooSoon ? "leaves before you can get there" : choice.caption)
+        } else if choice.isYours {
+            parts.append(choice.caption == "now" ? "leaving now" : choice.caption == "yours" ? "yours" : "leaves in \(choice.caption)")
+        } else if choice.caption == "same" {
+            parts.append("gets you there at the same time")
+        } else {
+            let later = !choice.caption.hasPrefix("−")
+            let amount = choice.caption.drop { $0 == "+" || $0 == "−" }
+            parts.append(choice.caption == "same time" ? "gets you there at the same time" : "gets you there \(amount) \(later ? "later" : "sooner")")
+        }
+        if choice.departure.isRealtime, !choice.isOff { parts.append("live") }
+        return parts.joined(separator: ", ")
+    }
+}
+
+/// One line about the departure a ride is going for: where the bus is, whether the train is on
+/// time, or why it isn't the one you chose.
+enum RideStatus: Equatable, Sendable {
+    case live(String)
+    case late(String)
+    case warning(String)
+    case quiet(String)
+    case looking
+
+    /// - Parameters:
+    ///   - bus: yours, on the road.
+    ///   - lost: the one you tapped, gone since.
+    ///   - state: what TfL can say about a bus ride's buses.
+    ///   - notRunningShown: the page has already said why the ride has no service.
+    static func make(_ service: Departure?, bus: BusSnapshot.Approach?, lost: DeparturePick?, state: RideTimes.State?,
+                     ready: Date, now: Date, notRunningShown: Bool) -> RideStatus? {
+        if let service {
+            if let reason = service.notRunning { return notRunningShown ? nil : .warning("The \(service.scheduled.clock) isn't running. \(reason)") }
+            if let checked = service.reportedClosed {
+                return .warning("TfL said at \(checked.clock) that the \(service.scheduled.clock) wasn't running. Check before you go.")
+            }
+            if service.isCancelled { return .warning("The \(service.scheduled.clock) is cancelled.") }
+        }
+        if let lost {
+            let went = lost.time < now ? "The \(lost.time.clock) has gone." : "The \(lost.time.clock) isn't coming."
+            return .warning(service.map { "\(went) This is the \($0.expected.clock)." } ?? went)
+        }
+        guard let service else { return nil }
+        // Leaving before you can walk there: worth hurrying for, or not.
+        let tight = service.expected < ready
+        if let bus {
+            let place = LiveBusSummary.stopsAway(bus)
+            return .live(tight ? "Tight: hurry for this one. \(place)" : place)
+        }
+        if tight { return .warning("Tight: you'd have to hurry") }
+        if service.isLate { return .late("\(Int((service.delay / 60).rounded())) min late") }
+        switch state {
+        case .loading: return .looking
+        case .unavailable: return .quiet("Live times unavailable")
+        // Due inside the half hour TfL looks ahead, and it isn't following one: worth knowing.
+        case .live where !service.isTracked && service.mode == .bus && service.expected < now.addingTimeInterval(DepartureBoard.liveCover),
+             .noBuses where service.expected < now.addingTimeInterval(DepartureBoard.liveCover):
+            return .quiet("Timetable only, no live bus yet")
+        default: return service.isRealtime && !service.isTracked && service.mode != .bus ? .live("On time") : nil
+        }
+    }
+}

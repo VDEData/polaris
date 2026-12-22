@@ -13,9 +13,11 @@ final class RideTimes {
         /// TfL is following buses for the ride.
         case live
         /// TfL answered, and has none coming.
-        case none
+        case noBuses
         /// TfL couldn't be asked, or its last answer is too old to go by.
         case unavailable
+        /// Not a line, or not a stop, TfL runs buses from: there is nothing live to miss.
+        case notTfL
     }
 
     private struct Key: Hashable {
@@ -30,6 +32,8 @@ final class RideTimes {
     /// Rides TfL couldn't be asked about the last time.
     private var failed: Set<Key> = []
     private var loading: Set<Key> = []
+    /// Rides whose lines TfL answered it has no route for.
+    private var elsewhere: Set<Key> = []
     @ObservationIgnored private let feed: TfLBusFeed
     @ObservationIgnored private let clock: @Sendable () -> Date
     @ObservationIgnored private let sleeper: @Sendable (TimeInterval) async -> Void
@@ -48,9 +52,11 @@ final class RideTimes {
     func state(_ watch: BusWatch, at now: Date) -> State {
         let key = Key(watch)
         if let snapshot = snapshot(watch), snapshot.isFresh(at: now), !snapshot.lines.isEmpty {
-            return snapshot.approaching(at: now).isEmpty ? .none : .live
+            return snapshot.approaching(at: now).isEmpty ? .noBuses : .live
         }
-        return failed.contains(key) ? .unavailable : loading.contains(key) ? .loading : .unavailable
+        if elsewhere.contains(key) { return .notTfL }
+        // Nothing asked yet is on its way, not missing.
+        return failed.contains(key) ? .unavailable : loading.contains(key) || snapshot(watch) == nil ? .loading : .unavailable
     }
 
     /// Keeps these rides' times fresh until cancelled.
@@ -90,6 +96,10 @@ final class RideTimes {
         }
         await early
         guard !Task.isCancelled else { return }
+        for watch in watches {
+            let answered = (snapshot(watch)?.lines.isEmpty ?? true) && watch.allLines.allSatisfy { feed.knowsRoute($0.lineID) }
+            if answered { elsewhere.insert(Key(watch)) } else { elsewhere.remove(Key(watch)) }
+        }
         // Only lines TfL has a route for: one it doesn't know makes it refuse them all.
         await ask(unique(watches.flatMap { watch in watch.allLines.map(\.lineID).filter { snapshot(watch)?.lines[$0] != nil } }),
                   for: watches, appKey: appKey, final: true)

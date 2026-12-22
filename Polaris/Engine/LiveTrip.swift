@@ -391,6 +391,14 @@ final class LiveTrip {
         return buses.board(for: ride, timetable: timetable, pick: pick, at: now) ?? timetable?.going(for: pick)
     }
 
+    /// Takes another departure for a ride still to come, as you do on the route's page before Go.
+    func pick(_ departure: Departure, for ride: Leg) {
+        guard journey.legs.contains(where: { $0.id == ride.id }), !(leg.id == ride.id && boarded) else { return }
+        picks[ride.id] = DeparturePick(departure, byYou: true)
+        now = clock()
+        refresh()
+    }
+
     /// When the ride you're walking to leaves: the departure the timeline has you catching.
     var nextRideDeparture: Date? {
         guard nextRide != nil else { return nil }

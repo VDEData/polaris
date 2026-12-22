@@ -166,10 +166,29 @@ final class BusRenderState {
     var polylines: [RouteOverlay] = []
     /// Updated on the 2-second UI cadence for minute countdown labels on markers.
     var labelNow: Date = .now
+    /// TfL hasn't answered for a while: these are where the buses last were, not where they are.
+    var isStale = false
+
+    /// While a route is being planned, the buses that matter: the next few coming to your stop, the
+    /// one you're going for, and one you've tapped. Not the ones already past it.
+    static func coming(_ buses: [Bus], yours: String?, selected: String?) -> [Bus] {
+        let next = Set(buses.lazy.filter { $0.dueAtStop != nil && !$0.waiting }.prefix(3).map(\.id))
+        return buses.filter { next.contains($0.id) || $0.id == yours || $0.id == selected }
+    }
 
     func clear() {
         buses = []
         polylines = []
+        isStale = false
+    }
+
+    /// Too long without an answer to go on moving: they stop where they were, without their
+    /// minutes, and after a few minutes more they go.
+    func hold(for age: TimeInterval) {
+        guard age < 5 * 60 else { return buses = [] }
+        guard !isStale else { return }
+        isStale = true
+        buses = buses.map { var bus = $0; bus.dueAtStop = nil; bus.stopsAway = nil; return bus }
     }
 }
 
@@ -1159,13 +1178,23 @@ final class LiveBusStore {
             if self.watch == watch { render.buses = [] }
             return
         }
+        let age = lastObservedAt.map { tick.timeIntervalSince($0) } ?? 0
+        guard age <= Self.maxFreshness else { return render.hold(for: age) }
+        render.isStale = false
+        // Due since TfL's last answer, by our clock alone: at the stop until TfL says it has left.
+        let placedAt = max(lastObservedAt ?? tick, tick.addingTimeInterval(-TripTimeline.catchGrace))
         var rendered: [BusRenderState.Bus] = []
         var seen = Set<String>()
         let multi = watch.isMultiLine
 
         for item in watch.allLines {
             guard let entry = resolvedLines[item.lineID] else { continue }
-            let rawAll = TfLBuses.buses(on: entry.route, from: predictions, at: tick, observedAt: lastObservedAt)
+            let boardingID = entry.route.stops[entry.stopIndex].id
+            let held = placedAt >= tick ? [:] : Dictionary(
+                TfLBuses.buses(on: entry.route, from: predictions, at: placedAt, observedAt: lastObservedAt)
+                    .filter { $0.nextStop <= entry.stopIndex && $0.due[boardingID].map { $0 <= tick } ?? false }
+                    .map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+            let rawAll = TfLBuses.buses(on: entry.route, from: predictions, at: tick, observedAt: lastObservedAt).map { held[$0.id] ?? $0 }
             // On multi-bus journey watches, show buses approaching your stop (or currently on your leg
             // / selected) so distant buses miles past your destination don't clutter the map.
             let candidate = multi
@@ -1173,12 +1202,11 @@ final class LiveBusStore {
                 : rawAll
             let raw = Self.filterDrawn(candidate, on: entry.route, at: tick, selectedID: selectedVehicleID)
             let routeKey = "\(item.lineID)|\(entry.route.direction)"
-            let stopID = entry.route.stops[entry.stopIndex].id
             let color = item.color ?? LineColors.color(line: item.lineName, mode: .bus)
 
             for rawBus in raw where seen.insert(rawBus.id).inserted {
                 let bus = motion.smooth(rawBus, on: entry.route, routeKey: routeKey, at: tick)
-                let due: Date? = if bus.nextStop <= entry.stopIndex, let d = bus.due[stopID], d > tick.addingTimeInterval(-20) {
+                let due: Date? = if bus.nextStop <= entry.stopIndex, let d = bus.due[boardingID], d > tick.addingTimeInterval(-TripTimeline.catchGrace) {
                     d
                 } else {
                     nil
@@ -1203,6 +1231,9 @@ final class LiveBusStore {
             render.buses = []
             return
         }
+        let age = lastObservedAt.map { tick.timeIntervalSince($0) } ?? 0
+        guard age <= Self.maxFreshness else { return render.hold(for: age) }
+        render.isStale = false
         let busRed = LineColors.color(line: nil, mode: .bus)
         let arrivalsByVehicle = Dictionary(grouping: stopArrivals, by: \.vehicleID)
         var rendered: [BusRenderState.Bus] = []

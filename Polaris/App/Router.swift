@@ -6,7 +6,8 @@ import SwiftUI
 enum Page: Hashable {
     case results(JourneyQuery)
     case journey(Journey, JourneyQuery)
-    case board(Leg)
+    /// Every departure for one ride of a route.
+    case board(Leg, of: Journey, leaving: TimeMode)
     case line(NearbyLine)
     case busStop(BusStop, initialLine: String? = nil)
 }
@@ -323,6 +324,8 @@ final class MapScene {
     private(set) var focusedLeg: UUID?
     /// The bus line drawn live, if any (Go's own ride wins over this).
     private(set) var busWatch: BusWatch?
+    /// The bus a route is going for, by its registration: ringed among the others.
+    private(set) var yourBus: String?
     /// The bus stop pressed on the map, showing live buses across its routes.
     private(set) var busStopWatch: BusStopWatch?
     /// Places a search turned up, pinned while the search is a page beside the map.
@@ -357,25 +360,45 @@ final class MapScene {
     }
 
     func showJourney(_ journey: Journey, to destination: Place) {
+        // Back from one of its own pages (its departures): the map stays as it was, buses and all.
+        if case .journey(let shown, _) = content, shown.id == journey.id, busStopWatch == nil {
+            if let routeFrame { frame(routeFrame) }
+            return
+        }
         content = .journey(journey, destination: destination)
+        yourBus = nil
         focusedLeg = nil
         busWatch = nil
         busStopWatch = nil
-        frame(journey.legs.flatMap(\.path))
+        let route = journey.legs.flatMap(\.path)
+        routeFrame = route
+        frame(route)
     }
+
+    /// What a route's page last put in view: all of it, or the leg picked out.
+    private var routeFrame: [Coordinate]?
 
     func focus(_ leg: Leg, extraBusLines: [Leg.AlternativeLine] = []) {
         focusedLeg = leg.id
         busStopWatch = nil
-        busWatch = BusWatch(leg: leg, extraLines: extraBusLines)
+        // Picking out a walk or a train leaves the buses you're waiting for on the map.
+        if let watch = BusWatch(leg: leg, extraLines: extraBusLines) { busWatch = watch }
+        routeFrame = leg.path
         frame(leg.path)
     }
 
-    /// A ride's boarding stop, with its buses coming in.
-    func showBoarding(_ leg: Leg, extraBusLines: [Leg.AlternativeLine] = []) {
+    /// The bus ride a route's page is following, and the bus it's going for. The camera stays put.
+    func watch(_ watch: BusWatch?, yours: String?) {
+        guard isJourney, busStopWatch == nil else { return }
+        if busWatch != watch { busWatch = watch }
+        if yourBus != yours { yourBus = yours }
+    }
+
+    /// A ride's boarding stop, with its buses coming in. Which buses is up to the page (`watch`).
+    func showBoarding(_ leg: Leg) {
         busStopWatch = nil
-        busWatch = BusWatch(leg: leg, extraLines: extraBusLines)
-        if let start = leg.start { frame([start], margin: busWatch == nil ? 250 : 700) }
+        if leg.mode == .bus { focusedLeg = leg.id }
+        if let start = leg.start { frame([start], metres: leg.mode == .bus ? 550 : 300) }
     }
 
     /// A stop near you and one line leaving it, live where it's a London bus.
@@ -384,7 +407,7 @@ final class MapScene {
         focusedLeg = nil
         busStopWatch = nil
         busWatch = BusWatch(nearby: line)
-        frame([line.stopCoordinate], margin: busWatch == nil ? 250 : 700)
+        frame([line.stopCoordinate], metres: busWatch == nil ? 300 : 550)
     }
 
     /// A bus stop pressed on the map: clears surrounding stops so the pressed stop, its approach
@@ -394,7 +417,7 @@ final class MapScene {
         focusedLeg = nil
         busWatch = nil
         busStopWatch = BusStopWatch(stop: stop, selectedLineID: selectedLine)
-        frame([stop.coordinate], margin: 180 * MKMapPointsPerMeterAtLatitude(stop.coordinate.latitude))
+        frame([stop.coordinate], metres: 180)
     }
 
     /// Filters the open bus stop to one line (or nil for all lines) without resetting the map framing.
@@ -407,7 +430,7 @@ final class MapScene {
     /// Gently zooms in to street scale (~900 m across) when the user turns bus stops on while
     /// zoomed far out, so surrounding stops appear immediately.
     func zoomToStreet(around center: Coordinate) {
-        frame([center], margin: 450 * MKMapPointsPerMeterAtLatitude(center.latitude))
+        frame([center], metres: 450)
     }
 
     /// Follow you, turning with you while walking, or north-up while riding/waiting so a turning
@@ -485,6 +508,13 @@ final class MapScene {
     }
 
     func clearPins() { pins = [] }
+
+    /// With this many metres round them: `margin` is in the map's own points, nearly eleven to a
+    /// metre in London.
+    func frame(_ coordinates: [Coordinate], metres: Double) {
+        guard let first = coordinates.first else { return }
+        frame(coordinates, margin: metres * MKMapPointsPerMeterAtLatitude(first.latitude))
+    }
 
     func frame(_ coordinates: [Coordinate], margin: Double = 250) {
         guard !coordinates.isEmpty else { return }
