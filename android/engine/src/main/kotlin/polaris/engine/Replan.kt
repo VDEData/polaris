@@ -52,15 +52,25 @@ object Replan {
         data class Cancelled(val leg: Int) : Reason { override val key get() = "cancelled.$leg" }
         /** "Find a faster way", tapped. */
         data object Asked : Reason { override val key get() = "asked" }
+        /** "Find a way from here", tapped after riding past the stop. */
+        data class Overshot(val leg: Int) : Reason { override val key get() = "overshot.$leg" }
+
+        /** Asked for by hand: it skips the same-reason rule, and always gets an answer in words. */
+        val isManual: Boolean get() = this == Asked || this is Overshot
     }
 
-    /** The rides still ahead as the timeline has them, and whether that's a guess. */
+    /** The arrival counts as changed in steps this long, so a long delay on the same train is an event and a wobble isn't. */
+    const val arrivalStep = 3 * 60L
+    /** The name of a stop that is just where you are, for the planners. */
+    const val HERE = "where you are"
+
+    /** The rides still ahead as the timeline has them, whether that's a guess, and about when you'd get there. */
     fun fingerprint(timeline: TripTimeline, current: Int): List<String> =
         timeline.steps.indices.drop(current).mapNotNull { index ->
             if (!timeline.journey.legs[index].mode.isTransit) return@mapNotNull null
             val step = timeline.steps[index]
             "$index:${step.service?.id ?: "-"}:${step.isEstimate}"
-        }
+        } + "arrive ${Math.floorDiv(timeline.arrival.epochSecond, arrivalStep)}"
 
     /** The first reason worth a re-plan, if any. [plan] is the journey as found; [board] gives the boards as loaded. */
     fun reason(plan: Journey, timeline: TripTimeline, log: TripLog, current: Int, missedRide: Boolean, board: (Leg) -> DepartureBoard?): Reason? {
@@ -184,6 +194,17 @@ object Replan {
         return Offer(best.journey, origin, best.sooner)
     }
 
+    /**
+     * The way on after riding past the stop: the soonest there of [candidates] that can be caught and
+     * isn't disrupted. However much later than the trip was going: there's no way on it any more.
+     */
+    fun recoveryOffer(timeline: TripTimeline, origin: Origin, candidates: List<Journey>): Offer? {
+        val best = candidates.filter { candidate ->
+            candidate.departure >= origin.time.plusSeconds(-60.0) && !candidate.hasDisruption && candidate.notices.none { it.severity >= ruledOutBy }
+        }.minWithOrNull(compareBy({ it.arrival }, { it.changes })) ?: return null
+        return Offer(best, origin, timeline.arrival since best.arrival)
+    }
+
     /** The trip with the offer taken: the legs before its stop as they went (same ids), then the new way. Keeps the journey's id. */
     fun splice(timeline: TripTimeline, plan: Journey, offer: Offer): Journey {
         val legs = timeline.journey.legs.take(offer.origin.resumeAt) + offer.journey.legs
@@ -212,15 +233,22 @@ object Replan {
         val mayUseGoogle: Boolean get() = googleRequests < googlePerTrip
 
         /**
-         * Whether to ask now for this reason. "Find a faster way" skips the same-reason rule and
+         * Whether to ask now for this reason. One asked for by hand skips the same-reason rule and
          * the failure cap but not the trip's cap or the spacing. A clock stepped backwards counts
          * as past the spacing, never as hours of waiting.
          */
         fun mayAsk(reason: Reason, now: Instant): Boolean {
-            if (sends >= searchesPerTrip || (reason != Reason.Asked && failures >= failuresPerTrip)) return false
+            if (sends >= searchesPerTrip || (!reason.isManual && failures >= failuresPerTrip)) return false
             lastAsked?.let { val gone = now since it; if (gone >= 0 && gone < spacing) return false }
-            return reason == Reason.Asked || reason.key !in settled
+            return reason.isManual || reason.key !in settled
         }
+
+        /** Going back a step gives nothing back: the searches sent since stay sent. */
+        fun counting(newer: Watch) = copy(
+            searches = max(searches, newer.searches), failures = max(failures, newer.failures),
+            googleRequests = max(googleRequests, newer.googleRequests),
+            lastAsked = listOfNotNull(lastAsked, newer.lastAsked).maxOrNull(),
+        )
 
         /** A search went out. With no answer the reason stays open, to try once more at the next event. */
         fun asked(reason: Reason, now: Instant, usedGoogle: Boolean, answered: Boolean) = copy(
@@ -272,6 +300,7 @@ object Replan {
             is Reason.LostConnection, is Reason.Missed -> ReplanMessage.Than.ThisWay(timeline.arrival)
             is Reason.Cancelled -> ReplanMessage.Than.Cancelled(ride(timeline.journey.legs[reason.leg]))
             Reason.Asked -> ReplanMessage.Than.Nothing
+            is Reason.Overshot -> ReplanMessage.Than.Lost
         }
         val rides = offer.journey.transitLegs
         return ReplanMessage.Faster(
@@ -307,6 +336,12 @@ sealed interface ReplanMessage {
     data class NothingBetter(val origin: String, val arrival: Instant) : ReplanMessage
     /** A faster way tapped once it can't be taken any more. */
     data object OfferGone : ReplanMessage
+    /** Asked again by hand while a search is still out. */
+    data object StillLooking : ReplanMessage
+    /** Asked by hand past what a trip may ask: [spent] its [Replan.searchesPerTrip] searches, or only too soon after the last. */
+    data class NoMoreSearches(val spent: Boolean) : ReplanMessage
+    /** Asked from where you are after riding past the stop, and nothing came back that could be caught. */
+    data object NoWayFromHere : ReplanMessage
 
     /** What the faster way is faster than. */
     sealed interface Than {
@@ -314,6 +349,8 @@ sealed interface ReplanMessage {
         data class ThisWay(val arrival: Instant) : Than
         data class Cancelled(val line: String) : Than
         data object Nothing : Than
+        /** Not faster than anything: you rode past your stop, and this is the way on from where you are. */
+        data object Lost : Than
     }
 }
 

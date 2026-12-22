@@ -126,6 +126,9 @@ internal class RecordedAlerts : TripAlertScheduling {
     override fun schedule(alerts: List<TripAlert>) { pending = alerts; schedules += 1 }
     override fun cancel() { pending = emptyList() }
     override fun offer(message: ReplanMessage?) { offered = message }
+    /** The ones shown at once, in order. */
+    val immediate = mutableListOf<TripAlert>()
+    override fun notifyNow(alert: TripAlert) { immediate += alert }
     fun time(id: String): Instant? = pending.firstOrNull { it.id == id }?.date
     fun kind(id: String): TripAlert.Kind? = pending.firstOrNull { it.id == id }?.kind
 }
@@ -155,8 +158,11 @@ internal class Drive(
     saved: SavedTrip? = null,
     savedFix: LiveTrip.Fix? = null,
     val store: TripStore? = null,
+    live: LiveRides = LiveRides.None,
 ) {
     var clock: Instant = start
+    /** Whether the phone lets Go see where you are. */
+    var locationAllowed = true
     var fix: LiveTrip.Fix? = savedFix ?: fix?.let { LiveTrip.Fix(it, start) }
     var boards: MutableMap<String, DepartureBoard> = boards.toMutableMap()
     val alerts = RecordedAlerts()
@@ -178,6 +184,7 @@ internal class Drive(
             journey = saved?.journey ?: journey, query = saved?.query ?: query, scope = scope,
             clock = { clock }, fixSource = { this.fix }, timetable = { this.boards[it.id] }, loadBoard = { loaded += it.id; onLoad(it) },
             alerts = alerts, search = search, isOnline = { online }, presenter = presenter, store = store, saved = saved,
+            live = live, locationAllowed = { locationAllowed },
         )
     }
 

@@ -414,11 +414,23 @@ data class TripLog(
         /** Further than this from any departure on the board, the moment itself stands in. */
         const val snapWindow = 5 * 60.0
 
-        /** The departure you got on at [at]: the one nearest that moment, one just left counting as nearer than one to come. */
-        fun departure(at: Instant, board: DepartureBoard?): Departure? {
-            board ?: return null
-            val distance = { d: Departure -> val gap = d.expected since at; if (gap > 0) gap * 1.5 else -gap }
-            val nearest = board.departures.filter { !it.isCancelled }.minByOrNull(distance) ?: return null
+        /** The departure you got on at [at], off its board. */
+        fun departure(at: Instant, board: DepartureBoard?): Departure? = board?.let { departure(at, it.departures) }
+
+        /**
+         * The departure you got on at [at], among [departures]: the one nearest that moment. Go hears
+         * it once you're aboard, so one just left counts as nearer than one to come. One that left
+         * before [notBefore] can't be it: you were at the stop, or said you missed it, after it had
+         * gone. When two leave together, the one on [line], the line you were told to take.
+         */
+        fun departure(at: Instant, departures: List<Departure>, notBefore: Instant? = null, line: String? = null): Departure? {
+            val wanted = line?.let(Journey::normalise)
+            val distance = { d: Departure ->
+                val gap = d.expected since at
+                (if (gap > 0) gap * 1.5 else -gap) + if (wanted == null || Journey.normalise(d.line) == wanted) 0.0 else 20.0
+            }
+            val nearest = departures.filter { !it.isCancelled && (notBefore == null || it.expected.plusSeconds(30.0) >= notBefore) }
+                .minByOrNull(distance) ?: return null
             return if (distance(nearest) <= snapWindow) nearest else null
         }
     }
@@ -426,7 +438,9 @@ data class TripLog(
 
 /**
  * The journey as it's really going: every leg re-timed from what you've done ([TripLog]) and what
- * the departure boards already held say, through to the arrival.
+ * the departure boards already held say, through to the arrival. A ride you're on runs from the
+ * departure you got on; one ahead is the planned departure until it has gone, then the soonest one
+ * there you can still catch, and a guess past what the boards know.
  */
 data class TripTimeline(
     /** The plan with each leg's times replaced by the re-timed ones (same legs, same ids). */
@@ -451,16 +465,24 @@ data class TripTimeline(
         const val changeMargin = 60.0
         /** Within this of the plan, you're on it: keep the planned departure. */
         const val onPlan = 60.0
+        /** A departure can still be caught until this long after its time (doors closing, a board a little behind). After that, it's the next one. */
+        const val catchGrace = 60.0
+
+        /** The time itself on a whole minute, else the next whole minute. */
+        fun nextMinute(time: Instant): Instant = Instant.ofEpochMilli(-Math.floorDiv(-time.toEpochMilli(), 60_000L) * 60_000L)
 
         /** The timeline before anything has happened. */
         fun plan(journey: Journey) = TripTimeline(journey, journey.legs.map { Step(it.departure, it.arrival) })
 
+        /**
+         * [current] is the leg you're on, [liveArrival] when the ride you're on gets in where
+         * something better than its departure says, and [walkLeft] the seconds of walking left, from a fix.
+         */
         fun make(
             plan: Journey,
             log: TripLog,
             current: Int,
             now: Instant,
-            seenAtStop: Instant? = null,
             liveArrival: Instant? = null,
             walkLeft: Double? = null,
             board: (Leg) -> DepartureBoard?,
@@ -473,7 +495,7 @@ data class TripTimeline(
                     // Walking to it with a fix: counted from the walk's end plus the platform time, as
                     // the will-you-make-it check counts it, so the two never disagree about a train.
                     val platform = if (walkLeft != null && index == current + 1 && !plan.legs[current].mode.isTransit) Connection.platformTime(leg.mode) else null
-                    step = ride(plan, index, log, current, now, ready, seenAtStop, if (index == current) liveArrival else null, board, platform)
+                    step = ride(plan, index, log, current, now, ready, if (index == current) liveArrival else null, board, platform)
                     // Still aboard after it was due: the rest waits on it.
                     ready = if (index == current && log.boardings[index] != null && log.ended[index] == null) maxOf(step.arrival, now) else step.arrival
                 } else {
@@ -505,7 +527,6 @@ data class TripTimeline(
             current: Int,
             now: Instant,
             ready: Instant?,
-            seenAtStop: Instant?,
             liveArrival: Instant?,
             board: (Leg) -> DepartureBoard?,
             platform: Double? = null,
@@ -527,30 +548,34 @@ data class TripTimeline(
             // Whatever leaves from `from` and gets there first.
             val soonest = { from: Instant ->
                 running.filter { it.expected >= from }
-                    .minWithOrNull(compareBy<Departure>({ it.arrivalThere ?: it.expected }, { it.expected }))
+                    .minWithOrNull(compareBy<Departure>({ it.arrivalThere ?: it.expected.plusSeconds(leg.duration) }, { it.expected }))
                     ?.let(timed)
             }
-            // Nothing known leaves late enough: at least as late as the board reaches.
+            // Nothing known leaves late enough: at least as late as the board reaches. A guess, so to
+            // the next whole minute: it moves once a minute while you wait with no board, not with
+            // every look at the clock (each one a new notification).
             val beyond = { from: Instant ->
                 val boardEnds = if (known == null) from else leg.departure.plusSeconds((DepartureProvider.BOARD_SPAN_SECONDS - DepartureProvider.BOARD_LEAD_SECONDS).toDouble())
-                val departure = maxOf(from, boardEnds)
+                val departure = nextMinute(maxOf(from, boardEnds))
                 Step(departure, departure.plusSeconds(leg.duration), isEstimate = true)
             }
             val plannedCancelled = known?.plannedId != null && planned == null
+            val plannedGone = plannedCancelled || now > asPlanned.departure.plusSeconds(catchGrace)
 
             var step: Step
             if (index < current) {
                 // Passed without a word: as planned.
                 step = asPlanned
-            } else if (index == current || (index == current + 1 && current == 0 && !plan.legs[current].mode.isTransit)) {
+            } else if (index == current) {
+                // The ride you're at and not on (no tap, not seen riding): the planned one until it has
+                // gone, then the next you can still catch. Never one that has left: Go doesn't know
+                // you're on it, so it can't promise the arrival it gives.
+                step = if (plannedGone) soonest(now.plusSeconds(-catchGrace)) ?: beyond(now) else asPlanned
+            } else if (index == current + 1 && current == 0 && !plan.legs[current].mode.isTransit) {
+                // Walking to it from the start, setting off when you like: the planned one until it has
+                // gone, then the next you'll reach. You get on an earlier one by saying so.
                 val reach = maxOf(now, ready?.plusSeconds(platform ?: 0.0) ?: now)
-                step = when {
-                    index == current && seenAtStop != null && seenAtStop > asPlanned.departure.plusSeconds(60.0) ->
-                        soonest(seenAtStop.plusSeconds(-30.0)) ?: beyond(seenAtStop)
-                    index > current && now > asPlanned.departure.plusSeconds(60.0) -> soonest(reach) ?: beyond(reach)
-                    plannedCancelled -> soonest(reach) ?: beyond(reach)
-                    else -> asPlanned
-                }
+                step = if (plannedGone) soonest(reach) ?: beyond(reach) else asPlanned
             } else {
                 // A later ride: when you'd reach it against when the plan did.
                 val at = ready ?: leg.departure
@@ -561,7 +586,7 @@ data class TripTimeline(
                 step = when {
                     abs(shift) < onPlan && !plannedCancelled -> asPlanned
                     // Early: whatever you can now make that gets there first.
-                    shift < 0 -> soonest(from) ?: asPlanned
+                    shift < 0 -> soonest(from) ?: if (plannedCancelled) beyond(from) else asPlanned
                     asPlanned.departure >= from && !plannedCancelled -> asPlanned
                     else -> soonest(from) ?: beyond(from)
                 }

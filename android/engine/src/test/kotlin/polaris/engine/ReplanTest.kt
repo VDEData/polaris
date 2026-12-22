@@ -492,9 +492,14 @@ class ReplanTest {
         drive.steady("06:32:00")
         testScheduler.advanceUntilIdle()
         assertEquals(0, planner.queries.size)
+        // On the 06:41, so there's nothing to ask: with no word of you, Go wouldn't search on a guess.
+        drive.steady("06:41:20")
+        drive.trip.take(LiveTrip.Step.Boarded(journey.legs[1]))
+        testScheduler.advanceUntilIdle()
+        assertEquals(0, planner.queries.size)
         drive.boards[journey.legs[5].id] = Island.busBoard(journey.legs[5], cancelled = true)
-        // Thirteen minutes without a look.
-        drive.tick("06:45:00")
+        // Six minutes without a look.
+        drive.tick("06:47:20")
         testScheduler.advanceUntilIdle()
         assertEquals(1, planner.queries.size)
     }
