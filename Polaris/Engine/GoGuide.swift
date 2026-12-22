@@ -391,10 +391,11 @@ extension LiveTrip {
         guard journey.legs.indices.contains(index) else { return nil }
         let next = activeLeg(at: index)
         guard next.mode.isTransit else {
-            if isChange(at: index), journey.legs.indices.contains(index + 1) {
+            if isChange(at: index) || next.isNoWalk, journey.legs.indices.contains(index + 1) {
                 let ride = activeLeg(at: index + 1)
                 return "Then change for \(GoWords.service(ride))"
             }
+            guard !next.isNoWalk else { return nil }
             return "Then walk \(next.duration.minutesText)"
         }
         let step = timeline.steps[index]

@@ -204,7 +204,8 @@ class GoWords(private val r: Resources) {
             val next = trip.journey.legs.getOrNull(index + 1) ?: return null
             // A change inside a station is on the way to the next ride, not a walk worth its own line.
             return if (next.mode.isTransit) thenRide(trip, index + 1)
-            else if (trip.isChange(index + 1)) thenRide(trip, index + 2)
+            else if (next.isNoWalk && index + 1 == trip.journey.legs.lastIndex) null
+            else if (next.isNoWalk || trip.isChange(index + 1)) thenRide(trip, index + 2)
             else r.getString(R.string.go_then_walk, minutes(next.duration))
         }
         if (trip.nextRide == null) return null

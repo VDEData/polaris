@@ -495,6 +495,21 @@ struct HonestTimesTests {
         #expect(RouteSteps.walkText(down) == "Walk 7 min", "no one takes seven minutes over 80 m")
     }
 
+    /// The stop is right outside and the bus stops at the door: no "Walk 0 min, 10 m", and the end said once.
+    @Test func aWalkOfNothingIsNoStep() {
+        func leg(_ mode: LegMode, _ from: String, _ to: String, _ start: Double, _ end: Double, metres: Double? = nil) -> Leg {
+            Leg(mode: mode, line: mode == .bus ? "73" : nil, fromName: from, toName: to, departure: now.addingTimeInterval(start), arrival: now.addingTimeInterval(end), distanceMeters: metres)
+        }
+        func route(_ legs: [Leg]) -> Journey { Journey(departure: now, arrival: legs.last!.arrival, legs: legs, sources: []) }
+        let ride = leg(.bus, "Stop E", "Newington Green", 0, 1200)
+        let door = route([leg(.walk, "Home", "Stop E", 0, 0, metres: 10), ride, leg(.walk, "Newington Green", "Newington Green", 1200, 1220, metres: 4)])
+        #expect(door.steps == [1])
+        #expect(RouteSteps.place(1, of: door, origin: "Home") == "Stop E")
+        // Half a minute, or a way that no one timed, is still a walk.
+        #expect(route([leg(.walk, "Home", "Stop E", 0, 40, metres: 40), ride, leg(.walk, "Newington Green", "Work", 1200, 1200, metres: 300)]).steps == [0, 1, 2])
+        #expect(route([leg(.walk, "Home", "Next door", 0, 20, metres: 20)]).steps == [0], "the walk is all there is")
+    }
+
     // MARK: The timeline's "Now"
 
     @Test func nowOnlyWhileTheTripIsUnderWay() {

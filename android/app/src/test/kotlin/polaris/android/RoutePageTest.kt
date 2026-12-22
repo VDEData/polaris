@@ -97,6 +97,19 @@ class RoutePageTest {
         assertEquals(listOf("Home", "Stop A", "Abbey Wood"), bus.legs.indices.map { RouteStep.place(it, bus, "Home") })
     }
 
+    /** The stop is right outside and the bus stops at the door: no "Walk 0 min, 10 m", and the end said once. */
+    @Test fun aWalkOfNothingIsNoStep() {
+        fun near(id: String, from: String, to: String, start: Int, metres: Double, seconds: Long = 0) =
+            walk(id, from, to, start, start).let { it.copy(arrival = it.departure.plusSeconds(seconds), distanceMeters = metres) }
+        val ride = ride("bus", "73", LegMode.bus, "Stop E", "Newington Green", 0, 20)
+        val door = journey(near("out", "Home", "Stop E", 0, 10.0), ride, near("in", "Newington Green", "Newington Green", 20, 4.0, seconds = 20))
+        assertEquals(listOf(1), door.steps)
+        assertEquals("Stop E", RouteStep.place(1, door, "Home"))
+        // Half a minute, or a way that no one timed, is still a walk.
+        assertEquals(listOf(0, 1, 2), journey(near("out", "Home", "Stop E", 0, 40.0, seconds = 40), ride, near("in", "Newington Green", "Work", 20, 300.0)).steps)
+        assertEquals(listOf(0), journey(near("all", "Home", "Next door", 0, 20.0, seconds = 20)).steps, "the walk is all there is")
+    }
+
     /** Going for a bus earlier than the plan's, the walk to it sets off earlier too. */
     @Test fun theWalkToAnEarlierBusStartsEarlier() {
         assertEquals(at(1), RouteStep.starts(0, bus))

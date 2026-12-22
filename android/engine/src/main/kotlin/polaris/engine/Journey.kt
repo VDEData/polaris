@@ -144,6 +144,9 @@ data class Leg(
     /** Seconds, as Swift's `TimeInterval`. */
     val duration: Double get() = arrival.seconds - departure.seconds
 
+    /** A walk of nothing ("Walk 0 min, 10 m"): the stop is right where you start, change or finish. */
+    val isNoWalk: Boolean get() = !mode.isTransit && duration < 30 && (distanceMeters ?: 0.0) < 50
+
     val start: Coordinate? get() = path.firstOrNull()
     val end: Coordinate? get() = path.lastOrNull()
 
@@ -179,6 +182,9 @@ data class Journey(
 
     val duration: Double get() = arrival.seconds - departure.seconds
     val transitLegs: List<Leg> get() = legs.filter { it.mode.isTransit }
+
+    /** The legs that are a step of their own, by index: every one but a walk of nothing beside a ride. */
+    val steps: List<Int> get() = legs.indices.filter { isWalkOnly || !legs[it].isNoWalk }
 
     /**
      * This journey with each of its rides changed by [change], given the same ride of [other], or

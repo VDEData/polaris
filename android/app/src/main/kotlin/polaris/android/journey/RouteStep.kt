@@ -122,8 +122,9 @@ internal data class RouteStep(
             val timed = trip?.timeline?.journey ?: plan?.journey ?: journey
             val lost = planner.state.value.lost
             val firstRide = journey.legs.indexOfFirst { it.mode.isTransit }
-            return journey.legs.mapIndexed { index, leg ->
-                val previous = journey.legs.getOrNull(index - 1)
+            return journey.steps.map { index ->
+                val leg = journey.legs[index]
+                val previous = before(index, journey)
                 val isDone = trip != null && !trip.isUpcoming && (trip.arrived || index < trip.legIndex)
                 val step = RouteStep(
                     leg = leg, previous = previous, place = place(index, journey, query.origin.name),
@@ -133,7 +134,7 @@ internal data class RouteStep(
                 )
                 if (!leg.mode.isTransit) {
                     val left = if (trip == null && index < firstRide) Duration.between(step.departure, step.arrival).toMillis() / 1000.0 else null
-                    return@mapIndexed step.copy(walk = walkLeft(leg, left, to = journey.legs.getOrNull(firstRide)?.mode))
+                    return@map step.copy(walk = walkLeft(leg, left, to = journey.legs.getOrNull(firstRide)?.mode))
                 }
                 val board = if (trip != null) trip.board(leg)?.asOf(now) else plan?.board(leg)
                 val service = board?.planned
@@ -167,10 +168,12 @@ internal data class RouteStep(
         fun place(index: Int, journey: Journey, origin: String): String? {
             val leg = journey.legs[index]
             if (index == 0 && !leg.mode.isTransit) return origin
-            val before = journey.legs.getOrNull(index - 1)
+            val before = before(index, journey)
             if (before != null && leg.mode.isTransit && isInside(before) && NetworkStatus.stationKey(before.fromName) == NetworkStatus.stationKey(leg.fromName)) return null
             return StopName.short(leg.fromName)
         }
+
+        private fun before(index: Int, journey: Journey): Leg? = journey.steps.lastOrNull { it < index }?.let(journey.legs::get)
 
         /** A walk that ends at the station it starts from: a change of platforms. */
         fun isInside(leg: Leg): Boolean =

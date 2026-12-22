@@ -707,7 +707,8 @@ private fun Steps(trip: LiveTrip, words: GoWords, onJump: (Int) -> Unit) {
     val timed = trip.timeline.journey
     Column(Modifier.fillMaxWidth().surface(c).padding(vertical = 6.dp)) {
         Text(stringResource(R.string.go_steps), Modifier.padding(horizontal = 14.dp, vertical = 6.dp).semantics { heading() }, style = MaterialTheme.typography.titleSmall, color = c.inkSoft)
-        trip.journey.legs.forEachIndexed { index, leg ->
+        trip.journey.steps.forEach { index ->
+            val leg = trip.journey.legs[index]
             val state = when {
                 index < trip.legIndex || trip.arrived -> stringResource(R.string.go_step_done)
                 index == trip.legIndex -> stringResource(R.string.go_step_now)

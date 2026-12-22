@@ -25,15 +25,16 @@ struct RouteSteps: View {
 
     var body: some View {
         let timed = timed
+        let shown = journey.steps
         VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(journey.legs.enumerated()), id: \.element.id) { index, leg in
+            ForEach(shown.map { (index: $0, leg: journey.legs[$0]) }, id: \.leg.id) { index, leg in
                 RouteStep(step: step(index, leg, timed: timed), now: now, inTrip: inTrip, notRunningShown: notRunningShown,
                           onSelect: { select(index, leg) },
                           onShow: { scene.focus(leg) },
                           onPick: { pick($0, for: leg) },
                           onAll: { showAll(leg) })
             }
-            RouteEnd(name: query.destination.name, arrival: timed.arrival, previous: journey.legs.last, arrived: trip?.arrived == true)
+            RouteEnd(name: query.destination.name, arrival: timed.arrival, previous: shown.last.map { journey.legs[$0] }, arrived: trip?.arrived == true)
         }
         .confirmationDialog(
             confirmJump.map { item in
@@ -63,7 +64,7 @@ struct RouteSteps: View {
     // MARK: What each step says
 
     private func step(_ index: Int, _ leg: Leg, timed: Journey) -> RouteStep.Step {
-        let previous = index > 0 ? journey.legs[index - 1] : nil
+        let previous = journey.steps.last { $0 < index }.map { journey.legs[$0] }
         var step = RouteStep.Step(leg: leg, previous: previous, place: Self.place(index, of: journey, origin: query.origin.name),
                                   departure: timed.legs[index].departure, arrival: timed.legs[index].arrival,
                                   state: state(index), notices: journey.notices.filter { $0.leg == leg.id })
@@ -105,9 +106,10 @@ struct RouteSteps: View {
     /// between platforms, not again over the train.
     static func place(_ index: Int, of journey: Journey, origin: String) -> String? {
         let leg = journey.legs[index]
+        let before = journey.steps.last { $0 < index }.map { journey.legs[$0] }
         if index == 0, !leg.mode.isTransit { return origin }
-        if index > 0, leg.mode.isTransit, isInside(journey.legs[index - 1]),
-           NetworkStatus.stationKey(journey.legs[index - 1].fromName) == NetworkStatus.stationKey(leg.fromName) { return nil }
+        if let before, leg.mode.isTransit, isInside(before),
+           NetworkStatus.stationKey(before.fromName) == NetworkStatus.stationKey(leg.fromName) { return nil }
         return leg.fromName.isEmpty ? "Start" : StopName.short(leg.fromName)
     }
 
