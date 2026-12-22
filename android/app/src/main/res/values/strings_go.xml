@@ -216,6 +216,7 @@
     <string name="go_jump_hint">jump to this step</string>
     <string name="go_jump_ride">Jump to %s?</string>
     <string name="go_jump_walk">Jump to the walk to %s?</string>
+    <string name="go_jump_change">Jump to the change to the %s?</string>
     <string name="go_jump_body">Go will carry on from there.</string>
     <string name="go_jump_back_body">Go forgets what it noted after that step. You can undo it straight after.</string>
     <string name="go_jump_confirm">I\'m at this step</string>

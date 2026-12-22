@@ -333,7 +333,7 @@ private fun Banner(key: GoPage, trip: LiveTrip, words: GoWords, now: Instant) {
         ) {
             if (arrived) {
                 // The star marks the destination, as it does on the map.
-                Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) { FractalStar(36.dp) }
+                Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) { FractalStar(36.dp, color = c.gold) }
             } else if (named.mode.isTransit) {
                 Box(Modifier.size(44.dp).background(lineColor(named.lineColor, night), CircleShape).border(1.5.dp, Color.White.copy(alpha = 0.6f), CircleShape), contentAlignment = Alignment.Center) {
                     Symbol(modeIcon(named.mode), null, Modifier.size(24.dp), tint = onLineColor(named.lineColor, night))
@@ -478,8 +478,13 @@ private fun EndDialog(onEnd: () -> Unit, onKeep: () -> Unit) {
 @Composable
 private fun JumpDialog(trip: LiveTrip, index: Int, words: GoWords, onJump: () -> Unit, onCancel: () -> Unit) {
     val leg = trip.journey.legs[index]
-    val title = if (leg.mode.isTransit) stringResource(R.string.go_jump_ride, words.service(trip.activeLeg(index)))
-    else stringResource(R.string.go_jump_walk, if (index == trip.journey.legs.lastIndex) trip.query.destination.name else leg.toName)
+    val title = when {
+        leg.mode.isTransit -> stringResource(R.string.go_jump_ride, words.service(trip.activeLeg(index)))
+        index == trip.journey.legs.lastIndex -> stringResource(R.string.go_jump_walk, trip.query.destination.name)
+        // Named as its row is.
+        trip.isChange(index) -> stringResource(R.string.go_jump_change, words.lineOf(trip.activeLeg(index + 1)))
+        else -> stringResource(R.string.go_jump_walk, leg.toName)
+    }
     HalfDialog(
         onDismissRequest = onCancel,
         title = title,
