@@ -119,11 +119,13 @@ struct TfLProvider: JourneyProvider {
     }
 
     static func cleanName(_ name: String?) -> String {
-        var name = name ?? ""
-        for suffix in [" Underground Station", " Rail Station", " DLR Station", " Station"] where name.hasSuffix(suffix) {
-            name.removeLast(suffix.count)
-        }
-        return name
+        let name = name ?? ""
+        let short = StopName.short(name)
+        // One ending comes off: "Battersea Power Station Underground Station" keeps its own
+        // "Station", and a bus or coach station is its whole name.
+        guard short == name, name.hasSuffix(" Station"),
+              ![" Bus Station", " Coach Station", " Power Station"].contains(where: name.hasSuffix) else { return short }
+        return String(name.dropLast(" Station".count))
     }
 
     struct Response: Decodable {

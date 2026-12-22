@@ -102,12 +102,12 @@ class TfLProvider(private val http: HTTP, val appKey: String? = null) : JourneyP
         }
 
         fun cleanName(name: String?): String {
-            var result = name ?: ""
-            // Each suffix is checked against the name as it stands, as Swift's `for … where` does.
-            for (suffix in listOf(" Underground Station", " Rail Station", " DLR Station", " Station")) {
-                if (result.endsWith(suffix)) result = result.dropLast(suffix.length)
-            }
-            return result
+            val full = name ?: ""
+            val short = StopName.short(full)
+            // One ending comes off: "Battersea Power Station Underground Station" keeps its own
+            // "Station", and a bus or coach station is its whole name.
+            val whole = listOf(" Bus Station", " Coach Station", " Power Station").any { full.endsWith(it) }
+            return if (short == full && full.endsWith(" Station") && !whole) full.dropLast(" Station".length) else short
         }
     }
 
