@@ -687,7 +687,8 @@ private fun MapAndSheet(
             // Routes are framed above the credit too, so it never covers the start of a walk or your dot.
             fitPadding = if (wide && scene.dockOf(top) != null) PaddingValues(
                 start = covered.calculateStartPadding(direction), top = covered.calculateTopPadding(), end = covered.calculateEndPadding(direction),
-                bottom = with(density) { dockHeight.toDp() } + 64.dp,
+                // The card stands above the credit, and a bus has its minutes under it.
+                bottom = with(density) { dockHeight.toDp() } + navBottom + 64.dp + 16.dp,
             ) else PaddingValues(
                 start = covered.calculateStartPadding(direction), top = covered.calculateTopPadding(), end = covered.calculateEndPadding(direction),
                 bottom = covered.calculateBottomPadding() + 32.dp,

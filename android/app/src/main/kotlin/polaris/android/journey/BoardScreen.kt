@@ -75,7 +75,7 @@ fun BoardScreen(key: BoardPage, graph: AppGraph, onBack: () -> Unit) {
     val yours = leg?.let { if (trip != null) trip.board(it)?.planned else plan?.service(it) }?.let { BusSnapshot.vehicle(it.id) }
     val content = remember(journey, leg, night, watch, yours) {
         val drawing = journey?.let { JourneyMap.drawing(it, night, query?.origin?.takeUnless { p -> p.isCurrentLocation }?.coordinate, query?.destination?.takeUnless { p -> p.isCurrentLocation }?.coordinate) }
-        MapScene.Content(drawing, frame = leg?.start?.let { JourneyMap.around(it) } ?: drawing?.bounds, busWatch = watch, busMarks = LiveBusStore.Marks(yours, onlyComing = true))
+        MapScene.Content(drawing, frame = leg?.start?.let { JourneyMap.around(it) } ?: drawing?.bounds, busWatch = watch, busMarks = LiveBusStore.Marks(yours, onlyComing = true), holdsBus = true)
     }
     SceneEffect(key, content)
     val title = leg?.let { StopName.short(it.fromName) } ?: stringResource(R.string.board_title)

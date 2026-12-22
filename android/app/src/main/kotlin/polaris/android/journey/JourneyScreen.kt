@@ -162,7 +162,7 @@ fun JourneyScreen(
             MapScene.Content(
                 drawing = drawing, frame = frame ?: drawing.bounds, fitKey = "$window:$asked",
                 busWatch = busWatch, busMarks = LiveBusStore.Marks(yours, onlyComing = true, isWholeRoute = atStop == null),
-                holdsBus = atStop == null && (leg == null || BusWatch.fromLeg(leg) != null),
+                holdsBus = atStop != null || leg == null || BusWatch.fromLeg(leg) != null,
                 allowsBusStopLayer = true, muteBusStops = true, allowJourneyStopTap = true,
             )
         } ?: MapScene.Content()
