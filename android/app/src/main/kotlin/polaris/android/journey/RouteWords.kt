@@ -128,13 +128,13 @@ internal enum class LeaveKind { at, inMinutes, now, wasDue, whenReady }
 internal data class LeaveState(val kind: LeaveKind, val minutes: Int, val urgent: Boolean)
 
 /**
- * When to leave, in minutes as the clock times beside it show them (`Strip.shownMinutes`): at
- * 12:00:50 a 12:04 departure is "in 4 min", never a minute short of what the two clocks say. A walk
- * all the way ([isWalk]) has nothing to catch, so it never runs late.
+ * When to leave, in the minutes that are left, as every wait on the page and the bus on the map count
+ * them: at the stop for the bus "in 2 min" it's never "Leave in 3 min". A walk all the way ([isWalk])
+ * has nothing to catch, so it never runs late.
  */
 internal fun leaveState(now: Instant, departure: Instant, isWalk: Boolean = false): LeaveState {
     val seconds = departure.epochSecond - now.epochSecond
-    val minutes = Strip.shownMinutes(now, departure)
+    val minutes = Strip.minutesLeft(now, departure)
     val kind = when {
         minutes >= 60 -> LeaveKind.at
         minutes >= 1 -> LeaveKind.inMinutes
