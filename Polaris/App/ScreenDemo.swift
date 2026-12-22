@@ -112,7 +112,7 @@ enum ScreenDemo {
     }
 
     private static var tflRoutes: [Journey] {
-        let work = "STOKE NEWINGTON COMMON N16: Road closed for resurfacing works. ROUTES 73 and 476 will not serve stops J and K."
+        let work = "ESSEX ROAD: Closed for gas main works. Route 73 is on diversion and misses four stops."
         return [
             route(.bus, "73", "King's Cross Road", "Newington Green", platform: "N", in: 6, lasting: 22, walk: 3, .tfl,
                   reports: [.init(title: "Planned work on the 73", detail: work, isLine: true)]),
