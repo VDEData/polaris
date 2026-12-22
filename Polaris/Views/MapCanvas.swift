@@ -61,7 +61,7 @@ struct MapCanvas: View {
                 Marker(place.name, coordinate: place.coordinate.clLocation).tint(Theme.tint)
             }
             if case .stop(let coordinate, let name, let color) = scene.content {
-                Annotation(name, coordinate: coordinate.clLocation) { StopDot(color: color) }
+                Annotation(StopName.short(name), coordinate: coordinate.clLocation) { StopDot(color: color) }
             }
             if case .busStop(let stop) = scene.content {
                 Annotation(stop.name, coordinate: stop.coordinate.clLocation) {
@@ -178,10 +178,10 @@ struct MapCanvas: View {
             scene.windowChangedShape()
             if let raw = rawMapRegion { visibleRegion = uncoveredRegion(using: proxy, fallback: raw) }
         }
-        .onChange(of: ButtonLane(width: mapWidth, onCover: router.barIsBeside), initial: true) { _, lane in
-            // On a narrow phone, and on the cover, the map's buttons run down the trailing side,
-            // about 56 pt, kept clear when framing.
-            scene.setButtonLane(lane.width < 400 && lane.width > 0 ? 56 / lane.width : 0)
+        .onChange(of: ButtonLane(width: mapWidth, isPane: router.isPane), initial: true) { _, lane in
+            // On a phone, and on the cover, the map's buttons run down the trailing side, about
+            // 56 pt, kept clear when framing. Wide open they're off the map's half.
+            scene.setButtonLane(!lane.isPane && lane.width < 500 && lane.width > 0 ? 56 / lane.width : 0)
         }
         .task(id: visibleArea) {
             try? await Task.sleep(for: .milliseconds(700))
@@ -386,7 +386,7 @@ struct MapCanvas: View {
 
     private struct ButtonLane: Equatable {
         var width: CGFloat
-        var onCover: Bool
+        var isPane: Bool
     }
 
     private struct StopFetchTask: Equatable {
@@ -955,11 +955,12 @@ struct MapButtons: View {
         return stackTop + baseStackHeight + 44.75 + 12 <= sheetTop
     }
 
-    /// On the cover the stack needs map above the sheet, wherever the stack starts (under Go's
-    /// banner it starts lower). When the sheet rises past even the 3-button base (at full height
-    /// there is no map), the buttons go; Settings keeps its place in the column.
+    /// The stack needs map above the sheet, wherever the stack starts (under Go's banner it starts
+    /// lower, much lower at the largest text sizes). When the sheet rises past even the 3-button
+    /// base (at full height there is no map), the buttons go; on the cover Settings keeps its place
+    /// in the column.
     private var fits: Bool {
-        guard onCover, let sheetTop = router.sheetTop, let stackTop else { return true }
+        guard router.foldX == nil, let sheetTop = router.sheetTop, let stackTop else { return true }
         return stackTop + baseStackHeight + 12 <= sheetTop
     }
 

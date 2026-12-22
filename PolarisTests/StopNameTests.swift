@@ -14,6 +14,11 @@ struct StopNameTests {
         #expect(StopName.short("Newington Green") == "Newington Green")
     }
 
+    @Test func tflsPaddingComesOutOfAName() {
+        #expect(StopName.tidy("King's Cross Station   / York Way ") == "King's Cross Station / York Way")
+        #expect(TfLProvider.cleanName("Oxford Circus Station  / Great Titchfield Street") == "Oxford Circus Station / Great Titchfield Street")
+    }
+
     @Test func oneEndingComesOffATfLName() {
         #expect(TfLProvider.cleanName("Battersea Power Station Underground Station") == "Battersea Power Station")
         #expect(TfLProvider.cleanName("Battersea Power Station") == "Battersea Power Station")

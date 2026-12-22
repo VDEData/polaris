@@ -205,7 +205,7 @@ enum TfLBusStops {
             let towards = sp.additionalProperties?.first { $0.key == "Towards" }?.value?.trimmingCharacters(in: .whitespaces)
             stops.append(BusStop(
                 id: id,
-                name: sp.commonName.trimmingCharacters(in: .whitespaces),
+                name: StopName.tidy(sp.commonName),
                 letter: letter,
                 compass: compass?.isEmpty == false ? compass : nil,
                 towards: towards?.isEmpty == false ? towards : nil,

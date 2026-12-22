@@ -1091,6 +1091,7 @@ struct LineSheet: View {
                     Spacer(minLength: 0)
                     LiveDot()
                 }
+                .padding(.vertical, 8)
             }
         }
         .padding(.horizontal, 12)

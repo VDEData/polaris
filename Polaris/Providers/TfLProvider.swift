@@ -149,7 +149,7 @@ struct TfLProvider: JourneyProvider {
     }
 
     static func cleanName(_ name: String?) -> String {
-        let name = name ?? ""
+        let name = StopName.tidy(name ?? "")
         let short = StopName.short(name)
         // One ending comes off: "Battersea Power Station Underground Station" keeps its own
         // "Station", and a bus or coach station is its whole name.

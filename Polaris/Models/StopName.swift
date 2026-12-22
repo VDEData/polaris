@@ -13,4 +13,9 @@ enum StopName {
         guard let kind = kinds.first(where: { name.hasSuffix($0) }), name.count > kind.count else { return name }
         return String(name.dropLast(kind.count))
     }
+
+    /// TfL pads some names out: "King's Cross Station   / York Way".
+    static func tidy(_ name: String) -> String {
+        name.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
 }

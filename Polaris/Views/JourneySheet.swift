@@ -60,14 +60,12 @@ struct JourneySheet: View {
                         .padding(.horizontal, 16)
                         .padding(.top, 14)
                         .padding(.bottom, 10)
+                    Divider()
                 }
-                Divider()
-            } else if let plan {
-                if !typeSize.isAccessibilitySize {
-                    RouteHeader(plan: plan, notRunning: notRunning, now: now, onGo: start)
-                        .padding(.horizontal, 16)
-                        .padding(.bottom, 8)
-                }
+            } else if let plan, !typeSize.isAccessibilitySize {
+                RouteHeader(plan: plan, notRunning: notRunning, now: now, onGo: start)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 8)
                 Divider()
             }
             ScrollView {
@@ -87,6 +85,7 @@ struct JourneySheet: View {
                 .padding(.bottom, 30)
                 .animation(.snappy, value: usesColumn)
             }
+            .heldUnderBar(typeSize.isAccessibilitySize)
         }
         .refreshable { await planner.refresh(journey, appKey: settings.tflKey) }
         .onChange(of: plan?.picks, initial: true) { if let plan { planner.settle(plan) } }
