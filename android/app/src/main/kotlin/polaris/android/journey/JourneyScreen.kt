@@ -52,6 +52,7 @@ import polaris.android.shell.SceneEffect
 import polaris.android.shell.SheetPage
 import polaris.android.shell.factory
 import polaris.android.shell.framedAgainKey
+import polaris.android.shell.nightEdge
 import polaris.android.ui.Dimens
 import polaris.android.ui.QuietButton
 import polaris.android.ui.Symbol
@@ -115,7 +116,7 @@ fun JourneyScreen(
     if (docks && dockedLeg != null && query != null) {
         DisposableEffect(key, dockedLeg, ui.boards[dockedLeg.id], dockedLeg.id in ui.refreshing) {
             scene.dock(key) {
-                Surface(shape = MaterialTheme.shapes.extraLarge, color = c.paper, shadowElevation = 6.dp) {
+                Surface(shape = MaterialTheme.shapes.extraLarge, color = c.paper, shadowElevation = 6.dp, border = nightEdge()) {
                     // Both are on show, so taking one leaves the list open.
                     RideBoard(
                         graph, journey, query, dockedLeg, ui.boards[dockedLeg.id], dockedLeg.id in ui.refreshing, refresh = { model.refresh(dockedLeg) },

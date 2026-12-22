@@ -438,6 +438,10 @@ fun PolarisApp(
 @Composable
 private fun <T> kotlinx.coroutines.flow.StateFlow<T>.collectAsStateLifecycle(): androidx.compose.runtime.State<T> = collectAsStateWithLifecycle()
 
+/** The edge of a card over the map at night: a shadow doesn't show on the dark map, a hairline does. */
+@Composable
+internal fun nightEdge(): BorderStroke? = if (polaris.isNight) BorderStroke(1.dp, androidx.compose.ui.graphics.Color.White.copy(alpha = 0.16f)) else null
+
 /** Which rest a page asks for when it comes on top: Home goes back to the person's own, the others to half. */
 private fun preferredRest(key: NavKey?): Rest? = when (key) {
     null, is HomePage -> null
@@ -865,8 +869,7 @@ private fun MapAndSheet(
                 shape = MaterialTheme.shapes.extraLarge,
                 color = polaris.paper,
                 shadowElevation = 6.dp,
-                // At night a shadow doesn't show on the dark map: a hairline edge does.
-                border = if (polaris.isNight) androidx.compose.foundation.BorderStroke(1.dp, androidx.compose.ui.graphics.Color.White.copy(alpha = 0.16f)) else null,
+                border = nightEdge(),
             ) { sheetContent() }
         } else {
             val fullHeight = with(density) { (heightPx - (sheet.anchors[Rest.Full] ?: sheet.anchors[Rest.Half] ?: 0f)).toDp() }
