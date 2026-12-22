@@ -393,6 +393,23 @@ class LiveTrip(
         return shown.copy(line = service.line, lineColor = service.lineColor, headsign = service.headsign.ifEmpty { leg.headsign })
     }
 
+    /** A departure's line, where it isn't the one you're heading for: its time needs its own number. As the source spells it. */
+    fun otherLine(departure: Departure): String? {
+        val heading = Replan.ride(activeLeg(if (nextRide == null) legIndex else legIndex + 1))
+        return departure.line.takeIf { it.isNotEmpty() && Journey.normalise(it) != Journey.normalise(heading) }
+    }
+
+    /** The line of the one that left, which may not be the next one's. */
+    fun lineOf(gone: Waited): String = gone.service?.line?.ifEmpty { null } ?: Replan.ride(journey.legs[gone.leg])
+
+    /** Whether the one that left needs its line said: another line's is next, or would do. */
+    fun namesLine(gone: Waited): Boolean {
+        val leg = journey.legs[gone.leg]
+        val left = Journey.normalise(lineOf(gone))
+        return left != Journey.normalise(Replan.ride(activeLeg(gone.leg))) || leg.allLines.size > 1 ||
+            board(leg)?.departures.orEmpty().any { it.line.isNotEmpty() && Journey.normalise(it.line) != left }
+    }
+
     /** The journey with the walk you're on ending where you're really going: the departure you're taking may leave from the next stop along. */
     private val onFoot: Journey
         get() {
@@ -1629,10 +1646,12 @@ class LiveTrip(
         if (leg.mode.isTransit) {
             card = card.copy(line = Replan.ride(leg), lineColor = leg.lineColor)
             if (isWaiting) {
-                val left = gone?.takeIf { it.leg == legIndex }?.departure
+                val waited = gone?.takeIf { it.leg == legIndex }
+                val left = waited?.departure
                 card = card.copy(
                     step = TripCard.Step.Waiting(leg.fromName, leg.headsign, platform(leg), leg.mode == LegMode.bus || leg.mode == LegMode.coach,
-                        gone = left.takeIf { asking != null }, missed = left.takeIf { missedRide }),
+                        gone = left.takeIf { asking != null }, missed = left.takeIf { missedRide },
+                        leftLine = waited?.takeIf(::namesLine)?.let(::lineOf)),
                     miss = miss(ifMissed, leg),
                 )
                 // Past what the boards know, nobody knows when it leaves: the arrival is the time to count to.

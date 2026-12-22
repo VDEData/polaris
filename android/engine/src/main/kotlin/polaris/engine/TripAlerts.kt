@@ -160,11 +160,11 @@ data class TripCard(
         /**
          * "[line] from [from]", "towards [headsign] · platform 2". [platform] is as the source gives it
          * ("2", "C"); [bus] says it's a stop. [gone]: that one left and Go is asking whether you got on
-         * it; [missed]: it left without you.
+         * it; [missed]: it left without you. [leftLine]: that one's line, raw, where its time alone wouldn't say which.
          */
         data class Waiting(
             val from: String, val headsign: String?, val platform: String?, val bus: Boolean = false,
-            val gone: Instant? = null, val missed: Instant? = null,
+            val gone: Instant? = null, val missed: Instant? = null, val leftLine: String? = null,
         ) : Step
         /**
          * "[line] to [to]", "On the 06:30, get off at [to]" or "[stops] stops, get off at [to]". [stops] is

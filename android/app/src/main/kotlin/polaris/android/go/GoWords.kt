@@ -4,7 +4,7 @@ import android.content.res.Resources
 import polaris.android.R
 import polaris.android.ui.Clock
 import polaris.engine.Connection
-import polaris.engine.DepartureBoard
+import polaris.engine.Departure
 import polaris.engine.IfMissed
 import polaris.engine.Leg
 import polaris.engine.LegMode
@@ -53,6 +53,13 @@ class GoWords(private val r: Resources) {
     )
 
     fun lineOf(leg: Leg) = line(leg.line ?: leg.mode.label)
+
+    /** A departure by its time, and its [line] where the time alone wouldn't say which: "10:29", "10:29 73". */
+    fun named(at: Instant, line: String?): String = if (line == null) clock(at) else r.getString(R.string.go_time_line, clock(at), line(line))
+
+    /** What comes next instead: "10:29", or "the 10:29 73" when it's another line's than the one you're heading for. */
+    private fun next(trip: LiveTrip, departure: Departure): String =
+        trip.otherLine(departure)?.let { r.getString(R.string.go_the_ride, named(departure.expected, it)) } ?: clock(departure.expected)
 
     /** The ride by name, as you'd say it: "the Jubilee line", "the 277", "the DLR". */
     fun service(leg: Leg): String {
@@ -243,17 +250,23 @@ class GoWords(private val r: Resources) {
     /** "Did you get on the 06:41?", and what the next one does if not. */
     fun question(trip: LiveTrip, left: Waited): Pair<String, String> {
         val there = clock(trip.eta)
+        // The time alone doesn't say which bus, where more than one will do.
+        val named = trip.namesLine(left)
         val detail = if (trip.timeline.steps[left.leg].isEstimate) r.getString(R.string.go_ask_detail_soon, there)
-        else r.getString(R.string.go_ask_detail, clock(trip.rideDeparture), there)
-        return r.getString(R.string.go_ask_title, clock(left.departure)) to detail
+        else r.getString(R.string.go_ask_detail, named(trip.rideDeparture, if (named) Replan.ride(trip.activeLeg(left.leg)) else null), there)
+        return r.getString(R.string.go_ask_title, named(left.departure, if (named) trip.lineOf(left) else null)) to detail
     }
 
     /** "Missed the 06:41 Bakerloo", and "Next at 06:44, platform 3: arrive 07:24, 4 min later." */
     fun missed(trip: LiveTrip, left: Waited): Pair<String, String> {
         val leg = trip.journey.legs[left.leg]
         // The one that left, by its own line: at a stop several lines share, the next can be another.
-        val title = r.getString(R.string.go_missed_title, clock(left.departure), left.service?.line?.ifEmpty { null }?.let(::line) ?: lineOf(leg))
-        val at = if (trip.timeline.steps[left.leg].isEstimate) r.getString(R.string.go_missed_next_soon) else r.getString(R.string.go_missed_next_at, clock(trip.rideDeparture))
+        val title = r.getString(R.string.go_missed_title, clock(left.departure), line(trip.lineOf(left)))
+        val at = when {
+            trip.timeline.steps[left.leg].isEstimate -> r.getString(R.string.go_missed_next_soon)
+            trip.namesLine(left) -> r.getString(R.string.go_missed_next_line_at, lineOf(trip.activeLeg(left.leg)), clock(trip.rideDeparture))
+            else -> r.getString(R.string.go_missed_next_at, clock(trip.rideDeparture))
+        }
         val platform = trip.platform(leg)?.let { standing(leg, it) }
         val next = if (platform != null) r.getString(R.string.go_with_platform, at, platform) else at
         val late = Strip.shownMinutes(trip.journey.arrival, trip.eta)
@@ -292,6 +305,7 @@ class GoWords(private val r: Resources) {
     /** An earlier or later ride, said on the card about whether you'll make it: "Running late. Arrive 07:24, 4 min later." */
     fun timing(message: ReplanMessage.OtherRide): String = r.getString(if (message.early) R.string.go_early_and else R.string.go_late_and, said(message).detail)
 
+    /** Will you make it: the walk against the departure you're going for. [ride] is as it's really being travelled, so the line is that one's. */
     fun connection(connection: Connection, ride: Leg, departure: Instant, platform: String?): String {
         val train = r.getString(R.string.go_time_line, clock(departure), lineOf(ride))
         val spare = Strip.roundAway(abs(connection.spare) / 60)
@@ -304,29 +318,30 @@ class GoWords(private val r: Resources) {
     }
 
     /** What to do about it: what missing it costs the whole trip, or a sooner one worth running for. */
-    fun advice(connection: Connection, ride: Leg, board: DepartureBoard?, ifMissed: IfMissed?, destination: String, now: Instant): String? {
-        board ?: return null
+    fun advice(trip: LiveTrip, connection: Connection, ride: Leg, now: Instant): String? {
+        val board = trip.board ?: return null
         return when (connection.verdict) {
             Connection.Verdict.missing, Connection.Verdict.tight -> {
-                if (ifMissed != null) return cost(ifMissed, destination)
+                trip.ifMissed?.let { return cost(trip, it) }
                 val next = board.nextAfterPlanned ?: return null
                 val later = board.arrivalMinutes(next)
-                if (later != null) r.getString(R.string.go_next_is_later, clock(next.expected), later.toString(), ride.toName)
-                else r.getString(R.string.go_next_is, clock(next.expected))
+                if (later != null) r.getString(R.string.go_next_is_later, next(trip, next), later.toString(), ride.toName)
+                else r.getString(R.string.go_next_is, next(trip, next))
             }
             Connection.Verdict.comfortable -> {
                 val earlier = board.earlierThanPlanned(now) ?: return null
                 if (earlier.expected <= connection.ready) return null
                 val gain = board.arrivalMinutes(earlier) ?: return null
                 if (gain >= 0) return null
-                r.getString(R.string.go_could_make, clock(earlier.expected), (-gain).toString(), ride.toName)
+                r.getString(R.string.go_could_make, named(earlier.expected, trip.otherLine(earlier)), (-gain).toString(), ride.toName)
             }
         }
     }
 
     /** What missing it does to the whole trip, not just this ride. */
-    fun cost(missed: IfMissed, destination: String): String {
-        val next = clock(missed.next.expected)
+    private fun cost(trip: LiveTrip, missed: IfMissed): String {
+        val next = next(trip, missed.next)
+        val destination = trip.query.destination.name
         val change = missed.connection?.let { r.getString(R.string.go_time_line, clock(it.departure), lineOf(it)) }
         val later = missed.cost?.let { minutes ->
             when {

@@ -236,8 +236,10 @@ fun GoScreen(key: GoPage, graph: AppGraph, openSettings: () -> Unit, onLeave: ()
                 slot("strip", if (ride != null) ({
                     Column(Modifier.fillMaxWidth().surface(c).padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            LinePill(ride)
-                            Text(ride.fromName, style = MaterialTheme.typography.titleSmall, color = c.ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            // The line and stop you're going for, which another line's bus may have made different.
+                            val active = trip.activeLeg(if (trip.nextRide == null) trip.legIndex else trip.legIndex + 1)
+                            LinePill(active)
+                            Text(active.fromName, style = MaterialTheme.typography.titleSmall, color = c.ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
                         // The same control as on the route's page, for the whole trip from here.
                         val board = trip.board(ride)?.asOf(now)
@@ -553,8 +555,8 @@ private fun connectionNotice(trip: LiveTrip, words: GoWords, now: Instant, probl
                     Connection.Verdict.missing -> R.drawable.sym_warning to c.warning
                 }
                 val detail = (status as? ReplanMessage.OtherRide)?.let(words::timing)
-                    ?: words.advice(connection, ride, trip.board, trip.ifMissed, trip.query.destination.name, now)
-                Notice(icon, tint, words.connection(connection, ride, departure, trip.platform(ride)), detail)
+                    ?: words.advice(trip, connection, ride, now)
+                Notice(icon, tint, words.connection(connection, trip.activeLeg(trip.legIndex + 1), departure, trip.platform(ride)), detail)
             }
         })
         trip.missedRide && gone != null -> ({

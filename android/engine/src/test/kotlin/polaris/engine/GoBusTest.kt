@@ -207,6 +207,68 @@ class GoBusTest {
         assertEquals("380", trip.activeLeg(1).line)
     }
 
+    /** The 244 leaves and the 380 is next: missed (or asked about) by its own number. */
+    @Test fun theOneThatLeftKeepsItsOwnNumber() = runTest {
+        fun departure(id: String, line: String, seconds: Int) = PlannedTripFixture.departure(id, line, at = seconds / 60.0)
+        for (seen in listOf(true, false)) {
+            val road = Road(this)
+            road.now = after(320)
+            road.see(stop)
+            road.boards[ride.id] = PlannedTripFixture.board(listOf(departure("tfl-X", "244", 360), departure("tfl-Z", "380", 510)), "tfl-X")
+            val trip = road.trip(journey)
+            trip.refresh()
+            assertTrue(trip.isWaiting)
+            road.boards[ride.id] = PlannedTripFixture.board(listOf(departure("tfl-Z", "380", 510)), "tfl-Z")
+            road.now = after(425)
+            if (seen) road.see(stop)
+            trip.refresh()
+            assertEquals(seen, trip.missedRide)
+            val gone = assertNotNull(trip.gone)
+            assertTrue(trip.namesLine(gone))
+            assertEquals("244", trip.lineOf(gone))
+            assertEquals("380", Replan.ride(trip.activeLeg(gone.leg)))
+            val step = assertNotNull(trip.card().step as? TripCard.Step.Waiting)
+            assertEquals("244", step.leftLine)
+            assertEquals(after(360), if (seen) step.missed else step.gone)
+            assertEquals("380", trip.card().line)
+        }
+    }
+
+    /** One line at the stop: its time alone says which. */
+    @Test fun theOneThatLeftNeedsNoNumberWhereOnlyOneLineStops() = runTest {
+        val only = journey.copy(legs = journey.legs.map { it.copy(alternativeLines = emptyList()) })
+        val road = Road(this)
+        road.now = after(320)
+        road.see(stop)
+        road.boards[ride.id] = PlannedTripFixture.board(listOf(PlannedTripFixture.departure("tfl-X", at = 6.0), PlannedTripFixture.departure("tfl-Y", at = 8.5)), "tfl-X")
+        val trip = road.trip(only)
+        trip.refresh()
+        road.boards[ride.id] = PlannedTripFixture.board(listOf(PlannedTripFixture.departure("tfl-Y", at = 8.5)), "tfl-Y")
+        road.now = after(425)
+        trip.refresh()
+        assertTrue(!trip.namesLine(assertNotNull(trip.gone)))
+        assertNull((trip.card().step as? TripCard.Step.Waiting)?.leftLine)
+    }
+
+    /** What you'd catch instead, and an earlier one worth hurrying for, are named when they're another line's than the one you're going for. */
+    @Test fun theNextOneIsNamedWhenItsAnotherLines() = runTest {
+        val road = Road(this)
+        road.see(home)
+        val planned = PlannedTripFixture.departure("tfl-X", "244", at = 8.0)
+        val other = PlannedTripFixture.departure("tfl-Z", "380", at = 10.0)
+        road.boards[ride.id] = PlannedTripFixture.board(listOf(planned, other), "tfl-X")
+        val trip = road.trip(journey)
+        trip.refresh()
+        assertEquals("244", Replan.ride(trip.activeLeg(1)))
+        assertEquals("380", trip.otherLine(other))
+        assertNull(trip.otherLine(planned))
+        // Going for the 380, it's the 244 that needs its number.
+        trip.pick(other, ride)
+        assertEquals("380", Replan.ride(trip.activeLeg(1)))
+        assertNull(trip.otherLine(other))
+        assertEquals("244", trip.otherLine(planned))
+    }
+
     /** One TfL stopped reporting before its time never came, so it isn't the one you got on. */
     @Test fun aBusThatNeverCameIsNotTheOneYouGotOn() = runTest {
         val road = Road(this)

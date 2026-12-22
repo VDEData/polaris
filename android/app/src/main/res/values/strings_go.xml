@@ -80,6 +80,7 @@
     <string name="go_ask_no">I missed it</string>
     <string name="go_missed_title">Missed the %1$s %2$s</string>
     <string name="go_missed_next_at">Next at\u00A0%s</string>
+    <string name="go_missed_next_line_at">Next is the %1$s at\u00A0%2$s</string>
     <string name="go_missed_next_soon">Next one soon</string>
     <string name="go_with_platform">%1$s, %2$s</string>
     <string name="go_missed_arrive">%1$s: arrive\u00A0%2$s.</string>
@@ -129,6 +130,7 @@
     <string name="go_missing">At this pace you\'ll miss the %s</string>
     <string name="go_missing_platform">At this pace you\'ll miss the %1$s, %2$s</string>
     <string name="go_time_line">%1$s %2$s</string>
+    <string name="go_the_ride">the %s</string>
     <string name="go_next_is">The next is %s.</string>
     <string name="go_next_is_later">The next is %1$s, %2$s\u00A0min later at %3$s.</string>
     <string name="go_could_make">You could make the %1$s: %2$s\u00A0min sooner at %3$s.</string>

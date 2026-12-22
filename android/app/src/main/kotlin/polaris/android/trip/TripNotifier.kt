@@ -309,9 +309,10 @@ class TripNotifier(
                     where != null -> context.getString(R.string.go_card_leaves_platform, which, w.clock(card.countdownTo), where)
                     else -> context.getString(R.string.go_card_leaves, which, w.clock(card.countdownTo))
                 }
+                fun left(at: Instant) = w.named(at, step.leftLine)
                 when {
-                    gone != null -> context.getString(R.string.go_card_gone, w.clock(gone)) to context.getString(R.string.go_card_say)
-                    missed != null -> context.getString(R.string.go_undo_missed, w.clock(missed)) to leaves
+                    gone != null -> context.getString(R.string.go_card_gone, left(gone)) to context.getString(R.string.go_card_say)
+                    missed != null -> context.getString(R.string.go_undo_missed, left(missed)) to leaves
                     else -> leaves to towards
                 }
             }
