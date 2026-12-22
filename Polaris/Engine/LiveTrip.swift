@@ -95,6 +95,11 @@ final class LiveTrip {
     /// Undo window after a manual step or automatic early alighting.
     static let undoWindow: TimeInterval = 10
 
+    /// The ride Go last took you to have got off early, kept past its Undo so a bus only crawling
+    /// round a diversion can have it back (`pickRideBackUp`).
+    private var earlyAlight: UndoSnapshot?
+    static let earlyAlightWindow: TimeInterval = 5 * 60
+
     /// Label for the inline Undo pill while an action can still be reversed (checked against live
     /// clock so it expires promptly even after `arrive()` stops the tick loop).
     var undoLabel: String? {
@@ -168,6 +173,7 @@ final class LiveTrip {
     private var lastBoardRequest: [UUID: Date] = [:]
     private var detector = BoardingDetector()
     private var alightingDetector = AlightingDetector()
+    private var stillAboard = StillAboardDetector()
     private var dwellDetector = ArrivalDwellDetector()
     private var dwellConfirmed = false
     /// When Go last saw genuine progress or user activity, plus the ETA anchored at that moment,
@@ -194,6 +200,8 @@ final class LiveTrip {
     private var chosenBus: (ride: UUID, vehicle: String)?
     /// When that bus is due, and TfL's answer that last had it coming.
     private var chosenBusSeen: (vehicle: String, due: Date, answer: Date?)?
+    /// When the ride you're on gets in, held once a fix has shown it clearly behind the time it was due.
+    private var behind: (ride: UUID, due: Date, arrival: Date)?
     /// TfL's buses seen at the next ride's stop: those still coming and those that have left in the
     /// last few minutes, which its board no longer has.
     private var liveBusesSeen: (ride: UUID, buses: [String: Departure])?
@@ -513,8 +521,7 @@ final class LiveTrip {
             return RideProgress(stopsLeft: stopsLeft, nextStopName: nil,
                                 approaching: nearGPS, approachingIsLive: nearGPS, isEstimated: true)
         }
-        let lead = min(90.0, max(45.0, leg.duration * 0.4))
-        let nearTime = rideArrival.timeIntervalSince(now) <= lead
+        let nearTime = rideArrival.timeIntervalSince(now) <= TripAlerts.getOffLead(leg)
         return RideProgress(stopsLeft: stopsLeft, nextStopName: nil,
                             approaching: (stopsLeft == 0) || nearTime, approachingIsLive: false, isEstimated: true)
     }
@@ -692,11 +699,22 @@ final class LiveTrip {
             return
         }
         let wasArrived = arrived
-        let currentWatch = replanWatch
         now = currentNow
+        restore(snap)
+        if wasArrived, started {
+            follow()
+            startTickLoop()
+        }
+        publish()
+    }
+
+    /// Puts the trip back as it was in `snap`. What has been asked of the planners since still counts.
+    private func restore(_ snap: UndoSnapshot) {
+        let currentWatch = replanWatch
         undoExpiryTask?.cancel()
         undoExpiryTask = nil
         undoSnapshot = nil
+        earlyAlight = nil
         journey = snap.journey
         legIndex = snap.legIndex
         log = snap.log
@@ -731,16 +749,30 @@ final class LiveTrip {
         if !leg.mode.isTransit { walk = WalkRouter.fallback(for: leg) }
         retime()
         markActive()
-        if wasArrived, started {
-            follow()
-            startTickLoop()
+    }
+
+    /// Taken to have got off early, then moving faster than anyone walks: you're still on it, and the
+    /// bus was only crawling round a diversion. The ride and its get-off alert come back.
+    private func pickRideBackUp() {
+        guard let snap = earlyAlight else { return }
+        guard now.timeIntervalSince(snap.at) <= Self.earlyAlightWindow else {
+            earlyAlight = nil
+            return
         }
-        publish()
+        guard let fix = trustedFix, stillAboard.update(coordinate: fix.coordinate, at: fix.at, speed: fix.speed,
+                                                       accuracy: fix.accuracy) else { return }
+        // Anything found or being looked for since was from the walk.
+        replanTask?.cancel()
+        replanTask = nil
+        if case .offer = replan { alerts.offer(nil) }
+        restore(snap)
+        replan = .idle
     }
 
     func take(_ step: Step) {
         now = clock()
         startUnchecked = false
+        earlyAlight = nil
         switch step {
         case .boarded(let ride):
             guard let index = journey.legs.firstIndex(where: { $0.id == ride.id }) else { return }
@@ -1217,6 +1249,7 @@ final class LiveTrip {
         let resumingGap = !catchingUp && (previousRefresh.map { now.timeIntervalSince($0) > 90 } ?? false)
 
         stepBackIfStillWalking()
+        pickRideBackUp()
 
         // Already aboard (an earlier bus, crawling London bus, or Go started on it): catch up to that ride.
         // While confidently boarded mid-ride with accurate GPS, only scan ahead once near the alighting
@@ -1274,7 +1307,10 @@ final class LiveTrip {
                     if !suppressedEarlyAlightLegs.contains(legIndex), legIndex + 1 < journey.legs.count {
                         let exitedLeg = legIndex
                         captureUndo("Got off \(GoWords.service(activeLeg(at: exitedLeg))) early", earlyAlightLeg: exitedLeg)
+                        let onTheRide = undoSnapshot
                         moveTo(legIndex + 1, publish: false)
+                        earlyAlight = onTheRide
+                        stillAboard.reset()
                         markActive()
                     }
                 case .overshot:
@@ -1366,8 +1402,45 @@ final class LiveTrip {
         var walkLeft: TimeInterval?
         if !leg.mode.isTransit, let progress = walkProgress { walkLeft = progress.remaining / pace }
         let live = boarded ? yourBus.flatMap(buses.arrival(of:)) : nil
-        timeline = TripTimeline.make(journey, log: log, current: legIndex, now: now,
-                                     liveArrival: live, walkLeft: walkLeft) { rawBoard(for: $0) }
+        let make = { [self] (arrival: Date?) in
+            TripTimeline.make(journey, log: log, current: legIndex, now: now,
+                              liveArrival: arrival, walkLeft: walkLeft) { rawBoard(for: $0) }
+        }
+        timeline = make(live)
+        if live == nil, let late = arrivalWhenBehind() { timeline = make(late) }
+    }
+
+    /// Past this much later than it was due, a ride is clearly behind.
+    static let clearlyBehind: TimeInterval = 60
+    /// An arrival held for a ride that's behind comes back only once it looks this much too late.
+    static let behindSlack: TimeInterval = 90
+
+    /// Nearly due off a ride whose time nobody gives live, with a fix showing more of it left than
+    /// that: when it gets in by the share still to go, so "Get off next" waits for your stop. Only
+    /// ever later than it was due, by whole minutes (each move is an update to the Lock Screen), and
+    /// held once the fix goes. With no fix at all it's by the clock.
+    private func arrivalWhenBehind() -> Date? {
+        guard boarded, log.ended[legIndex] == nil, let step = timeline.steps[safe: legIndex] else { return nil }
+        var held = behind.flatMap { $0.ride == leg.id && $0.due == step.arrival ? $0.arrival : nil }
+        let path = activeRidePath
+        if step.arrival.timeIntervalSince(now) <= TripAlerts.getOffLead(leg) + 60, path.count > 1,
+           let fix = trustedFix, (fix.accuracy ?? 0) <= 65,
+           let progress = PathProgress.locate(fix.coordinate, on: path),
+           progress.distanceFromPath <= TripProgress.corridor(for: leg.mode) {
+            let length = progress.distanceAlong + progress.remaining
+            let left = length > 0 ? progress.remaining / length * step.arrival.timeIntervalSince(step.departure) : 0
+            let estimate = now.addingTimeInterval(left)
+            let isBehind = estimate > step.arrival.addingTimeInterval(Self.clearlyBehind)
+            if let current = held {
+                if TripTimeline.nextMinute(estimate) > current || estimate < current.addingTimeInterval(-Self.behindSlack) {
+                    held = isBehind ? TripTimeline.nextMinute(estimate) : nil
+                }
+            } else if isBehind {
+                held = TripTimeline.nextMinute(estimate)
+            }
+        }
+        behind = held.map { (leg.id, step.arrival, $0) }
+        return held
     }
 
     /// Location and the Live Activity, once Go has started and the trip isn't set for later: not
@@ -1444,6 +1517,7 @@ final class LiveTrip {
     private func recordBoarding(_ index: Int, at moment: Date? = nil, on known: Departure? = nil, notBefore: Date? = nil,
                                 line: String? = nil) {
         guard log.boardings[index] == nil, journey.legs.indices.contains(index) else { return }
+        earlyAlight = nil
         let at = moment ?? now
         let ride = journey.legs[index]
         let board = boardWithBusesJustLeft(for: ride)
@@ -1534,11 +1608,13 @@ final class LiveTrip {
     private var needsRoute: Bool {
         guard routing == nil, leg.end != nil else { return false }
         guard let last = lastRoute, last.legIndex == legIndex else { return true }
-        let wait: TimeInterval = walk == nil ? 30 : 15
-        guard now.timeIntervalSince(last.at) > wait else { return false }
-        // Re-route once you've strayed, and refresh now and then as fixes settle.
-        if let progress = walkProgress, progress.distanceFromPath > Self.offRouteDistance { return true }
-        return walk == nil
+        let since = now.timeIntervalSince(last.at)
+        // Re-route once you've strayed.
+        if since > 15, let progress = walkProgress, progress.distanceFromPath > Self.offRouteDistance { return true }
+        // The last try got no turns (no signal, say): the plan's own line stands in, and Go asks
+        // again now and then. A change inside a station shows no directions to ask for.
+        guard walk?.steps.isEmpty ?? true, !isChange(at: legIndex) else { return false }
+        return since > 30 && isOnline()
     }
 
     private func reroute() {
@@ -1577,6 +1653,7 @@ final class LiveTrip {
         missedSeenFor = nil
         overshotStop = false
         if case .said = replan { replan = .idle }
+        earlyAlight = nil
         yourBusID = nil
         confirmedBusMatch = nil
         pendingBusMatch = nil
@@ -1815,6 +1892,7 @@ final class LiveTrip {
             return
         }
         captureUndo("Switched route")
+        earlyAlight = nil
         let replacedCurrent = offer.origin.resumeAt <= legIndex
         splicedFrom = offer.origin.resumeAt
         splicedProvider = offer.journey.sources.first?.provider
@@ -1916,6 +1994,9 @@ final class LiveTrip {
             state.detail = [active.headsign.map { "towards \(StopName.short($0))" }, standing(leg)].compactMap { $0 }.joined(separator: " · ")
             state.countdownLabel = "Leaves"
             state.countdownTo = rideDeparture
+            if let (bus, sooner) = soonerBus {
+                state.detail = soonerText(bus, when: "at \(clock(bus.expected))", sooner: sooner)
+            }
             if let gone, gone.leg == legIndex {
                 // The one you were at has left: as the card has it, missed or asking.
                 let left = clock(gone.departure) + (namesLine(of: gone) ? " \(lineName(of: gone))" : "")
@@ -1995,9 +2076,6 @@ final class LiveTrip {
     }
 
     static func distanceText(_ metres: Double) -> String {
-            if let (bus, sooner) = soonerBus {
-                state.detail = soonerText(bus, when: "at \(clock(bus.expected))", sooner: sooner)
-            }
         metres < 1000 ? "\(Int((metres / 10).rounded()) * 10) m" : String(format: "%.1f km", metres / 1000)
     }
 }

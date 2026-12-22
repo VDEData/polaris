@@ -43,9 +43,7 @@ enum TripAlerts {
         var alerts: [TripAlert] = []
         for (offset, leg) in journey.legs.enumerated().dropFirst(index) where leg.mode.isTransit && log.ended[offset] == nil {
             let then = followUpText(for: journey, timeline: timeline, after: offset, destination: destination)
-            // Long enough to get up and to the doors, scaled down for short 1–3 stop rides.
-            let lead = min(90, max(45, leg.duration * 0.4))
-            let getOff = leg.arrival.addingTimeInterval(-lead)
+            let getOff = leg.arrival.addingTimeInterval(-getOffLead(leg))
             if due("getoff.\(offset)", getOff, 30), leg.duration >= 90 {
                 alerts.append(TripAlert(id: "getoff.\(offset)", date: getOff, title: "Get off at \(StopName.short(leg.toName)) next",
                                         body: then, timeSensitive: true))
@@ -60,6 +58,10 @@ enum TripAlerts {
         }
         return alerts
     }
+
+    /// How long before a ride gets in its alert goes: long enough to get up and to the doors, scaled
+    /// down for short 1–3 stop rides.
+    nonisolated static func getOffLead(_ leg: Leg) -> TimeInterval { min(90, max(45, leg.duration * 0.4)) }
 
     /// What comes right after transit leg `offset`, accurately reflecting whether a walk follows or
     /// the ride itself ends at the destination.

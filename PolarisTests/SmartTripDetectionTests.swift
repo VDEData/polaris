@@ -546,6 +546,16 @@ struct SmartTripDetectionTests {
                             routeWalk: { _, _ in nil }, alerts: alerts, isOnline: { true })
         trip.take(.boarded(journey.legs[1]))
 
+        // Still 1.5 km short a minute and forty before it's due: the timed alert (it was 810 s) waits
+        // for the bus too, by the share of the ride still to go, and the banner with it.
+        #expect(alerts.pending.first { $0.id == "getoff.1" }?.date == T.t0.addingTimeInterval(810))
+        clock = T.t0.addingTimeInterval(800)
+        fix = LiveTrip.Fix(coordinate: T.alongRide(300), at: clock, speed: 2.0, course: 90, accuracy: 10)
+        trip.refresh()
+        #expect(alerts.pending.first { $0.id == "getoff.1" }?.date == T.t0.addingTimeInterval(1320 - 90))
+        #expect(trip.rideArrival == T.t0.addingTimeInterval(1320))
+        #expect(trip.banner.detail == "In 9 min, at \(T.t0.addingTimeInterval(1320).clock)")
+
         // Bus is stuck in traffic 1.5 km from C while clock is inside the 90 s lead (850 s, due 900 s):
         // fresh GPS must suppress early "Get off next" nudge, card, and Lock Screen assertion.
         clock = T.t0.addingTimeInterval(850)
@@ -565,6 +575,53 @@ struct SmartTripDetectionTests {
         #expect(alerts.immediate[0].id == "getoff.now.1")
         #expect(trip.card?.title == "Get off next at C")
         #expect(trip.card?.urgent == true)
+    }
+
+    /// Only a bus clearly behind, and only near its time: one on time, or with no fix to go on, keeps
+    /// its clock alert, and one stuck in traffic moves it by whole minutes, not with every look.
+    @Test func theGetOffAlertMovesOnlyForABusClearlyBehind() {
+        func ride() -> T.Drive {
+            let drive = T.Drive(T.busJourney(startingAt: T.t0), at: T.t0.addingTimeInterval(300), boards: [:], fix: T.b)
+            drive.trip.take(.boarded(drive.trip.journey.legs[1]))
+            return drive
+        }
+        func tick(_ drive: T.Drive, _ seconds: TimeInterval, along metres: Double?) {
+            drive.clock = T.t0.addingTimeInterval(seconds)
+            drive.fix = metres.map { LiveTrip.Fix(coordinate: T.alongRide($0), at: drive.clock, speed: 3, course: 90, accuracy: 10) }
+            drive.trip.refresh()
+        }
+        let due = T.t0.addingTimeInterval(900)
+        // On time: a minute and forty to go, and about that much road.
+        let onTime = ride()
+        tick(onTime, 800, along: 1490)
+        #expect(onTime.trip.rideArrival == due)
+        // Behind, but with minutes in hand to make it up.
+        let early = ride()
+        tick(early, 600, along: 300)
+        #expect(early.trip.rideArrival == due)
+        // No fix: by the clock.
+        let blind = ride()
+        tick(blind, 800, along: nil)
+        #expect(blind.trip.rideArrival == due)
+        #expect(blind.alerts.time("getoff.1") == T.t0.addingTimeInterval(810))
+
+        // Stuck for two minutes at the same lights.
+        let stuck = ride()
+        tick(stuck, 800, along: 900)
+        let sent = stuck.alerts.schedules
+        var arrivals: [Date] = []
+        for second in stride(from: 802.0, through: 920, by: 2) {
+            tick(stuck, second, along: 900)
+            if arrivals.last != stuck.trip.rideArrival { arrivals.append(stuck.trip.rideArrival) }
+        }
+        #expect(arrivals.count <= 3 && arrivals == arrivals.sorted())
+        #expect(stuck.alerts.schedules - sent <= 2)
+        #expect(stuck.trip.legIndex == 1)
+        // Moving again and nearly there, it comes back to what's left; the signal going keeps it.
+        tick(stuck, 960, along: 1500)
+        #expect(stuck.trip.rideArrival == T.t0.addingTimeInterval(1080))
+        tick(stuck, 1010, along: nil)
+        #expect(stuck.trip.rideArrival == T.t0.addingTimeInterval(1080) && stuck.trip.legIndex == 1)
     }
 
     @Test func undergroundLockScreenDoesNotAssertLiveNextStop() {
@@ -650,6 +707,57 @@ struct SmartTripDetectionTests {
             walkTrip.refresh()
         }
         #expect(walkTrip.legIndex == 1, "Undo of early alighting must stick for this leg")
+    }
+
+    /// A bus that turns off its road for roadworks and crawls looks like someone walking away from
+    /// it, so Go moves on to the walk. Once it picks up speed nobody is on foot: the ride and its
+    /// get-off alert come back by themselves.
+    @Test func aDivertedBusPicksItsRideBackUp() {
+        /// Off the road by `metres` to the south, 400 m along it.
+        func off(_ metres: Double) -> Coordinate {
+            Coordinate(latitude: T.b.latitude - metres / 110_540.0, longitude: T.alongRide(400).longitude)
+        }
+        func crawledOff() -> T.Drive {
+            let drive = T.Drive(T.busJourney(startingAt: T.t0), at: T.t0.addingTimeInterval(300), boards: [:], fix: T.b)
+            drive.trip.take(.boarded(drive.trip.journey.legs[1]))
+            tick(drive, 360, T.alongRide(400), 8)
+            for step in 0...3 { tick(drive, 380 + Double(step) * 8, off(100 + Double(step) * 14), 1.8) }
+            return drive
+        }
+        func tick(_ drive: T.Drive, _ seconds: TimeInterval, _ place: Coordinate, _ speed: Double, accuracy: Double = 10) {
+            drive.clock = T.t0.addingTimeInterval(seconds)
+            drive.fix = LiveTrip.Fix(coordinate: place, at: drive.clock, speed: speed, accuracy: accuracy)
+            drive.trip.refresh()
+        }
+
+        let bus = crawledOff()
+        #expect(bus.trip.legIndex == 2, "taken for getting off early")
+        #expect(bus.alerts.time("getoff.1") == nil)
+        for step in 0...8 { tick(bus, 430 + Double(step) * 2, off(160 + Double(step) * 14), 7) }
+        #expect(bus.trip.legIndex == 1 && bus.trip.boarded)
+        #expect(bus.alerts.time("getoff.1") == T.t0.addingTimeInterval(810))
+        #expect(bus.trip.undoLabel == nil)
+        // It crawls again further on: that has been answered.
+        for step in 0...4 { tick(bus, 460 + Double(step) * 8, off(290 + Double(step) * 14), 1.8) }
+        #expect(bus.trip.legIndex == 1)
+
+        // On foot, however long: still off the bus. One wild fix isn't a bus either.
+        let walker = crawledOff()
+        for step in 0...60 { tick(walker, 410 + Double(step) * 4, off(145 + Double(step) * 5.5), 1.4) }
+        tick(walker, 652, off(700), 9, accuracy: 60)
+        tick(walker, 654, off(480), 1.4)
+        #expect(walker.trip.legIndex == 2)
+
+        // Minutes later, moving fast is something else: another bus, a lift.
+        let later = crawledOff()
+        for step in 0...8 { tick(later, 720 + Double(step) * 2, off(160 + Double(step) * 14), 7) }
+        #expect(later.trip.legIndex == 2)
+
+        // You said where you are since: that stands.
+        let said = crawledOff()
+        said.trip.select(0)
+        for step in 0...8 { tick(said, 430 + Double(step) * 2, off(160 + Double(step) * 14), 7) }
+        #expect(said.trip.legIndex == 0)
     }
 
     @Test func coarseStationFixAndBigStationWalkAllowClockCompletion() {

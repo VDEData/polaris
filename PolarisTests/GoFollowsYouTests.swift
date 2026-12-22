@@ -538,6 +538,77 @@ struct GoFollowsYouTests {
         #expect(later.trip.legIndex == 1)
     }
 
+    // MARK: Walking directions
+
+    /// The walk asked for with no signal (Go ended a Tube ride by the clock, still underground):
+    /// the source's own line stands in, with no turns, and Go asks again every half minute until
+    /// there are some, while there's a way to ask.
+    @Test func directionsThatFailComeBack() async {
+        let journey = T.busJourney(startingAt: T.t0)
+        let query = JourneyQuery(origin: Place(name: "Start", coordinate: T.a), destination: Place(name: "D", coordinate: T.d), time: .leaveNow)
+        var clock = T.t0, online = false, asked = 0
+        let turns = WalkRoute(path: [T.a, T.b], steps: [.init(instruction: "", distance: 40), .init(instruction: "Turn left onto Euston Road", distance: 237)],
+                              distance: 277, expectedTime: 200)
+        let trip = LiveTrip(journey: journey, query: query, location: LocationService(), departures: DepartureStore(),
+                            clock: { clock }, fix: { LiveTrip.Fix(coordinate: T.a, at: clock, accuracy: 10) }, boards: { _ in nil }, loadBoard: { _ in },
+                            routeWalk: { _, _ in
+                                asked += 1
+                                return online ? turns : nil
+                            }, alerts: T.RecordedAlerts(), isOnline: { online })
+        func tick(_ seconds: TimeInterval) async {
+            clock = GoBusTests.after(seconds)
+            trip.refresh()
+            for _ in 0..<20 { await Task.yield() }
+        }
+        await tick(0)
+        #expect(asked == 1 && trip.guidance?.instruction == nil)
+        // No signal: nothing to ask with.
+        await tick(40)
+        #expect(asked == 1)
+        online = true
+        await tick(42)
+        #expect(asked == 2)
+        #expect(trip.guidance?.instruction == "Turn left onto Euston Road")
+        // Got them: not asked for again while you're on the way.
+        await tick(80)
+        await tick(120)
+        #expect(asked == 2)
+    }
+
+    /// Where the walk can't be routed at all, it's asked for each half minute, not each look; and a
+    /// change inside a station, which shows no directions, isn't asked about again.
+    @Test func directionsAreNotAskedForTooOften() async {
+        let query = JourneyQuery(origin: Place(name: "Start", coordinate: T.a), destination: Place(name: "D", coordinate: T.d), time: .leaveNow)
+        var clock = T.t0, asked = 0
+        func trip(_ journey: Journey, at place: Coordinate) -> LiveTrip {
+            LiveTrip(journey: journey, query: query, location: LocationService(), departures: DepartureStore(),
+                     clock: { clock }, fix: { LiveTrip.Fix(coordinate: place, at: clock, accuracy: 10) }, boards: { _ in nil }, loadBoard: { _ in },
+                     routeWalk: { _, _ in
+                         asked += 1
+                         return nil
+                     }, alerts: T.RecordedAlerts(), isOnline: { true })
+        }
+        func run(_ trip: LiveTrip, from start: Date) async {
+            for second in stride(from: 0.0, through: 100, by: 2) {
+                clock = start.addingTimeInterval(second)
+                trip.refresh()
+                for _ in 0..<10 { await Task.yield() }
+            }
+        }
+        let street = trip(T.busJourney(startingAt: T.t0), at: T.a)
+        await run(street, from: T.t0)
+        #expect(asked == 4, "at 0, 32, 64 and 96 seconds")
+
+        var change = Self.bakerloo
+        change.sources = [SourceTag(provider: .transitous, variant: "Fastest")]
+        clock = Self.at("06:49:10")
+        asked = 0
+        let platform = trip(change, at: T.bakerStreet)
+        #expect(platform.isChange(at: platform.legIndex))
+        await run(platform, from: Self.at("06:49:10"))
+        #expect(asked <= 1)
+    }
+
     // MARK: Station names
 
     /// The banner and the Lock Screen leave off what kind of station it is, which is there to match
