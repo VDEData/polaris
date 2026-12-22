@@ -103,7 +103,7 @@ data class BusSnapshot(
         val colors = lines.associate { it.line.lineID to it.line.lineColor }
         return coming.map { bus ->
             Departure(
-                id = "tfl-${bus.vehicleID}",
+                id = departureID(bus.vehicleID),
                 line = bus.lineName,
                 mode = LegMode.bus,
                 lineColor = colors[bus.lineID] ?: ride.lineColor,
@@ -124,7 +124,16 @@ data class BusSnapshot(
     fun buses(line: Line, at: Instant): List<TfLBuses.Bus> =
         TfLBuses.buses(line.route, predictions + passed, at, observedAt = line.answeredAt ?: updatedAt)
 
+    /** The bus a departure is, while it's still coming. */
+    fun approach(departureID: String, at: Instant): Approach? = vehicle(departureID)?.let { id -> approaching(at).firstOrNull { it.vehicleID == id } }
+
     companion object {
+        private const val TRACKED = "tfl-"
+
+        /** The departure a bus is on a board, and back. */
+        fun departureID(vehicleID: String): String = TRACKED + vehicleID
+        fun vehicle(departureID: String): String? = if (departureID.startsWith(TRACKED)) departureID.drop(TRACKED.length) else null
+
         /** TfL's times are good for this long after it gave them. */
         const val FRESH_SECONDS = 120.0
 
