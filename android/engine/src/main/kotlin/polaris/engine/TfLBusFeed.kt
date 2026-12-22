@@ -203,7 +203,11 @@ class TfLBusFeed(
                     line.answer = Answer(fresh, before?.let { TfLBuses.passed(it.predictions + it.passed, fresh, at) }.orEmpty(), at)
                     line.problem = null
                 }
-                Reply.Refused -> line.problem = Problem.unreachable
+                // It doesn't know the line, so nothing runs on it.
+                Reply.Refused -> {
+                    line.answer = Answer(emptyList(), emptyList(), at)
+                    line.problem = null
+                }
                 is Reply.Failed -> line.problem = reply.problem
             }
         }

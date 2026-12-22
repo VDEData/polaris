@@ -58,6 +58,8 @@ data class DepartureBoard(
     val alerts: List<ServiceAlert> = emptyList(),
     /** You chose the planned one yourself: a later ride keeps it for as long as you can make it. */
     val isInsisted: Boolean = false,
+    /** Bus lines TfL has just listed every bus of ([BusSnapshot.followed]). */
+    val followed: Set<String> = emptySet(),
 ) {
     val planned: Departure? get() = departures.firstOrNull { it.id == plannedId }
 

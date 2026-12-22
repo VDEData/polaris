@@ -1,6 +1,7 @@
 package polaris.engine
 
 import polaris.engine.DepartureChoices.Caption
+import polaris.engine.PlannedTrip.Lost.Reason
 import polaris.engine.PlannedTripFixture.at
 import polaris.engine.PlannedTripFixture.board
 import polaris.engine.PlannedTripFixture.bus
@@ -80,7 +81,7 @@ class DepartureChoicesTest {
     // The line under the control
 
     private fun status(
-        service: Departure?, bus: BusSnapshot.Approach? = null, lost: DeparturePick? = null, state: RideTimes.State? = RideTimes.State.live,
+        service: Departure?, bus: BusSnapshot.Approach? = null, lost: PlannedTrip.Lost? = null, state: RideTimes.State? = RideTimes.State.live,
         ready: Number = 6, shown: Boolean = false,
     ) = RideStatus.make(service, bus, lost, state, at(ready), t0, shown)
 
@@ -104,9 +105,13 @@ class DepartureChoicesTest {
     }
 
     @Test fun theLineSaysWhatBecameOfTheOneYouTapped() {
-        val lost = DeparturePick(departure("tfl-Z", at = -2), byYou = true)
-        assertEquals(RideStatus.Lost(at(-2), hasGone = true, next = at(9)), status(departure("tfl-A", at = 9), lost = lost))
-        assertEquals(RideStatus.Lost(at(8), hasGone = false, next = null), status(null, lost = DeparturePick(departure("x", at = 8), byYou = true)))
+        val service = departure("tfl-A", at = 9)
+        fun lost(minutes: Int, reason: Reason) = PlannedTrip.Lost(DeparturePick(departure("tfl-Z", at = minutes), byYou = true), reason)
+        assertEquals(RideStatus.Lost(at(-2), Reason.gone, next = at(9)), status(service, lost = lost(-2, Reason.gone)))
+        assertEquals(RideStatus.Lost(at(5), Reason.tooFar, next = at(9)), status(service, lost = lost(5, Reason.tooFar)))
+        assertEquals(RideStatus.Lost(at(-1), Reason.gone, next = at(9)), status(service, lost = lost(-1, Reason.tooFar)), "past its time it has gone, whatever let go of it")
+        assertEquals(RideStatus.Lost(at(5), Reason.notComing, next = null), status(null, lost = lost(5, Reason.notComing)))
+        assertEquals(RideStatus.Lost(at(-1), Reason.cancelled, next = null), status(null, lost = lost(-1, Reason.cancelled)))
         val train = departure("t", at = 9, mode = LegMode.rail)
         assertEquals(RideStatus.OnTime, status(train, state = null))
         assertEquals(RideStatus.Late(4), status(train.copy(scheduled = at(5)), state = null))

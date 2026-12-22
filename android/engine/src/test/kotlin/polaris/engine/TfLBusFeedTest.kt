@@ -161,7 +161,8 @@ class TfLBusFeedTest {
     @Test fun aLineTfLDoesNotKnowDoesNotTakeTheOthersWithIt() = runTest {
         val reader = feed { if ("ul5" in it.arrivalLines!!) HttpResponse(404, ByteArray(0)) else oneBusEach(it) }.reader()
         val times = reader.times(listOf("244", "UL5", "380"), null)
-        assertEquals(setOf("244", "380"), times.answers.keys)
+        assertEquals(mapOf("244" to listOf("BUS244"), "ul5" to emptyList(), "380" to listOf("BUS380")), times.vehicles())
+        assertNull(times.problem, "TfL not knowing it is an answer: nothing runs on it")
         assertEquals(listOf("Line/244,ul5,380/Arrivals", "Line/244/Arrivals", "Line/ul5/Arrivals", "Line/380/Arrivals"), asked)
     }
 

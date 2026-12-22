@@ -51,14 +51,14 @@ data class DepartureChoices(
          * @param room how many fit.
          */
         fun make(
-            board: DepartureBoard?, ride: Leg, ready: Instant, now: Instant, differences: Map<String, Double> = emptyMap(), room: Int,
+            board: DepartureBoard?, ride: Leg, ready: Instant, now: Instant, differences: Map<String, Int> = emptyMap(), room: Int,
         ): DepartureChoices {
             // Gone ones are no choice; yours stays until the route moves on from it.
             val open = board?.departures.orEmpty().filter { !it.hasGone(now) || it.id == board?.plannedId }
             if (board == null || open.isEmpty() || room <= 0) return DepartureChoices()
             // From the one before the first you can make, so there's one to run for. It doesn't move
             // when you tap: what you tapped stays under your finger.
-            val first = open.indexOfFirst { !it.isCancelled && it.expected >= ready.plusSeconds(-PlannedTrip.HURRY_SECONDS) }
+            val first = open.indexOfFirst { !it.isCancelled && !it.isTooSoon(ride, ready) }
                 .let { if (it < 0) open.lastIndex else it }
             var start = maxOf(0, first - 1)
             val yours = open.indexOfFirst { it.id == board.plannedId }
@@ -72,22 +72,19 @@ data class DepartureChoices(
             return DepartureChoices(shown.map { choice(it, board, ride, ready, now, differences[it.id]) }, open.size - shown.size)
         }
 
-        private fun choice(departure: Departure, board: DepartureBoard, ride: Leg, ready: Instant, now: Instant, difference: Double?): Choice {
+        private fun choice(departure: Departure, board: DepartureBoard, ride: Leg, ready: Instant, now: Instant, difference: Int?): Choice {
             val yours = departure.id == board.plannedId
             val caption = when {
                 departure.notRunning != null -> Caption.NotRunning
                 departure.isCancelled -> Caption.Cancelled
                 departure.reportedClosed != null -> Caption.MayNotRun
                 yours -> wait(departure.expected, now)
-                isTooSoon(departure, ready) -> Caption.TooSoon
-                else -> change(difference ?: board.arrivalDifference(departure) ?: (departure.expected since ride.departure))
+                departure.isTooSoon(ride, ready) -> Caption.TooSoon
+                else -> change(difference ?: board.arrivalMinutes(departure) ?: Strip.shownMinutes(ride.departure, departure.expected))
             }
             val isOtherLine = ride.line != null && Journey.normalise(ride.line) != Journey.normalise(departure.line)
             return Choice(departure, yours, caption, departure.line.takeIf { isOtherLine })
         }
-
-        /** Leaves before you can be at the stop, even hurrying. */
-        fun isTooSoon(departure: Departure, ready: Instant): Boolean = departure.expected < ready.plusSeconds(-PlannedTrip.HURRY_SECONDS)
 
         /** In whole minutes; past an hour the time itself says enough. */
         private fun wait(until: Instant, now: Instant): Caption {
@@ -96,7 +93,7 @@ data class DepartureChoices(
         }
 
         /** What another departure does to when you get there. */
-        fun change(seconds: Double): Caption = if (kotlin.math.abs(seconds) < 30) Caption.Same else Caption.Change(Strip.signedMinutes(seconds))
+        fun change(minutes: Int): Caption = if (minutes == 0) Caption.Same else Caption.Change(minutes)
     }
 }
 
@@ -115,8 +112,8 @@ sealed interface RideStatus {
     /** TfL said at [checked] that the one at [at] wasn't running. */
     data class MayNotRun(val at: Instant, val checked: Instant) : RideStatus
     data class Cancelled(val at: Instant) : RideStatus
-    /** The one you tapped, at [at], has gone or isn't coming: this is the one at [next], where there is one. */
-    data class Lost(val at: Instant, val hasGone: Boolean, val next: Instant?) : RideStatus
+    /** The one you tapped, at [at], isn't yours any more: this is the one at [next], where there is one. */
+    data class Lost(val at: Instant, val reason: PlannedTrip.Lost.Reason, val next: Instant?) : RideStatus
     /** You'd have to hurry. */
     data object Tight : RideStatus
     /** Asking TfL, with nothing yet. */
@@ -128,12 +125,12 @@ sealed interface RideStatus {
     companion object {
         /**
          * @param bus yours, on the road.
-         * @param lost the one you tapped, gone since.
+         * @param lost the one you tapped, let go of since.
          * @param state what TfL can say about a bus ride's buses.
          * @param notRunningShown the page has already said why the ride has no service.
          */
         fun make(
-            service: Departure?, bus: BusSnapshot.Approach?, lost: DeparturePick?, state: RideTimes.State?,
+            service: Departure?, bus: BusSnapshot.Approach?, lost: PlannedTrip.Lost?, state: RideTimes.State?,
             ready: Instant, now: Instant, notRunningShown: Boolean = false,
         ): RideStatus? {
             if (service != null) {
@@ -141,7 +138,12 @@ sealed interface RideStatus {
                 service.reportedClosed?.let { return MayNotRun(service.scheduled, it) }
                 if (service.isCancelled) return Cancelled(service.scheduled)
             }
-            if (lost != null) return Lost(lost.time, hasGone = lost.time < now, next = service?.expected)
+            if (lost != null) {
+                // Its time past, it has gone, whatever let go of it first.
+                val reason = if (lost.pick.time < now && lost.reason != PlannedTrip.Lost.Reason.cancelled) PlannedTrip.Lost.Reason.gone
+                else lost.reason.takeIf { it != PlannedTrip.Lost.Reason.gone } ?: PlannedTrip.Lost.Reason.notComing
+                return Lost(lost.pick.time, reason, next = service?.expected)
+            }
             if (service == null) return null
             // Leaving before you can walk there: worth hurrying for, or not.
             val isTight = service.expected < ready

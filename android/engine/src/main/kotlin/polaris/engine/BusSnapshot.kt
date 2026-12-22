@@ -12,7 +12,7 @@ data class BusSnapshot(
     val lines: List<Line>,
     /** TfL's last answer, every line together. */
     val predictions: List<TfLBuses.Prediction>,
-    /** When TfL last answered: the oldest of the lines' answers when they came apart. */
+    /** When TfL last answered about any of the lines. */
     val updatedAt: Instant,
     /** Calls behind each bus, left out of the last answer: only for placing it on the road. */
     val passed: List<TfLBuses.Prediction> = emptyList(),
@@ -24,7 +24,7 @@ data class BusSnapshot(
         /** Null when none of the route's stops is the ride's. */
         val stopIndex: Int?,
         val endIndex: Int?,
-        /** When TfL last answered about this line, if not with the rest. */
+        /** When TfL last answered about this line. Null on every line: they were all answered together. */
         val answeredAt: Instant? = null,
     ) {
         val stop: TfLBuses.Route.Stop? get() = stopIndex?.let(route.stops::getOrNull)
@@ -50,6 +50,16 @@ data class BusSnapshot(
     /** Whether TfL answered recently enough at [at] to go by. */
     fun isFresh(at: Instant): Boolean = (at since updatedAt) <= FRESH_SECONDS
 
+    /** When TfL answered about [line], or null where it hasn't. */
+    private fun answered(line: Line): Instant? = line.answeredAt ?: updatedAt.takeIf { lines.none { it.answeredAt != null } }
+
+    /** The same as [isFresh] for one line: with several, TfL can answer about one and not another. */
+    fun isFresh(line: Line, at: Instant): Boolean = answered(line)?.let { (at since it) <= FRESH_SECONDS } ?: false
+
+    /** The lines TfL has just said which buses are coming for: one of theirs it doesn't list isn't. */
+    fun followed(at: Instant): Set<String> =
+        lines.filter { it.stop != null && isFresh(it, at) }.map { Journey.normalise(it.line.lineName) }.toSet()
+
     /** The buses still to reach your stop, on any of the lines, soonest first. */
     fun approaching(at: Instant): List<Approach> =
         lines.flatMap { approaching(it, at) }.sortedBy { it.due }.distinctBy { it.vehicleID }
@@ -57,7 +67,8 @@ data class BusSnapshot(
     private fun approaching(line: Line, at: Instant): List<Approach> {
         val stopIndex = line.stopIndex ?: return emptyList()
         val stop = line.stop ?: return emptyList()
-        val answered = line.answeredAt ?: updatedAt
+        // One line's times gone old while the others' were kept up say nothing now.
+        val answered = answered(line)?.takeIf { (minOf(at, updatedAt) since it) <= FRESH_SECONDS } ?: return emptyList()
         return line.route.own(predictions).groupBy { it.vehicleID }.mapNotNull { (vehicle, times) ->
             val calls = times.mapNotNull { time -> line.route.indexOf(time.stopID)?.let { it to time.expected } }.sortedBy { it.first }
             val due = calls.firstOrNull { it.first == stopIndex }?.second ?: return@mapNotNull null

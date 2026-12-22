@@ -105,12 +105,12 @@ class TripPlannerTest {
         planner.take(b, ride, journey, TimeMode.LeaveNow)
         world.now = at(14)
         val after = plan()
-        assertEquals(b.id, after.lost[ride.id]?.id)
+        assertEquals(b.id, after.lost[ride.id]?.pick?.id)
         planner.settle(after)
-        assertEquals(b.id, planner.state.value.lost[ride.id]?.id)
+        assertEquals(b.id, planner.state.value.lost[ride.id]?.pick?.id)
         assertEquals(c.id, plan().service(ride)?.id)
         planner.settle(plan())
-        assertEquals(b.id, planner.state.value.lost[ride.id]?.id, "still said, until you tap another")
+        assertEquals(b.id, planner.state.value.lost[ride.id]?.pick?.id, "still said, until you tap another")
         planner.take(c, ride, journey, TimeMode.LeaveNow)
         assertNull(planner.state.value.lost[ride.id])
     }
@@ -231,6 +231,32 @@ class TripPlannerTest {
         world.now = at(1)
         world.refresh(both)
         assertEquals(State.noBuses, world.rides.state(both, world.now))
+    }
+
+    /** One line answered for and the other not: each goes by its own answer. */
+    @Test fun eachLineIsAsFreshAsItsOwnAnswer() = runTest {
+        val both = watch.copy(alternatives = listOf(BusWatch.WatchedLine("380", "380", boarding = stop, alighting = off)))
+        val world = World(this).apply { buses = listOf(Triple("LTZ244", "244", 8.0), Triple("LTZ380", "380", 9.0)) }
+        world.refresh(both)
+        val snapshot = assertNotNull(world.rides.snapshot(both))
+        assertEquals(setOf("244", "380"), snapshot.followed(t0))
+        assertEquals(2, snapshot.approaching(t0).size)
+        // Three minutes on, only the 244 has been answered for again: the 380's times are too old to say anything.
+        val later = at(3)
+        val apart = snapshot.copy(updatedAt = later, lines = snapshot.lines.map { if (it.line.lineID == "244") it.copy(answeredAt = later) else it })
+        assertEquals(setOf("244"), apart.followed(later))
+        assertEquals(listOf("244"), apart.approaching(later).map { it.lineID })
+    }
+
+    /** None coming, then TfL can't be asked: that's no longer known. */
+    @Test fun noneComingIsOnlySaidWhileTfLAnswers() = runTest {
+        val world = World(this).apply { buses = emptyList() }
+        world.refresh(watch)
+        assertEquals(State.noBuses, world.rides.state(watch, world.now))
+        world.failing = { ProviderError.Http(503) }
+        world.now = world.now.plusSeconds(40)
+        world.refresh(watch)
+        assertEquals(State.unavailable, world.rides.state(watch, world.now))
     }
 
     /** A blip keeps the last answer on show, until it's too old to go by. */

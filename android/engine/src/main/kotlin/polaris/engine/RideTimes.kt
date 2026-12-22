@@ -52,8 +52,8 @@ class RideTimes(private val feed: TfLBusFeed) {
         if (snapshot != null && snapshot.approaching(now).isNotEmpty()) return State.live
         // Its lines exist, or some do, but none calls at this stop.
         if (watch.allLines.all { line -> line.lineID in ride.noMatch || ride.found[line.lineID]?.let { it.stopIndex == null } == true }) return State.notTfL
-        // None coming is only said once every line has been looked for and answered.
-        if (snapshot != null && !ride.isLoading && ride.problem == null) return State.noBuses
+        // None is only true with an answer about every line, and no failure since.
+        if (snapshot != null && !ride.isLoading && ride.problem == null && snapshot.lines.all { it.stop == null || snapshot.isFresh(it, now) }) return State.noBuses
         return if (ride.problem == null && (times.value.asking > 0 || ride.isLoading)) State.loading else State.unavailable
     }
 

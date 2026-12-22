@@ -32,8 +32,8 @@ class TripPlanner(
     data class State(
         /** The departure each ride is going for: picked for you, or tapped. */
         val picks: Map<String, DeparturePick> = emptyMap(),
-        /** One you tapped that has gone or been cancelled since, until you tap another. */
-        val lost: Map<String, DeparturePick> = emptyMap(),
+        /** One you tapped that the route has had to let go of, until you tap another. */
+        val lost: Map<String, PlannedTrip.Lost> = emptyMap(),
         /** Seconds of walking still to do to a journey's first ride, once you're seen on the way to it. */
         val walkLeft: Map<String, Double> = emptyMap(),
     )
@@ -58,8 +58,10 @@ class TripPlanner(
     /** A ride's departures: TfL's live buses with the timetable after them, or the timetable. */
     fun board(ride: Leg, now: Instant): DepartureBoard? {
         val timetable = departures.board(ride)?.value
-        val live = live(ride, now)?.departures(ride, now).orEmpty()
-        return if (live.isEmpty()) timetable else DepartureBoard.merging(live, ride, timetable, now)
+        val snapshot = live(ride, now) ?: return timetable
+        val live = snapshot.departures(ride, now)
+        val board = if (live.isEmpty()) timetable else DepartureBoard.merging(live, ride, timetable, now)
+        return board?.copy(followed = snapshot.followed(now))
     }
 
     private fun live(ride: Leg, now: Instant): BusSnapshot? =
@@ -84,8 +86,9 @@ class TripPlanner(
      */
     fun take(departure: Departure, ride: Leg, journey: Journey, leaving: TimeMode) {
         _state.update { it.copy(picks = it.picks - ride.id, lost = it.lost - ride.id) }
-        val own = plan(journey, leaving, clock()).service(ride)
-        _state.update { it.copy(picks = it.picks + (ride.id to DeparturePick(departure, byYou = own?.id != departure.id))) }
+        val now = clock()
+        val own = plan(journey, leaving, now).service(ride)
+        _state.update { it.copy(picks = it.picks + (ride.id to DeparturePick(departure, byYou = own?.id != departure.id, seen = now))) }
     }
 
     /** Keeps what a plan picked, so the next one doesn't change its mind over a few seconds. */

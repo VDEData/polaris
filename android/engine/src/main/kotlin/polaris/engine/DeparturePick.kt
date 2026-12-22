@@ -6,45 +6,81 @@ import kotlin.math.abs
 // Ported from Polaris/Engine/BusSnapshot.swift and PlannedTrip.swift.
 
 /**
- * The departure a ride is going for: enough to find it again on the next board, which may know the
- * same bus by TfL's number rather than the timetable's.
+ * The departure a ride is going for: the one picked for you, or the one you tapped. Kept whole, as
+ * the same bus changes id when TfL starts (or stops) following it, and to go by while nobody can
+ * say more.
  */
 data class DeparturePick(
-    val id: String,
-    val line: String,
-    val time: Instant,
+    /** As it last stood. */
+    val departure: Departure,
     /** You tapped it, so it stays until it goes. */
     val byYou: Boolean = false,
+    /** When it was last on a board. */
+    val seen: Instant? = null,
 ) {
-    constructor(departure: Departure, byYou: Boolean = false) : this(departure.id, departure.line, departure.expected, byYou)
+    val id: String get() = departure.id
+    val line: String get() = departure.line
+    val time: Instant get() = departure.expected
 
     /** The same departure on [board], as it stands now. */
     fun find(board: DepartureBoard): Departure? {
         board.departures.firstOrNull { it.id == id }?.let { return it }
         val key = Journey.normalise(line)
-        val wasTracked = BusSnapshot.vehicle(id) != null
         // Another bus TfL is following is another bus, however close behind.
-        val same = board.departures.filter { Journey.normalise(it.line) == key && !(wasTracked && it.isTracked) }
+        val same = board.departures.filter { Journey.normalise(it.line) == key && !(departure.isTracked && it.isTracked) }
         same.minByOrNull { abs(it.expected since time) }?.takeIf { abs(it.expected since time) <= SAME_BUS_SECONDS }?.let { return it }
         // Picked off the timetable, and TfL now follows that line's buses: it is running late, and
         // is the first of them from its time on.
         return same.firstOrNull { it.isTracked && it.expected > time }
     }
 
+    /** Whether you can still go for it, by the board as it is now. */
+    sealed interface Standing {
+        data class On(val departure: Departure) : Standing
+        /** Not on the board, which can't say it isn't coming. */
+        data object Unseen : Standing
+        data class Lost(val reason: PlannedTrip.Lost.Reason) : Standing
+    }
+
+    fun standing(board: DepartureBoard, now: Instant): Standing {
+        find(board)?.let { found ->
+            return when {
+                found.isCancelled -> Standing.Lost(PlannedTrip.Lost.Reason.cancelled)
+                found.hasGone(now) -> Standing.Lost(PlannedTrip.Lost.Reason.gone)
+                else -> Standing.On(found)
+            }
+        }
+        if (departure.hasGone(now)) return Standing.Lost(PlannedTrip.Lost.Reason.gone)
+        val isOff = if (departure.isTracked) {
+            Journey.normalise(line) in board.followed && (seen == null || (now since seen) >= MISSED_SECONDS)
+        } else {
+            // TfL may not have picked up a timetable's bus yet, and nothing says it won't run.
+            departure.mode != LegMode.bus && (board.departures.lastOrNull()?.expected ?: Instant.MIN) >= time
+        }
+        return if (isOff) Standing.Lost(PlannedTrip.Lost.Reason.notComing) else Standing.Unseen
+    }
+
     /** The same choice, its time not moved enough to write down again. */
-    fun isSettled(other: DeparturePick): Boolean = id == other.id && byYou == other.byYou && abs(time since other.time) < 15
+    fun isSettled(other: DeparturePick): Boolean = id == other.id && byYou == other.byYou && abs(time since other.time) < 15 &&
+        (seen == other.seen || (seen != null && other.seen != null && abs(seen since other.seen) < 15))
 
     companion object {
         /** Two times this close on one line are the same bus. */
         const val SAME_BUS_SECONDS = 4 * 60.0
+
+        /** One of TfL's answers can miss a bus out: it takes two running to say it isn't coming. */
+        const val MISSED_SECONDS = 45.0
     }
 }
 
 /** A bus TfL is following, rather than one the timetable says will come. */
-val Departure.isTracked: Boolean get() = BusSnapshot.vehicle(id) != null
+val Departure.isTracked: Boolean get() = isLive
 
 /** Gone, with a minute's grace for doors closing and a board a little behind. */
-fun Departure.hasGone(now: Instant): Boolean = expected.plusSeconds(StaleResults.GRACE_SECONDS) < now
+fun Departure.hasGone(now: Instant): Boolean = expected.plusSeconds(TripTimeline.catchGrace) < now
+
+/** It leaves before you could be at its stop, even hurrying. [ready] is when you can be at [ride]'s own. */
+fun Departure.isTooSoon(ride: Leg, ready: Instant): Boolean = expected < ready.plusSeconds(extraWalk(ride) - PlannedTrip.HURRY_SECONDS)
 
 /**
  * Metres from [ride]'s own stop to the one this leaves from, where it's another stop. The letters
@@ -71,6 +107,12 @@ private fun flag(platform: String): String? =
 /** How far ahead TfL lists a line's buses: half an hour, from the first stop of a route to the last. */
 internal const val LIVE_COVER_SECONDS = 28 * 60L
 
+/** Further off than this, a bus TfL isn't following may be one that hasn't started its run. */
+private const val NOT_OUT_YET_SECONDS = 15 * 60L
+
+/** A live bus this much later than the timetable's is still that bus. */
+private const val LATE_BUS_SECONDS = 6 * 60.0
+
 /**
  * A ride's departures from TfL's [live] buses, with the timetable after them. As far ahead as TfL
  * looks, the buses it follows are the ones really coming, so the timetable's for the same line are
@@ -80,9 +122,16 @@ internal const val LIVE_COVER_SECONDS = 28 * 60L
  */
 fun DepartureBoard.Companion.merging(live: List<Departure>, ride: Leg, timetable: DepartureBoard?, now: Instant): DepartureBoard {
     val last = live.groupBy { Journey.normalise(it.line) }.mapValues { (_, buses) -> buses.maxOf { it.expected } }
+    /** The plan's own, far enough off that it may not have set out yet, and none of the live ones is it. */
+    fun hasNotSetOut(departure: Departure): Boolean {
+        if (departure.id != timetable?.plannedId || departure.expected <= now.plusSeconds(NOT_OUT_YET_SECONDS)) return false
+        val followed = nearest(departure.expected, departure.line, live) ?: return true
+        return (followed.expected since departure.expected) > LATE_BUS_SECONDS
+    }
     val after = timetable?.departures.orEmpty().filter { departure ->
         val end = last[Journey.normalise(departure.line)]
-        departure.mode != LegMode.bus || end == null || departure.expected > maxOf(end.plusSeconds(5 * 60), now.plusSeconds(LIVE_COVER_SECONDS))
+        departure.mode != LegMode.bus || end == null || hasNotSetOut(departure) ||
+            departure.expected > maxOf(end.plusSeconds(5 * 60), now.plusSeconds(LIVE_COVER_SECONDS))
     }
     val all = (live + after).sortedBy { it.expected }
     return DepartureBoard(
@@ -102,7 +151,11 @@ internal fun nearest(target: Instant, line: String?, departures: List<Departure>
     val key = line?.let(Journey::normalise)
     val early = target.plusSeconds(-DeparturePick.SAME_BUS_SECONDS)
     fun gap(departure: Departure) = abs(departure.expected since target)
-    return departures.filter { key != null && Journey.normalise(it.line) == key && it.expected >= early && it.expected <= target.plusSeconds(6 * 60) }.minByOrNull(::gap)
+    return departures.filter { key != null && Journey.normalise(it.line) == key && it.expected >= early && it.expected <= target.plusSeconds(LATE_BUS_SECONDS) }.minByOrNull(::gap)
         ?: departures.filter { it.expected >= target }.minByOrNull { it.expected }
         ?: departures.filter { it.expected >= early }.minByOrNull(::gap)
 }
+
+/** The board with [pick] as the one the ride is going for, where it's still on it. */
+fun DepartureBoard.going(pick: DeparturePick?): DepartureBoard =
+    pick?.find(this)?.let { copy(plannedId = it.id, isInsisted = pick.byYou) } ?: this

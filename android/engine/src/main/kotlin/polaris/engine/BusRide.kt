@@ -24,7 +24,7 @@ internal data class BusRide(
         val lines = watch.allLines.mapNotNull { line -> found[line.lineID]?.copy(line = line, answeredAt = answers[line.lineID]?.at) }
         val said = lines.mapNotNull { answers[it.line.lineID] }
         if (said.isEmpty()) null
-        else BusSnapshot(watch, lines, said.flatMap { it.predictions }, said.minOf { it.at }, said.flatMap { it.passed })
+        else BusSnapshot(watch, lines, said.flatMap { it.predictions }, said.maxOf { it.at }, said.flatMap { it.passed })
     }
 
     val missing: List<BusWatch.WatchedLine> get() = watch.allLines.filter { it.lineID !in found && it.lineID !in noMatch }
