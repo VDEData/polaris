@@ -258,4 +258,44 @@ class RightBusEdgeTest {
         assertEquals(true, store.trip?.picks?.get("bus")?.departure?.isCancelled)
         trip.stop()
     }
+
+    // On the list
+
+    @Test fun aCardGoesByTheTrainAfterOneThatsCancelled() = runTest {
+        val journey = busThenTrain(22.0, 32.0)
+        val (_, first, second) = journey.legs
+        // The 244 at 6 is off; trains at 22 and 42.
+        fun stopTimes(line: String, mode: String, from: Coordinate, to: Pair<String, Coordinate>, ride: Int, vararg leaves: Pair<Int, Boolean>) =
+            leaves.joinToString(",", """{"stopTimes":[""", "]}") { (minutes, isOff) ->
+                """{"tripId":"$line-$minutes","routeShortName":"$line","mode":"$mode","headsign":"${to.first}","realTime":false,"cancelled":$isOff,
+                    "place":{"name":"Stop","lat":${from.latitude},"lon":${from.longitude},"departure":"${at(minutes)}","scheduledDeparture":"${at(minutes)}"},
+                    "nextStops":[{"name":"${to.first}","lat":${to.second.latitude},"lon":${to.second.longitude},"arrival":"${at(minutes + ride)}","scheduledArrival":"${at(minutes + ride)}"}]}"""
+            }
+        var asked = 0
+        val http = HTTP(HttpTransport { request ->
+            if ("stoptimes" !in request.url) throw java.io.IOException("offline")
+            asked += 1
+            HttpResponse(200, (if ("mode=BUS" in request.url) stopTimes("244", "BUS", stop, "Abbey Wood" to off, 12, 6 to true, 9 to false, 20 to false)
+                else stopTimes("Mildmay", "REGIONAL_RAIL", off, "Work" to home, 10, 22 to false, 42 to false)).encodeToByteArray())
+        }, "test")
+        var now = t0
+        val store = DepartureStore(DepartureProvider(http), { now })
+        val planner = TripPlanner(store, RideTimes(TfLBusFeed(http, TfLRequestBudget(100), { now })), { now })
+        fun card() = planner.live(journey, TimeMode.LeaveNow, now)
+        assertNull(card(), "nothing known: the search's times stand")
+        planner.loadDepartures(journey)
+        assertEquals(2, asked)
+        assertEquals(9.0, minutes(assertNotNull(card()).legs[1].departure))
+        // A later train chosen moves the card as it moves the page.
+        planner.take(assertNotNull(store.board(second)?.value).departures[1], second, journey, TimeMode.LeaveNow)
+        assertEquals(52.0, minutes(assertNotNull(card()).arrival))
+        // Once the first has gone, the next is there to say when you could go.
+        now = at(7)
+        assertFalse(StaleResults.isGone(assertNotNull(card()), now))
+        assertEquals(20.0, minutes(assertNotNull(card()).legs[1].departure), "five minutes' walk away, the 9 is out of reach")
+        // Once only: the same departures aren't asked for again for being looked at.
+        planner.loadDepartures(journey)
+        assertEquals(2, asked)
+        assertNotNull(store.board(first)?.value)
+    }
 }
