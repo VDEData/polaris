@@ -58,10 +58,7 @@ class TripPlanner(
     /** A ride's departures: TfL's live buses with the timetable after them, or the timetable. */
     fun board(ride: Leg, now: Instant): DepartureBoard? {
         val timetable = departures.board(ride)?.value
-        val snapshot = live(ride, now) ?: return timetable
-        val live = snapshot.departures(ride, now)
-        val board = if (live.isEmpty()) timetable else DepartureBoard.merging(live, ride, timetable, now)
-        return board?.copy(followed = snapshot.followed(now))
+        return if (isSoon(ride, now)) rides.board(ride, timetable, now) else timetable
     }
 
     private fun live(ride: Leg, now: Instant): BusSnapshot? =
