@@ -433,6 +433,31 @@ class LiveTrip(
         return departure.line.takeIf { it.isNotEmpty() && Journey.normalise(it) != Journey.normalise(heading) }
     }
 
+    /** A bus to take before yours, and how many minutes sooner it gets there. */
+    data class Sooner(val bus: Departure, val minutes: Int)
+
+    /**
+     * At the stop, a bus that comes before the one Go counts down to and gets there sooner: another
+     * line's, or an earlier one of yours you were too far off for when yours was picked (not by you:
+     * then you know). A word, not a switch: letting it go isn't missing yours. One of yours only when
+     * it's seen coming, as the timetable's may be the bus you're for. Only with a fix there, as the
+     * clock alone can put you at a stop you're still walking to; the last one will do, however old.
+     */
+    val soonerBus: Sooner?
+        get() {
+            if (arrived || !isWaiting || isUpcoming || leg.mode != LegMode.bus) return null
+            val start = leg.start ?: return null
+            val fix = fixSource()?.takeIf { (it.accuracy ?: 0.0) <= TripProgress.usableAccuracy && (it.speed ?: 0.0) < 3 } ?: return null
+            if (fix.at < (log.ended[legIndex - 1] ?: log.began).plusSeconds(-30.0)) return null
+            if (fix.coordinate.distance(start) >= TripProgress.atStartDistance(leg)) return null
+            val board = board(leg) ?: return null
+            val bus = board.earlierThanPlanned(now) ?: return null
+            if (otherLine(bus) == null && (!bus.isRealtime || picks[leg.id]?.byYou == true)) return null
+            val gain = board.arrivalDifference(bus)?.takeIf { it < -30 } ?: return null
+            if (bus.otherStop(leg) != null && now.plusSeconds(fix.coordinate.distance(bus.stopCoordinate) / Connection.walkingSpeed) >= bus.expected) return null
+            return Sooner(bus, Math.round(-gain / 60).toInt())
+        }
+
     /** The line of the one that left, which may not be the next one's. */
     fun lineOf(gone: Waited): String = gone.service?.line?.ifEmpty { null } ?: Replan.ride(journey.legs[gone.leg])
 

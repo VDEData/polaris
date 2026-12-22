@@ -206,7 +206,7 @@ final class LiveTrip {
     /// The departure each ride is going for: as the route's page had it when you pressed Go
     /// (`PlannedTrip`), so Go sets off for the same bus, then the live bus you're heading for, so
     /// two about as near the timetable's time don't take turns being it as TfL's times shift.
-    private var picks: [UUID: DeparturePick] = [:]
+    private(set) var picks: [UUID: DeparturePick] = [:]
     /// When the live bus you're heading for is due, and TfL's answer that last had it coming.
     private var chosenBusSeen: (vehicle: String, due: Date, answer: Date?)?
     /// When the ride you're on gets in, held once a fix has shown it clearly behind the time it was due.

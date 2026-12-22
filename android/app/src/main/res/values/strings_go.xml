@@ -56,6 +56,11 @@
     <string name="go_on_the_due">On the %s: due now</string>
     <string name="go_on_the_in">On the %1$s: in %2$s\u00A0min, at\u00A0%3$s</string>
     <string name="go_walk_to">Walk to %s</string>
+    <string name="go_earlier_line">An earlier %s</string>
+    <string name="go_comes_now">%s due now</string>
+    <string name="go_comes_in">%1$s in %2$s\u00A0min</string>
+    <string name="go_comes_from">%1$s from %2$s</string>
+    <string name="go_comes_sooner">%1$s, %2$s\u00A0min sooner</string>
     <string name="go_then_ride">Then %s</string>
     <string name="go_then_ride_at">Then %1$s at\u00A0%2$s</string>
     <string name="go_then_ride_platform">Then %1$s, %2$s</string>

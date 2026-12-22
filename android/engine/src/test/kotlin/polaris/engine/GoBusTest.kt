@@ -84,6 +84,40 @@ class GoBusTest {
         assertEquals(2, road.asked)
     }
 
+    /**
+     * Waiting for the 25 with another bus to come first and get there sooner: the 205, or a 25 you
+     * were too far off for when yours was picked. Said, not switched to. Not on the walk, not for one
+     * that gets there no sooner or can't be walked to in time, nor for a 25 only the timetable has or
+     * one you chose to let go.
+     */
+    @Test fun atTheStopASoonerBusIsSaid() = runTest {
+        val bus25 = Go.busJourney().let { plan -> plan.copy(legs = plan.legs.mapIndexed { i, leg -> if (i == 1) leg.copy(alternativeLines = listOf(Leg.AlternativeLine("205"))) else leg }) }
+        val leg = bus25.legs[1]
+        fun at(seconds: Int) = Go.t0.plusSeconds(seconds.toLong())
+        fun bus(id: String, line: String, seconds: Int, runs: Int = 600, from: Coordinate = Go.b) = Departure(
+            id = id, line = line, mode = LegMode.bus, lineColor = null, headsign = "Ilford", stopName = "B", stopCoordinate = from,
+            scheduled = at(seconds), expected = at(seconds), isRealtime = id.startsWith("tfl-"), isCancelled = false, arrivalThere = at(seconds + runs),
+        )
+        val yours = bus("tfl-X", "25", 780)
+        fun sooner(first: Departure, place: Coordinate? = Go.b, byYou: Boolean = false): LiveTrip.Sooner? {
+            val drive = Drive(this, bus25, at(302), mapOf(leg.id to DepartureBoard("B", listOf(first, yours), "tfl-X")), place, picks = mapOf(leg.id to DeparturePick(yours, byYou)))
+            drive.refresh()
+            assertEquals(at(780), drive.trip.timeline.steps[1].departure)
+            return drive.trip.soonerBus
+        }
+        assertEquals("tfl-Z" to 7, sooner(bus("tfl-Z", "205", 360))?.let { it.bus.id to it.minutes })
+        assertEquals("tfl-W" to 7, sooner(bus("tfl-W", "25", 360))?.let { it.bus.id to it.minutes })
+        assertNull(sooner(bus("tfl-W", "25", 360), byYou = true))
+        assertEquals("tfl-Z", sooner(bus("tfl-Z", "205", 360), byYou = true)?.bus?.id, "another line's you may not know of")
+        assertNull(sooner(bus("t-W", "25", 360)))
+        assertNull(sooner(bus("tfl-Z", "205", 360, runs = 1200)))
+        assertNull(sooner(bus("tfl-Z", "205", 360), place = Go.a))
+        assertNull(sooner(bus("tfl-Z", "205", 360), place = null))
+        val across = Go.south(Go.b, 145.0)
+        assertNull(sooner(bus("tfl-Z", "205", 390, from = across)))
+        assertEquals("tfl-Z", sooner(bus("tfl-Z", "205", 420, from = across))?.bus?.id)
+    }
+
     @Test fun goStartsWithThePagesBus() = runTest {
         val road = Road(this)
         road.buses = bus("LTZ380", "380", 1 to 180, 3 to 900) + bus("LTZ244", "244", 1 to 480, 3 to 1200) + bus("LTZ999", "244", 1 to 1140, 3 to 1860)

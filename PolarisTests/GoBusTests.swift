@@ -465,14 +465,30 @@ struct GoBusTests {
         #expect(unnamed.trip.banner.then == "205 in 2 min from Station Road, 3 min sooner")
     }
 
-    /// Nothing is said on the walk, by the clock with no fix, for an earlier 25, or for a bus that
-    /// gets there no sooner.
+    /// Quicker to the stop than the page thought: the 25 before yours is still to come. One you
+    /// chose to let go isn't said, nor one only the timetable has.
+    @Test func atTheStopAnEarlierOneOfYoursIsSaid() {
+        let buses = [Self.bus("tfl-W", at: 330), Self.bus("tfl-X", at: 780)]
+        let (drive, journey) = Self.drive(Self.board(buses, planned: "tfl-X"))
+        #expect(drive.trip.banner.then == "An earlier 25 in 1 min, 8 min sooner")
+        #expect(drive.trip.activityState().detail == "An earlier 25 at \(Self.after(330).clock), 8 min sooner")
+        #expect(drive.trip.rideDeparture == Self.after(780))
+        Self.tick(drive, 290, at: T.b)
+        #expect(drive.trip.banner.then == "An earlier 25 due now, 8 min sooner")
+        let (listed, _) = Self.drive(Self.board([Self.bus("t-W", at: 330), buses[1]], planned: "tfl-X"))
+        #expect(listed.trip.banner.then == nil)
+        let chosen = T.Drive(journey, at: Self.after(240), boards: [journey.legs[1].id: Self.board(buses, planned: "tfl-X")], fix: T.b,
+                             picks: [journey.legs[1].id: DeparturePick(buses[1], byYou: true)])
+        Self.tick(chosen, 240, at: T.b)
+        #expect(chosen.trip.phase == .waiting && chosen.trip.banner.then == nil)
+    }
+
+    /// Nothing is said on the walk, by the clock with no fix, or for a bus that gets there no sooner.
     @Test func aSoonerBusIsSaidOnlyWhereYouCanTakeIt() {
         let sooner = Self.bus("tfl-Z", "205", at: 330), yours = Self.bus("tfl-X", at: 540)
         let across = Coordinate(latitude: T.b.latitude + 0.0013, longitude: T.b.longitude)
         for (place, buses) in [(T.a, [sooner, yours]), (nil, [sooner, yours]),
                                (T.b, [Self.bus("tfl-Z", "205", at: 330, runs: 900), yours]),
-                               (T.b, [Self.bus("tfl-W", at: 330), yours]),
                                // Too soon to walk to its stop across the road.
                                (T.b, [Self.bus("tfl-Z", "205", at: 390, from: ("Station Road", across)), yours])] {
             let (drive, _) = Self.drive(from: 302, at: place, Self.board(buses, planned: "tfl-X"), others: ["205"])

@@ -399,7 +399,10 @@ private fun Banner(key: NavKey, trip: LiveTrip, words: GoWords, now: Instant) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(primary, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 3, overflow = TextOverflow.Ellipsis)
                 Text(secondary, style = MaterialTheme.typography.titleSmall, color = Color.White)
-                if (offer != null) {
+                if (trip.isWaiting && then != null) {
+                    // A bus to get on now comes before a faster way, which the sheet still offers.
+                    Text(then, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = Color.White)
+                } else if (offer != null) {
                     // A faster way takes the last line, in gold.
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         FractalStar(14.dp, color = c.gold)

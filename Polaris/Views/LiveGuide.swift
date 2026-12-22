@@ -35,7 +35,10 @@ struct GuidanceBanner: View {
                     // The platform comes last: whole at the larger sizes too, however many
                     // lines that takes beside the cover's clock.
                     .lineLimit(typeSize.isAccessibilitySize ? nil : router.isNarrow ? 3 : 2)
-                if let offer = trip.offerMessage {
+                if trip.phase == .waiting, let sooner = banner.then {
+                    // A bus to get on now comes before a faster way, which the sheet still offers.
+                    Text(sooner).font(.subheadline.weight(.semibold)).lineLimit(typeSize.isAccessibilitySize ? 3 : 2)
+                } else if let offer = trip.offerMessage {
                     // A faster way takes the last line, in blue: the whole line where it fits, the
                     // gain and the time where the banner is narrow (beside the cover's clock).
                     ViewThatFits(in: .horizontal) {

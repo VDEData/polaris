@@ -15,6 +15,7 @@ import polaris.engine.Strip
 import polaris.engine.TripAlert
 import polaris.engine.TripAlerts
 import polaris.engine.Waited
+import polaris.engine.otherStop
 import polaris.android.ui.shortLineName
 import java.time.Instant
 import java.time.ZoneId
@@ -199,7 +200,8 @@ class GoWords(private val r: Resources) {
     /** What comes after this step. */
     fun then(trip: LiveTrip): String? {
         // Past your stop, what the plan had next no longer follows.
-        if (trip.arrived || trip.isUpcoming || trip.isWaiting || trip.overshot) return null
+        if (trip.arrived || trip.isUpcoming || trip.overshot) return null
+        if (trip.isWaiting) return trip.soonerBus?.let { sooner(trip, it) }
         val index = trip.legIndex
         if (trip.isRiding) {
             val next = trip.journey.legs.getOrNull(index + 1) ?: return null
@@ -213,6 +215,16 @@ class GoWords(private val r: Resources) {
         // At the change the banner has the time and the platform already: which way it goes is what's left.
         if (trip.isChange(index)) return trip.activeLeg(index + 1).headsign?.takeUnless { trip.timeline.steps[index + 1].isEstimate }?.let { r.getString(R.string.go_card_towards, it) }
         return thenRide(trip, index + 1)
+    }
+
+    /** "205 in 1 min, 4 min sooner", "205 in 2 min from stop G, 3 min sooner" or "An earlier 73 due now, 8 min sooner". */
+    private fun sooner(trip: LiveTrip, sooner: LiveTrip.Sooner): String {
+        val bus = sooner.bus
+        val name = line(bus.line).let { if (trip.otherLine(bus) == null) r.getString(R.string.go_earlier_line, it) else it }
+        val left = (bus.expected.epochSecond - trip.now.epochSecond) / 60
+        val comes = if (left < 1) r.getString(R.string.go_comes_now, name) else r.getString(R.string.go_comes_in, name, left.toString())
+        val from = if (bus.otherStop(trip.leg) == null) null else bus.platform?.let { standing(trip.leg, it) } ?: bus.stopName
+        return r.getString(R.string.go_comes_sooner, if (from == null) comes else r.getString(R.string.go_comes_from, comes, from), sooner.minutes.toString())
     }
 
     private fun thenRide(trip: LiveTrip, index: Int): String {
