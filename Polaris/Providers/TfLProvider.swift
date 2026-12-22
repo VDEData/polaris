@@ -104,7 +104,30 @@ struct TfLProvider: JourneyProvider {
             platform: l.departurePoint?.platformName.flatMap { $0.isEmpty ? nil : $0 },
             // stopPoints ends with the alighting stop.
             intermediateStops: mode.isTransit ? Array((l.path?.stopPoints ?? []).compactMap { $0.name.map(cleanName) }.dropLast()) : [],
-            alternativeLines: alternatives.isEmpty ? nil : alternatives)
+            alternativeLines: alternatives.isEmpty ? nil : alternatives,
+            reports: mode.isTransit ? reports(l, line: line ?? mode.label) : nil)
+    }
+
+    /// TfL's words about a ride, each message once. A flag with no words gives nothing to say.
+    private static func reports(_ l: Response.Leg, line: String) -> [Leg.Report]? {
+        var seen = Set<String>()
+        let reports = (l.disruptions ?? []).compactMap { d -> Leg.Report? in
+            guard let detail = d.description?.trimmingCharacters(in: .whitespacesAndNewlines), !detail.isEmpty,
+                  seen.insert(detail).inserted else { return nil }
+            let what = switch d.category {
+            case "PlannedWork": "Planned work"
+            case "RealTime": "Disruption"
+            default: "Notice"
+            }
+            let isLine = d.type != "stopInfo"
+            // "BANK AND MONUMENT STATIONS: …": which end of the ride it's about, if either.
+            let opening = detail.prefix { $0 != ":" }.lowercased()
+            let stop = [l.departurePoint, l.arrivalPoint].map { cleanName($0?.commonName) }
+                .first { !$0.isEmpty && opening.contains($0.lowercased()) }
+            if !isLine, let stop { return Leg.Report(title: "\(what) at \(stop)", detail: detail, isLine: false) }
+            return Leg.Report(title: "\(what) \(what == "Notice" ? "for" : "on") the \(line)", detail: detail, isLine: isLine)
+        }
+        return reports.isEmpty ? nil : reports
     }
 
     static func mode(_ id: String?) -> LegMode {
@@ -155,7 +178,13 @@ struct TfLProvider: JourneyProvider {
             var routeOptions: [RouteOption]?
             var mode: Identifier?
             var isDisrupted: Bool?
+            var disruptions: [Disruption]?
             var distance: Double?
+        }
+        struct Disruption: Decodable {
+            var category: String?
+            var type: String?
+            var description: String?
         }
         struct Point: Decodable {
             var commonName: String?

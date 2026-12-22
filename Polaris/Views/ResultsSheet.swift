@@ -755,14 +755,8 @@ struct RouteRow: View {
             let factsLayout = typeSize.isAccessibilitySize
                 ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6)) : AnyLayout(HStackLayout(spacing: 6))
             factsLayout {
-                HStack(spacing: 6) {
-                    JourneyMetrics(journey: journey, showsTimes: false)
-                        .font(.footnote)
-                    if journey.hasDisruption && journey.notices.isEmpty {
-                        Image(systemName: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(Theme.warning)
-                            .accessibilityLabel("Disruption")
-                    }
-                }
+                JourneyMetrics(journey: journey, showsTimes: false)
+                    .font(.footnote)
                 if !typeSize.isAccessibilitySize { Spacer(minLength: 8) }
                 // Wrapping where they have a line of their own (the largest sizes); in a row beside
                 // the facts they keep their own width.

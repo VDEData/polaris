@@ -258,16 +258,26 @@ final class SearchModel {
     private func publish() {
         gathering?.cancel()
         gathering = nil
-        let merged = Self.keepingIDs(of: journeys, in: JourneyMerger.merge(found))
-        guard let network else {
-            journeys = merged
-            return
+        journeys = Self.keepingIDs(of: journeys, in: JourneyMerger.merge(found))
+            .map { Self.noticed($0, network: network, linesChecked: !checkingNetwork) }
+    }
+
+    /// The journey with what TfL says about it: the network's status, then what came with its own
+    /// rides, as information. That is the only word there is on a bus. For the Tube and trains the
+    /// status knows which stretch of a line is hit, so what the journey says of a whole line is
+    /// used only when the status was asked for and never came (`linesChecked`, with no `network`).
+    nonisolated static func noticed(_ journey: Journey, network: NetworkStatus?, linesChecked: Bool) -> Journey {
+        var journey = journey
+        journey.notices = network?.notices(for: journey) ?? []
+        let said = Set(journey.notices.map(Notices.key))
+        for leg in journey.legs {
+            let coveredByStatus = ![.bus, .coach, .ferry, .cableCar, .other].contains(leg.mode)
+            for report in leg.reports ?? [] where !(report.isLine && coveredByStatus && (network != nil || !linesChecked)) {
+                let notice = ServiceNotice(title: report.title, detail: report.detail, severity: .minor, source: .tfl, leg: leg.id)
+                if !said.contains(Notices.key(notice)) { journey.notices.append(notice) }
+            }
         }
-        journeys = merged.map { journey in
-            var journey = journey
-            journey.notices = network.notices(for: journey)
-            return journey
-        }
+        return journey
     }
 
     /// The journeys as merged now, each with the id its copy on screen already has: another source's
@@ -298,11 +308,9 @@ final class SearchModel {
         // A newer search has its own check under way.
         guard !Task.isCancelled else { return }
         // Without it the routes still show, just unchecked.
-        if let status {
-            network = status
-            publish()
-        }
+        network = status
         checkingNetwork = false
+        publish()
     }
 
     enum GooglePlan: Equatable, Sendable { case ask(Int), off(String) }
