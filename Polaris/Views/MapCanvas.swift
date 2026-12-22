@@ -90,6 +90,7 @@ struct MapCanvas: View {
                     place: { proxy.convert($0.clLocation, to: .global) },
                     view: shownRect,
                     covered: [buttonsRect],
+                    location: location,
                     scene: scene,
                     onSelectBus: selectBus
                 )
@@ -653,6 +654,8 @@ struct TripBusMarkersLayer: MapContent {
     var place: (Coordinate) -> CGPoint?
     var view: CGRect?
     var covered: [CGRect]
+    /// Looked at here, not by the map's own body, which would draw it all again with every fix.
+    var location: LocationService
     var scene: MapScene
     var onSelectBus: (BusRenderState.Bus) -> Void
 
@@ -660,7 +663,7 @@ struct TripBusMarkersLayer: MapContent {
         LiveBusMarkersLayer(render: render, yours: trip.map(\.markedBusID) ?? scene.yourBus, selected: selected, isRoute: isRoute,
                             reach: trip.map(\.busReach) ?? scene.busReach, isAboard: trip?.isOnBus ?? false,
                             allowAmbientPulse: allowAmbientPulse, place: place, view: view, covered: covered,
-                            stop: trip.map(\.busWatch?.from) ?? scene.busWatch?.from,
+                            stop: trip.map(\.busWatch?.from) ?? scene.busWatch?.from, you: location.last,
                             scene: scene, onSelectBus: onSelectBus)
     }
 }

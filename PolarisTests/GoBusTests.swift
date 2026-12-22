@@ -58,10 +58,12 @@ struct GoBusTests {
         let (there, journey) = Self.drive(board)
         #expect(there.trip.isWaiting && !there.trip.isOnBus)
         let waiting = try #require(there.trip.busReach)
+        #expect(there.trip.departuresAhead?.ride.id == journey.legs[1].id)
         #expect(waiting.canCatch(due: Self.after(240)) && !waiting.needsRun(due: Self.after(240)), "nothing to run for at the stop")
         there.trip.take(.boarded(journey.legs[1]))
         Self.tick(there, 410, at: T.b)
         #expect(there.trip.busReach == nil && there.trip.isOnBus)
+        #expect(there.trip.departuresAhead == nil, "you've got on one")
     }
 
     // MARK: A late bus
@@ -408,6 +410,9 @@ struct GoBusTests {
         #expect(drive.trip.card?.detail?.hasPrefix("Run and you could make the \(Self.after(200).clock):") == true, "\(drive.trip.card?.detail ?? "nothing")")
         #expect(drive.trip.differences(for: ride)["tfl-Z"].map { Int($0 / 60) } == -4, "\(drive.trip.differences(for: ride))")
         #expect(drive.trip.differences(for: ride)["tfl-W"] == nil)
+        // They're at the top of the page while you walk, not after you've scrolled for them.
+        let ahead = try #require(drive.trip.departuresAhead)
+        #expect(ahead.ride.id == ride.id && ahead.board.departures.count == 3)
         drive.trip.pick(try #require(board.departures.first { $0.id == "tfl-Z" }), for: ride)
         #expect(drive.trip.nextRideDeparture == Self.after(200))
         #expect(drive.trip.card?.detail?.contains("Run and") != true)

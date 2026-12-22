@@ -151,7 +151,7 @@ enum RideStatus: Equatable, Sendable {
         }
         guard let service else { return nil }
         // Leaving before you can walk there: worth hurrying for, or a run. At the stop already it's neither.
-        let short = ready > now.addingTimeInterval(Departure.atStop) ? ready.timeIntervalSince(service.expected) : 0
+        let short = ready > now.addingTimeInterval(BusReach.atStop) ? ready.timeIntervalSince(service.expected) : 0
         if let bus {
             let place = LiveBusSummary.stopsAway(bus)
             return .live(short > PlannedTrip.hurry ? "Run for this one. \(place)" : short > 0 ? "Tight: hurry for this one. \(place)" : place)
@@ -173,15 +173,11 @@ enum RideStatus: Equatable, Sendable {
 extension Departure {
     /// It leaves before you could be at its stop, even running there.
     func isTooSoon(for ride: Leg, ready: Date, run: TimeInterval = 0) -> Bool {
-        expected < ready.addingTimeInterval(extraWalk(from: ride) - run - PlannedTrip.hurry)
+        !BusReach(ready: ready, run: run, now: ready).canCatch(due: expected, extraWalk: extraWalk(from: ride))
     }
 
     /// Walking, you'd be there after it has left.
     func needsRun(for ride: Leg, ready: Date, now: Date) -> Bool {
-        let there = ready.addingTimeInterval(extraWalk(from: ride))
-        return there > now.addingTimeInterval(Self.atStop) && expected < there
+        BusReach(ready: ready, now: now).needsRun(due: expected, extraWalk: extraWalk(from: ride))
     }
-
-    /// This near to being at a stop, you're there: there's nothing to run for.
-    static let atStop: TimeInterval = 30
 }

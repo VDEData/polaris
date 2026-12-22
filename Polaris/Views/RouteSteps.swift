@@ -87,6 +87,7 @@ struct RouteSteps: View {
             step.ready = trip.ready(for: leg) ?? now
             step.run = trip.run(to: leg)
             step.differences = trip.differences(for: leg)
+            step.hasTimesAbove = trip.departuresAhead?.ride.id == leg.id
             step.isAboard = trip.legIndex == index && !trip.isWaiting && !trip.missedRide
         } else if let plan {
             step.board = plan.board(leg)
@@ -211,6 +212,8 @@ private struct RouteStep: View {
         var platform: String?
         /// During Go, on this ride now: its departures would only say your own has gone.
         var isAboard = false
+        /// During Go, its departures are at the top of the page already.
+        var hasTimesAbove = false
         var lost: PlannedTrip.Lost?
         var bus: BusSnapshot.Approach?
         var liveState: RideTimes.State?
@@ -433,7 +436,9 @@ private struct RouteStep: View {
 
     /// Earlier and later ones, and a line about yours.
     @ViewBuilder private var times: some View {
-        if let board = step.board, !board.departures.isEmpty {
+        if step.hasTimesAbove {
+            EmptyView()
+        } else if let board = step.board, !board.departures.isEmpty {
             DeparturePicker(board: board, ride: leg, ready: step.ready, run: step.run, now: now, differences: step.differences,
                             isShared: lines.count > 1, onPick: onPick, onAll: onAll)
         } else {
@@ -444,7 +449,7 @@ private struct RouteStep: View {
             case .loaded: quiet("No departure times for this stop")
             }
         }
-        if let status = RideStatus.make(step.service, bus: step.bus, lost: step.lost, state: step.liveState, ready: step.standBy, now: now,
+        if !step.hasTimesAbove, let status = RideStatus.make(step.service, bus: step.bus, lost: step.lost, state: step.liveState, ready: step.standBy, now: now,
                                         notRunningShown: notRunningShown) {
             line(status)
         }

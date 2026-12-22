@@ -43,13 +43,11 @@ struct BusMarker: View {
         let rx = badgeWidth / 2 + 6
         let ry = badgeHeight / 2 + 6
 
-        if mark == .dot {
+        if case .aside(let offset, let start) = mark, let label {
+            aside(label, by: offset, from: start, fill: fill, onFill: onFill)
+        } else if mark == .dot {
             Button(action: onTap) {
-                Circle()
-                    .fill(fill)
-                    .strokeBorder(.white, lineWidth: 1.5)
-                    .frame(width: 13, height: 13)
-                    .shadow(color: .black.opacity(0.28), radius: 1.5, y: 0.5)
+                dot(fill)
                     .padding(8)
                     .contentShape(.circle)
             }
@@ -75,17 +73,7 @@ struct BusMarker: View {
                                 .rotationEffect(.degrees(relative))
                                 .offset(x: sin(rad) * rx, y: -cos(rad) * ry)
                         }
-                        HStack(spacing: 3) {
-                            // The bus you'd run for, in the one place the eye already is.
-                            Image(systemName: needsRun ? "figure.run" : "bus.fill")
-                                .font(.system(size: 10, weight: .bold))
-                            if !bus.lineName.isEmpty {
-                                Text(bus.lineName)
-                                    .font(.system(size: 11, weight: .heavy, design: .rounded))
-                                    .monospacedDigit()
-                                    .lineLimit(1)
-                            }
-                        }
+                        name
                         .foregroundStyle(onFill)
                         .frame(width: badgeWidth, height: badgeHeight)
                         .background(fill, in: .capsule)
@@ -149,6 +137,69 @@ struct BusMarker: View {
         }
     }
 
+    private var name: some View {
+        HStack(spacing: 3) {
+            // The bus you'd run for, in the one place the eye already is.
+            Image(systemName: needsRun ? "figure.run" : "bus.fill")
+                .font(.system(size: 10, weight: .bold))
+            if !bus.lineName.isEmpty {
+                Text(bus.lineName)
+                    .font(.system(size: 11, weight: .heavy, design: .rounded))
+                    .monospacedDigit()
+                    .lineLimit(1)
+            }
+        }
+    }
+
+    private func dot(_ fill: Color) -> some View {
+        Circle()
+            .fill(fill)
+            .strokeBorder(.white, lineWidth: 1.5)
+            .frame(width: 13, height: 13)
+            .shadow(color: .black.opacity(0.28), radius: 1.5, y: 0.5)
+    }
+
+    /// Its line and minutes beside the road, on a line from where it is.
+    private func aside(_ label: String, by offset: CGSize, from start: CGSize, fill: Color, onFill: Color) -> some View {
+        let size = CGSize(width: BusTag.asideWidth(bus.lineName), height: BusTag.asideHeight)
+        // About the bus, so the bus stays at its middle, and all of it inside, so a tap on the tag lands.
+        let whole = CGSize(width: 2 * abs(offset.width) + size.width + 8, height: 2 * abs(offset.height) + size.height + 8)
+        let lead = Path { path in
+            path.move(to: CGPoint(x: whole.width / 2 + start.width, y: whole.height / 2 + start.height))
+            path.addLine(to: CGPoint(x: whole.width / 2 + offset.width, y: whole.height / 2 + offset.height))
+        }
+        return ZStack {
+            lead.stroke(Theme.surface, style: StrokeStyle(lineWidth: 3.5, lineCap: .round)).allowsHitTesting(false)
+            lead.stroke(fill, style: StrokeStyle(lineWidth: 1.5, lineCap: .round)).allowsHitTesting(false)
+            if start == .zero { dot(fill).allowsHitTesting(false) }
+            Button(action: onTap) {
+                HStack(spacing: 0) {
+                    name
+                        .foregroundStyle(onFill)
+                        .frame(width: badgeWidth, height: size.height - 4)
+                        .background(fill, in: .capsule)
+                        .padding(.leading, 2)
+                    Text(label)
+                        .font(.system(size: 11, weight: .bold))
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .foregroundStyle(needsRun ? Theme.warning : Theme.ink)
+                        .frame(maxWidth: .infinity)
+                }
+                .frame(width: size.width, height: size.height)
+                .background(Theme.surface, in: .capsule)
+                .overlay(Capsule().strokeBorder(Theme.hairline, lineWidth: 0.5))
+                .shadow(color: .black.opacity(0.2), radius: 2, y: 1)
+                .contentShape(.capsule)
+            }
+            .buttonStyle(.plain)
+            .offset(offset)
+            .accessibilityLabel(accessibilityText)
+            .accessibilityHint("Focuses this bus on the map")
+        }
+        .frame(width: whole.width, height: whole.height)
+    }
+
     private var accessibilityText: String {
         var parts = [isYours ? "Your \(bus.lineName) bus" : "Bus \(bus.lineName)"]
         if !bus.destination.isEmpty { parts.append("to \(bus.destination)") }
@@ -201,6 +252,8 @@ struct LiveBusMarkersLayer: MapContent {
     var covered: [CGRect] = []
     /// The stop you're waiting for them at.
     var stop: Coordinate?
+    /// Where you are.
+    var you: Coordinate?
     var scene: MapScene
     var onSelectBus: (BusRenderState.Bus) -> Void
 
@@ -211,7 +264,9 @@ struct LiveBusMarkersLayer: MapContent {
             : BusRenderState.catchable(render.buses, yours: yours, selected: selected, reach: reach)
         let points = buses.reduce(into: [String: CGPoint]()) { $0[$1.id] = place($1.coordinate) }
         let marks = BusRenderState.marks(buses, at: points, yours: yours, selected: selected, in: view, covered: covered,
-                                         stop: isAboard ? nil : stop.flatMap(place), saysDue: !isAboard)
+                                         keepingOff: isAboard ? [] : [stop, you].compactMap { $0.flatMap(place) },
+                                         before: scene.busMarks, saysDue: !isAboard)
+        scene.busMarks = marks
         return buses.compactMap { bus in marks[bus.id].map { (bus, $0) } }
     }
 

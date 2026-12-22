@@ -352,6 +352,8 @@ final class MapScene {
     private(set) var yourBus: String?
     /// Which of the watched ride's buses you could catch.
     private(set) var busReach: BusReach?
+    /// How each bus was last drawn, so a tag beside the road stays put as they move.
+    @ObservationIgnored var busMarks: [String: BusRenderState.Mark] = [:]
     /// The bus stop pressed on the map, showing live buses across its routes.
     private(set) var busStopWatch: BusStopWatch?
     /// Places a search turned up, pinned while the search is a page beside the map.

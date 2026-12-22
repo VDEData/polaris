@@ -21,6 +21,7 @@ struct CatchableBusesTests {
         let reach = BusReach(ready: Plan.at(6), run: PlannedTrip.run(6 * 60), now: Plan.t0)
         #expect(reach.canCatch(due: Plan.at(3)) && reach.needsRun(due: Plan.at(3)))
         #expect(!reach.canCatch(due: Plan.at(1)), "not even at a run")
+        #expect(!reach.canCatch(due: Plan.at(2.4)), "a run is a run: no minute's grace on top")
         #expect(reach.canCatch(due: Plan.at(7)) && !reach.needsRun(due: Plan.at(7)))
         let all = [bus("gone", due: 1), bus("run", due: 3), bus("yours", due: 9)]
         #expect(BusRenderState.catchable(all, yours: "yours", selected: nil, reach: reach).map(\.id) == ["run", "yours"])
@@ -32,7 +33,7 @@ struct CatchableBusesTests {
         #expect(PlannedTrip.run(30 * 60) == 5 * 60)
         #expect(PlannedTrip.run(-5) == 0)
         let reach = BusReach(ready: Plan.at(30), run: PlannedTrip.run(30 * 60), now: Plan.t0)
-        #expect(!reach.canCatch(due: Plan.at(20)) && reach.canCatch(due: Plan.at(24)))
+        #expect(!reach.canCatch(due: Plan.at(24)) && reach.canCatch(due: Plan.at(25)))
     }
 
     @Test func atTheStopThereIsNothingToRunFor() {
@@ -92,10 +93,10 @@ struct CatchableBusesTests {
     private let view = CGRect(x: 0, y: 0, width: 400, height: 600)
 
     private func marks(_ places: [(String, CGFloat, CGFloat)], yours: String? = nil, selected: String? = nil, in view: CGRect? = nil,
-                       covered: [CGRect] = [], stop: CGPoint? = nil) -> [String: BusRenderState.Mark] {
+                       covered: [CGRect] = [], stop: CGPoint? = nil, before: [String: BusRenderState.Mark] = [:]) -> [String: BusRenderState.Mark] {
         let buses = places.enumerated().map { bus($1.0, due: Double($0 + 2)) }
         let points = Dictionary(uniqueKeysWithValues: places.map { ($0.0, CGPoint(x: $0.1, y: $0.2)) })
-        return BusRenderState.marks(buses, at: points, yours: yours, selected: selected, in: view, covered: covered, stop: stop)
+        return BusRenderState.marks(buses, at: points, yours: yours, selected: selected, in: view, covered: covered, keepingOff: [stop].compactMap { $0 }, before: before)
     }
 
     /// Four on one street, all with room: each says when.
@@ -104,19 +105,63 @@ struct CatchableBusesTests {
         #expect(marks(street, yours: "b2", in: view) == ["b0": .due(isAbove: false), "b1": .due(isAbove: false), "b2": .due(isAbove: false), "b3": .due(isAbove: false)])
     }
 
-    /// Nose to tail, the one there's no room to name is a dot, and one that would cover words isn't drawn.
+    /// The room a mark takes on the screen.
+    private func room(_ mark: BusRenderState.Mark, at point: CGPoint) -> [CGRect] {
+        switch mark {
+        case .due(let isAbove): [BusTag.pill("244", at: point), BusTag.minutes(at: point, isAbove: isAbove)]
+        case .aside(let offset, let start): [BusTag.aside("244", at: point, by: offset)] + (start == .zero ? [BusTag.dot(at: point)] : [])
+        case .line: [BusTag.pill("244", at: point)]
+        case .dot: []
+        }
+    }
+
+    /// None of them on another's words, or cut off by the edge of the map.
+    private func isClear(_ marks: [String: BusRenderState.Mark], _ places: [(String, CGFloat, CGFloat)], in view: CGRect) -> Bool {
+        let rooms = places.compactMap { place in marks[place.0].map { room($0, at: CGPoint(x: place.1, y: place.2)) } }
+        for (index, mine) in rooms.enumerated() {
+            for rect in mine where !view.contains(rect) || rooms[(index + 1)...].joined().contains(where: { $0.intersects(rect) }) { return false }
+        }
+        return true
+    }
+
+    private func isAside(_ mark: BusRenderState.Mark?) -> Bool { if case .aside = mark { true } else { false } }
+    private func isDue(_ mark: BusRenderState.Mark?) -> Bool { if case .due = mark { true } else { false } }
+
+    /// The whole route in view on the closed Duo: the bus you'd run for, the 476 and yours within
+    /// twenty points of each other, by the stop and you. All three say when.
+    @Test func withTheWholeRouteInViewTheOthersStillSayWhen() {
+        let places: [(String, CGFloat, CGFloat)] = [("run", 118, 140), ("476", 110, 143), ("yours", 100, 145), ("next", 97, 147), ("last", 94, 149), ("sixth", 90, 150)]
+        let map = CGRect(x: 0, y: 0, width: 382, height: 280)
+        let shown = marks(places, yours: "yours", in: map, covered: [CGRect(x: 330, y: 12, width: 44, height: 90)], stop: CGPoint(x: 140, y: 131))
+        #expect(isDue(shown["yours"]))
+        #expect(isAside(shown["run"]) && isAside(shown["476"]) && isAside(shown["next"]), "\(shown)")
+        #expect(!isAside(shown["sixth"]), "three beside the road and no more")
+        #expect(isClear(shown, places, in: map), "\(shown)")
+    }
+
+    /// Nose to tail there's no room on the road for the second's minutes: they go beside it.
     @Test func noTwoRunIntoEachOther() {
-        let down = marks([("a", 200, 300), ("b", 200, 354), ("c", 200, 390)])
-        #expect(down == ["a": .due(isAbove: false), "b": .due(isAbove: false), "c": .dot], "\(down)")
-        #expect(marks([("a", 200, 300), ("b", 230, 296)])["b"] == .dot)
-        #expect(marks([("a", 200, 300), ("b", 205, 315)])["b"] == nil, "it would cover when the first is due")
+        let places: [(String, CGFloat, CGFloat)] = [("a", 200, 300), ("b", 205, 315), ("c", 230, 296), ("d", 200, 354)]
+        let shown = marks(places, in: view)
+        #expect(isDue(shown["a"]) && isAside(shown["b"]) && isAside(shown["c"]), "\(shown)")
+        #expect(isClear(shown, places, in: view), "\(shown)")
+        // As the buses creep on, a tag keeps its side of the road.
+        let moved = places.map { ($0.0, $0.1 + 3, $0.2 - 1) }
+        let after = marks(moved, in: view, before: shown)
+        guard case .aside(let was, _) = shown["b"], case .aside(let now, _) = after["b"] else { Issue.record("no tag"); return }
+        #expect(was == now)
+        #expect(isClear(after, moved, in: view))
     }
 
     /// Yours is never the one that gives way, however late it is, and nothing touches it.
     @Test func nothingCoversYours() {
-        let shown = marks([("soon", 210, 300), ("beside", 232, 292), ("yours", 200, 300)], yours: "yours", in: view)
+        let places: [(String, CGFloat, CGFloat)] = [("soon", 210, 300), ("beside", 232, 292), ("yours", 200, 300)]
+        let shown = marks(places, yours: "yours", in: view)
         #expect(shown["yours"] == .due(isAbove: false))
-        #expect(shown["soon"] == nil)
+        #expect(isClear(shown, places, in: view), "\(shown)")
+        // From under yours, its line starts at the edge of it.
+        guard case .aside(_, let start) = shown["soon"] else { Issue.record("no tag"); return }
+        #expect(!BusTag.pill("244", at: CGPoint(x: 200, y: 300)).contains(CGPoint(x: 210 + start.width, y: 300 + start.height)))
         #expect(marks([("a", 200, 300), ("tapped", 300, 300)], selected: "tapped")["tapped"] == .due(isAbove: false))
     }
 
@@ -129,12 +174,17 @@ struct CatchableBusesTests {
 
     /// Half a number at the edge of the screen is worse than none.
     @Test func noneIsCutOffAtTheEdgeOrUnderTheMapsButtons() {
-        #expect(marks([("a", 390, 300)], in: view)["a"] == .dot, "its name would be cut")
+        for (x, y) in [(390, 300), (6, 300), (200, 590), (200, 12), (398, 4)] as [(CGFloat, CGFloat)] {
+            let shown = marks([("a", x, y)], in: view)
+            #expect(isDue(shown["a"]) || isAside(shown["a"]), "\(x), \(y): \(shown)")
+            #expect(room(shown["a"] ?? .dot, at: CGPoint(x: x, y: y)).allSatisfy { view.insetBy(dx: -7, dy: -7).contains($0) }, "\(x), \(y): \(shown)")
+        }
         #expect(marks([("a", 200, 590)], in: view)["a"] == .due(isAbove: true), "over it, where under it is past the edge")
-        #expect(marks([("a", 200, 12)], in: view)["a"] == .dot)
         #expect(marks([("a", 600, 300)], in: view)["a"] == .due(isAbove: false), "off the map altogether")
-        #expect(marks([("a", 350, 100)], in: view, covered: [CGRect(x: 340, y: 60, width: 50, height: 100)])["a"] == .dot)
-        #expect(marks([("yours", 390, 300)], yours: "yours", in: view)["yours"] == .due(isAbove: false), "yours says all the same")
+        let buttons = CGRect(x: 340, y: 60, width: 50, height: 100)
+        let beside = marks([("a", 350, 100)], in: view, covered: [buttons])
+        #expect(isAside(beside["a"]) && !room(beside["a"] ?? .dot, at: CGPoint(x: 350, y: 100)).prefix(1).contains { $0.intersects(buttons) })
+        #expect(isDue(marks([("yours", 390, 300)], yours: "yours", in: view)["yours"]), "yours says all the same")
     }
 
     @Test func beforeTheMapIsDrawnOnlyYoursIsPlaced() {

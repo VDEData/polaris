@@ -622,9 +622,11 @@ extension LiveTrip {
         func words(_ earlier: Departure, _ gain: TimeInterval) -> String {
             "ou could make the \(earlier.expected.clock)\(otherLine(earlier).map { " \($0)" } ?? ""): \(Int((-gain / 60).rounded())) min sooner at \(StopName.short(ride.toName))."
         }
-        if let earlier = board.earlierThanPlanned(after: connection.ready), let gain = gain(earlier) { return "Y" + words(earlier, gain) }
-        guard let earlier = board.earlierThanPlanned(after: connection.ready.addingTimeInterval(-run(to: ride))), let gain = gain(earlier) else { return nil }
-        return "Run and y" + words(earlier, gain)
+        let ready = ready(for: ride) ?? connection.ready, run = run(to: ride)
+        let atAWalk = board.earlierThanPlanned(after: connection.ready) { !$0.isTooSoon(for: ride, ready: ready, run: run) }
+        if let atAWalk, let gain = gain(atAWalk) { return "Y" + words(atAWalk, gain) }
+        guard let atARun = board.earlierThanPlanned(after: now, where: { !$0.isTooSoon(for: ride, ready: ready, run: run) }), let gain = gain(atARun) else { return nil }
+        return "Run and y" + words(atARun, gain)
     }
 
     /// A departure's line, where it isn't the one you're heading for: its time needs its own number.

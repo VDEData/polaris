@@ -149,25 +149,32 @@ struct BusStopWatch: Hashable, Sendable {
     var selectedLineID: String? = nil
 }
 
-/// Which of the buses coming to a stop somebody on their way to it could still catch.
+/// Which departures somebody on their way to a stop could still catch. The one rule for it: the map,
+/// the departures and Go all ask here, so none offers a bus another says is too soon.
 struct BusReach: Hashable, Sendable {
-    /// The soonest one worth running for is due.
+    /// The soonest one worth running for is due, or worth hurrying for where that says more.
     var from: Date
-    /// Due before this, it's a run: walking, you'd be there after it. Nil at the stop already.
-    var walking: Date?
+    /// When you'd be there at a walk: due before this, it's a run.
+    var walking: Date
+    /// At the stop already, there's nothing to run for but another line's stop.
+    var isThere: Bool
 
     /// - Parameters:
     ///   - ready: when you'd be there at a walk.
     ///   - run: how much sooner a run would have you there.
     init(ready: Date, run: TimeInterval = 0, now: Date) {
-        from = Self.halfMinute(ready.addingTimeInterval(-run - PlannedTrip.hurry))
-        walking = ready > now.addingTimeInterval(Departure.atStop) ? Self.halfMinute(ready) : nil
+        from = Self.halfMinute(ready.addingTimeInterval(-max(run, PlannedTrip.hurry)))
+        walking = Self.halfMinute(ready)
+        isThere = ready <= now.addingTimeInterval(Self.atStop)
     }
 
     func canCatch(due: Date, extraWalk: TimeInterval = 0) -> Bool { due >= from.addingTimeInterval(extraWalk) }
     func needsRun(due: Date, extraWalk: TimeInterval = 0) -> Bool {
-        walking.map { due < $0.addingTimeInterval(extraWalk) } ?? (extraWalk > Departure.atStop && due < from.addingTimeInterval(extraWalk + PlannedTrip.hurry))
+        !(isThere && extraWalk <= Self.atStop) && due < walking.addingTimeInterval(extraWalk)
     }
+
+    /// This near to being at a stop, you're there.
+    static let atStop: TimeInterval = 30
 
     /// To the half minute, so the map isn't told of every second.
     private static func halfMinute(_ date: Date) -> Date {
@@ -197,6 +204,28 @@ enum BusTag {
     }
 
     static func dot(at point: CGPoint) -> CGRect { CGRect(x: point.x - 7, y: point.y - 7, width: 14, height: 14) }
+
+    // MARK: Beside the road
+
+    /// Its line and minutes in one, on the end of a line from where the bus is.
+    static func aside(_ line: String, at point: CGPoint, by offset: CGSize) -> CGRect {
+        let width = asideWidth(line)
+        return CGRect(x: point.x + offset.width - width / 2, y: point.y + offset.height - asideHeight / 2, width: width, height: asideHeight)
+    }
+
+    static func asideWidth(_ line: String) -> CGFloat { width(line) + 50 }
+    static let asideHeight: CGFloat = 22
+
+    /// Where it can go, the nearest first: over and under the bus, and off to each side.
+    static func asides(_ line: String) -> [CGSize] {
+        let across = asideWidth(line) / 2 + 4
+        let places = [-36, 34, -62, 60, -88, 86].flatMap { y in [0, across, -across, across * 1.7, -across * 1.7].map { CGSize(width: $0, height: y) } }
+            + [across + 22, -across - 22].map { CGSize(width: $0, height: 0) }
+        return places.enumerated().sorted { a, b in
+            let (far, near) = (hypot(a.element.width, a.element.height), hypot(b.element.width, b.element.height))
+            return far == near ? a.offset < b.offset : far < near
+        }.map(\.element)
+    }
 }
 
 /// Map render state isolated from `LiveBusStore`'s sheet properties so motion ticks update only
@@ -266,24 +295,34 @@ final class BusRenderState {
     enum Mark: Equatable, Sendable {
         /// Its line and its minutes, which go over it where something's in the way under it.
         case due(isAbove: Bool)
+        /// Both in a tag beside the road, this far from it, where there's no room for them on it. Its
+        /// line starts at `from`, clear of whatever the bus itself is under.
+        case aside(by: CGSize, from: CGSize)
         case line, dot
     }
 
+    /// More tags than this beside the road and they hide the map.
+    static let mostAside = 3
+
     /// What each bus on a route's map is drawn as, so that no two run into each other and none is cut
     /// off at the edge. Yours and one you've tapped come first and always say when they're due; then
-    /// the soonest, while there's room: with its minutes, or its line's name alone, or a dot. One
-    /// whose dot would sit on another's words isn't drawn until you're nearer in.
+    /// the soonest, while there's room: with its minutes, on the road or in a tag beside it, or its
+    /// line's name alone, or a dot. One whose dot would sit on another's words isn't drawn until
+    /// you're nearer in.
     /// - Parameters:
     ///   - points: where each is on the screen.
+    ///   - before: what each was last drawn as: a tag stays put while it can, not hopping about as
+    ///     the buses move.
     ///   - view: the part of the map that shows, where that's known.
     ///   - covered: what sits over it, the map's own buttons.
-    ///   - stop: where on the screen the stop is, which minutes keep off.
+    ///   - keepingOff: the stop, and you, which minutes keep off.
     ///   - saysDue: false aboard, when the minutes to the stop behind you say nothing.
     static func marks(_ buses: [Bus], at points: [String: CGPoint], yours: String?, selected: String?, in view: CGRect? = nil,
-                      covered: [CGRect] = [], stop: CGPoint? = nil, saysDue: Bool = true) -> [String: Mark] {
+                      covered: [CGRect] = [], keepingOff places: [CGPoint] = [], before: [String: Mark] = [:], saysDue: Bool = true) -> [String: Mark] {
         var marks: [String: Mark] = [:]
         var taken: [CGRect] = []
-        let ring = stop.map { CGRect(x: $0.x - 9, y: $0.y - 9, width: 18, height: 18) }
+        let rings = places.map { CGRect(x: $0.x - 9, y: $0.y - 9, width: 18, height: 18) }
+        func isOffPlaces(_ rect: CGRect) -> Bool { !rings.contains { $0.intersects(rect) } }
         func isFree(_ rect: CGRect) -> Bool { !taken.contains { $0.intersects(rect) } }
         /// Whole, or so far off that none of it shows.
         func isWhole(_ rect: CGRect) -> Bool {
@@ -294,31 +333,67 @@ final class BusRenderState {
         for bus in named {
             guard let point = points[bus.id] else { marks[bus.id] = .due(isAbove: false); continue }
             let (under, over) = (BusTag.minutes(at: point), BusTag.minutes(at: point, isAbove: true))
-            let isAbove = (ring?.intersects(under) ?? false || !isWhole(under)) && isWhole(over)
+            let isAbove = !(isOffPlaces(under) && isWhole(under)) && isWhole(over)
             marks[bus.id] = .due(isAbove: isAbove)
             taken += [BusTag.pill(bus.lineName, at: point), isAbove ? over : under]
         }
         let yoursAndTapped = taken
         let others = buses.filter { marks[$0.id] == nil }
             .sorted { ($0.dueAtStop ?? .distantFuture, $0.id) < ($1.dueAtStop ?? .distantFuture, $1.id) }
+        /// Where a line out from the bus comes clear of what it's under; nil where it would cross another.
+        func start(from point: CGPoint, to offset: CGSize) -> CGSize? {
+            // Near enough that its dot would touch counts as under.
+            let near = taken.map { ($0, $0.insetBy(dx: -7, dy: -7)) }
+            let under = near.filter { $0.1.contains(point) }.map(\.1), over = near.filter { !$0.1.contains(point) }.map(\.0)
+            var start: CGSize?
+            for step in 0...12 {
+                let part = CGFloat(step) / 12, by = CGSize(width: offset.width * part, height: offset.height * part)
+                let at = CGPoint(x: point.x + by.width, y: point.y + by.height)
+                if over.contains(where: { $0.contains(at) }) { return nil }
+                if start == nil, !under.contains(where: { $0.contains(at) }) { start = by }
+            }
+            return start
+        }
+
+        var aside = 0
         for bus in others {
             guard let point = points[bus.id] else { continue }
-            let pill = BusTag.pill(bus.lineName, at: point)
-            if isFree(pill), isWhole(pill) {
-                let minutes = saysDue && bus.dueAtStop != nil ? [false, true].first { isAbove in
-                    let rect = BusTag.minutes(at: point, isAbove: isAbove)
-                    return isFree(rect) && isWhole(rect) && !(ring?.intersects(rect) ?? false)
-                } : nil
-                marks[bus.id] = minutes.map { .due(isAbove: $0) } ?? .line
-                taken.append(pill)
-                if let minutes { taken.append(BusTag.minutes(at: point, isAbove: minutes)) }
-            } else {
-                // It can lap the end of another's pill, but not its words, and nothing of yours.
-                let dot = BusTag.dot(at: point)
-                guard isFree(dot.insetBy(dx: 4, dy: 4)), !yoursAndTapped.contains(where: { $0.intersects(dot) }) else { continue }
-                marks[bus.id] = .dot
-                taken.append(dot)
+            let pill = BusTag.pill(bus.lineName, at: point), says = saysDue && bus.dueAtStop != nil
+            let hasRoom = isFree(pill) && isWhole(pill)
+            if hasRoom, says, let isAbove = [false, true].first(where: { isAbove in
+                let rect = BusTag.minutes(at: point, isAbove: isAbove)
+                return isFree(rect) && isWhole(rect) && isOffPlaces(rect)
+            }) {
+                marks[bus.id] = .due(isAbove: isAbove)
+                taken += [pill, BusTag.minutes(at: point, isAbove: isAbove)]
+                continue
             }
+            if says, aside < mostAside, view.map({ $0.contains(point) }) ?? true {
+                var offsets = BusTag.asides(bus.lineName)
+                if case .aside(let last, _) = before[bus.id] { offsets.insert(last, at: 0) }
+                let free = offsets.lazy.compactMap { offset -> (CGSize, CGSize)? in
+                    let rect = BusTag.aside(bus.lineName, at: point, by: offset)
+                    guard view?.contains(rect) ?? true, isFree(rect), isWhole(rect), isOffPlaces(rect), let start = start(from: point, to: offset) else { return nil }
+                    return (offset, start)
+                }.first
+                if let (offset, start) = free {
+                    marks[bus.id] = .aside(by: offset, from: start)
+                    aside += 1
+                    taken.append(BusTag.aside(bus.lineName, at: point, by: offset))
+                    if start == .zero { taken.append(BusTag.dot(at: point)) }
+                    continue
+                }
+            }
+            if hasRoom {
+                marks[bus.id] = .line
+                taken.append(pill)
+                continue
+            }
+            // It can lap the end of another's pill, but not its words, and nothing of yours.
+            let dot = BusTag.dot(at: point)
+            guard isFree(dot.insetBy(dx: 4, dy: 4)), !yoursAndTapped.contains(where: { $0.intersects(dot) }) else { continue }
+            marks[bus.id] = .dot
+            taken.append(dot)
         }
         return marks
     }

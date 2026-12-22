@@ -68,8 +68,7 @@ struct PlannedTrip: Equatable, Sendable {
     static let hurry: TimeInterval = 60
     /// Nobody runs for a bus for longer than this.
     static let longestRun: TimeInterval = 5 * 60
-    /// What running a walk saves, at twice a walking pace. Every screen goes by this for what you could
-    /// still catch, so none offers a bus another says is too soon.
+    /// What running a walk saves, at twice a walking pace.
     static func run(_ walk: TimeInterval) -> TimeInterval { min(max(0, walk) / 2, longestRun) }
     /// Another bus has to get you there this much sooner to take the place of the one you've been
     /// told about, so the page doesn't change its mind as TfL's times shift.
@@ -115,7 +114,8 @@ struct PlannedTrip: Equatable, Sendable {
                 lost[leg.id] = Lost(pick: pick, reason: reason)
                 continue
             }
-            // Running wouldn't do it: it has gone before you're there.
+            // Running wouldn't do it: it has gone before you're there. Kept a minute longer than it's
+            // offered (`BusReach`), so one you've just taken isn't dropped as its time shifts.
             let walk = reach.leadIn + yours.departure.extraWalk(from: ride)
             if leg.id == ride.id, yours.time < ready.addingTimeInterval(yours.departure.extraWalk(from: ride) - run(walk) - hurry) {
                 lost[leg.id] = Lost(pick: pick, reason: .tooFar)
