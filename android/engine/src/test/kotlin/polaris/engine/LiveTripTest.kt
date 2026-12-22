@@ -224,8 +224,9 @@ internal class Drive(
      * the last look up to [until], the fix unchanged. Swift's tests jump minutes between looks,
      * which Android's [LiveTrip.GAP_SECONDS] rule takes for the app coming back from the background.
      */
-    fun steady(until: String) {
-        val end = Go.at(until)
+    fun steady(until: String) = steady(Go.at(until))
+
+    fun steady(end: Instant) {
         // Never back before the clock (a tap may have moved it on since the last look).
         var t = maxOf((lastLook ?: clock).plusSeconds(60), clock)
         while (t < end) {
