@@ -30,6 +30,9 @@ import polaris.engine.TimeMode
 class ShellViewModel(private val graph: AppGraph) : ViewModel() {
     val places: StateFlow<PlaceStore.Places> get() = graph.places.places
 
+    /** The routes' views, each with the bus it's going for taken in. */
+    val busFrames = BusFrames()
+
     private val _settingsPage = MutableStateFlow<SettingsPage?>(null)
     /** A page of Settings to open when it shows (Alerts with no server sends people to the Alerts server page). */
     val settingsPage: StateFlow<SettingsPage?> = _settingsPage.asStateFlow()

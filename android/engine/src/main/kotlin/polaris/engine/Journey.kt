@@ -3,6 +3,7 @@ package polaris.engine
 import java.text.Normalizer
 import java.time.Instant
 import java.util.UUID
+import kotlin.math.roundToInt
 
 // Ported from Polaris/Models/Journey.swift. Names and behaviour follow the Swift so the two
 // platforms stay comparable; the shared expectations in PolarisTests/Fixtures keep them honest.
@@ -89,13 +90,56 @@ data class Leg(
     val platform: String? = null,
     /** Stops called at between boarding and alighting, in order. */
     val intermediateStops: List<String> = emptyList(),
+    /** Other buses that do this ride just as well, at most [MAX_ALTERNATIVES]: whichever comes first will do. */
+    val alternativeLines: List<AlternativeLine> = emptyList(),
 ) {
+    /** Another bus for the same ride, with its own stops when it leaves from a different one nearby. */
+    data class AlternativeLine(
+        val line: String,
+        val lineColor: RGB? = null,
+        val headsign: String? = null,
+        val fromName: String? = null,
+        val start: Coordinate? = null,
+        val end: Coordinate? = null,
+    )
+
+    /** Every line that will do for this ride, the planned one first, each once: "244", "380". */
+    val allLines: List<String>
+        get() = (listOfNotNull(line) + alternativeLines.map { it.line }).filter { it.isNotEmpty() }.distinctBy(Journey::normalise)
+
+    /** The other lines that leave from a different stop to the planned one: a little way off, or with another name. */
+    val fromOtherStops: List<AlternativeLine>
+        get() = alternativeLines.filter { other ->
+            val name = other.fromName?.takeIf { it.isNotEmpty() } ?: return@filter false
+            val far = other.start?.let { there -> start?.let { it.distance(there) > LiveBusStore.SAME_STOP_METRES } } ?: false
+            far || NetworkStatus.stationKey(name) != NetworkStatus.stationKey(fromName)
+        }
+
+    /** This ride's own line as another ride would list it, or null for a ride with no line. */
+    internal val asAlternative: AlternativeLine?
+        get() = line?.takeIf { it.isNotEmpty() }?.let { AlternativeLine(it, lineColor, headsign, fromName.ifEmpty { null }, start, end) }
+
+    /** This ride with [others] added to its lines: only the ones it hasn't got, up to [MAX_ALTERNATIVES] in all. */
+    fun withAlternatives(others: List<AlternativeLine>): Leg {
+        val seen = allLines.map(Journey::normalise).toMutableSet()
+        val list = alternativeLines.toMutableList()
+        for (other in others) {
+            if (list.size >= MAX_ALTERNATIVES) break
+            if (other.line.isNotEmpty() && seen.add(Journey.normalise(other.line))) list += other
+        }
+        return if (list.size == alternativeLines.size) this else copy(alternativeLines = list)
+    }
+
     /** Seconds, as Swift's `TimeInterval`. */
     val duration: Double get() = arrival.seconds - departure.seconds
 
-
     val start: Coordinate? get() = path.firstOrNull()
     val end: Coordinate? get() = path.lastOrNull()
+
+    companion object {
+        /** As many other lines as the live map can follow beside the planned one. */
+        const val MAX_ALTERNATIVES = 4
+    }
 }
 
 data class Journey(
@@ -124,6 +168,23 @@ data class Journey(
 
     val duration: Double get() = arrival.seconds - departure.seconds
     val transitLegs: List<Leg> get() = legs.filter { it.mode.isTransit }
+
+    /**
+     * This journey with each of its rides changed by [change], given the same ride of [other], or
+     * as it is when the two don't have the same number of rides.
+     */
+    internal fun withRides(other: Journey, change: (mine: Leg, theirs: Leg) -> Leg): Journey {
+        val theirs = other.transitLegs
+        if (theirs.size != transitLegs.size) return this
+        val next = theirs.iterator()
+        return copy(legs = legs.map { if (it.mode.isTransit) change(it, next.next()) else it })
+    }
+
+    /** Minutes on foot before the first ride, or null when it starts at the stop. */
+    val walkToFirstRide: Int?
+        get() = legs.takeWhile { !it.mode.isTransit }.filter { it.mode == LegMode.walk }.sumOf { it.duration }
+            .takeIf { it > 0 && !isWalkOnly }?.let { maxOf(1, (it / 60).roundToInt()) }
+
     val changes: Int get() = maxOf(0, transitLegs.size - 1)
     val walkingTime: Double get() = legs.filter { it.mode == LegMode.walk }.fold(0.0) { sum, leg -> sum + leg.duration }
     val isRealtime: Boolean get() = legs.any { it.isRealtime }
@@ -200,6 +261,41 @@ data class ServiceNotice(
         delays,
         /** The journey probably won't work as planned. */
         closed,
+    }
+
+    /**
+     * The operator's words without the line or station they open with ("PICCADILLY LINE: "),
+     * which the screen already shows: "No service between Rayners Lane and Uxbridge while we fix a
+     * signal failure." The first sentence only with [firstSentence].
+     */
+    fun reason(firstSentence: Boolean = false): String = reason(detail.ifEmpty { title }, firstSentence)
+
+    companion object {
+        private val abbreviations = listOf("St", "Rd", "Ave")
+
+        fun reason(words: String, firstSentence: Boolean = false): String {
+            var text = words.trim()
+            // "PICCADILLY LINE: …", "District Line: …", "BURNT OAK STATION: …", "Canary Wharf: …".
+            val colon = text.indexOf(':')
+            if (colon in 0..40 && text.take(colon).none { it in ".,;" }) text = text.drop(colon + 1).trim()
+            if (firstSentence) {
+                // A full stop then a capital ends a sentence, unless it's an abbreviation ("St. Pancras").
+                var stop = text.indexOf('.')
+                while (stop >= 0 && stop < text.lastIndex) {
+                    val next = text.drop(stop + 1)
+                    if (next.startsWith(" ") && next.trimStart().firstOrNull()?.isUpperCase() == true &&
+                        text.take(stop).substringAfterLast(' ') !in abbreviations
+                    ) {
+                        text = text.take(stop)
+                        break
+                    }
+                    stop = text.indexOf('.', stop + 1)
+                }
+                // One sentence, without its full stop, to sit after "Not running: ".
+                if (text.endsWith(".") && abbreviations.none { text.endsWith("$it.") }) text = text.dropLast(1)
+            }
+            return text.replaceFirstChar { it.uppercase() }
+        }
     }
 }
 

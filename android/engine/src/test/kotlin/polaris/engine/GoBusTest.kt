@@ -1,0 +1,394 @@
+package polaris.engine
+
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import polaris.engine.MultiBusFixture.after
+import polaris.engine.MultiBusFixture.arrivalLines
+import polaris.engine.MultiBusFixture.json
+import polaris.engine.PlannedTripFixture.at
+import polaris.engine.PlannedTripFixture.home
+import polaris.engine.PlannedTripFixture.minutes
+import polaris.engine.PlannedTripFixture.stop
+import java.time.Instant
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/**
+ * Go with TfL's buses: it sets off for the bus the route's page had, keeps hold of it while it's
+ * coming, knows which one you're on and what's left of it, and walks you to the stop it really
+ * leaves from. From GoBusTests.swift, MultiBusTests.swift and TripPlannerTests.swift.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+class GoBusTest {
+    /** Home, five minutes' walk, the 244 (or the 380) at six minutes past, twelve minutes on it. */
+    private val journey = PlannedTripFixture.bus().let { plan ->
+        plan.copy(legs = plan.legs.map { if (it.id == "bus") it.copy(alternativeLines = listOf(MultiBusFixture.also380)) else it })
+    }
+    private val ride = journey.legs[1]
+
+    /** TfL as told, a clock moved by hand, and a trip that hears about both. */
+    private class Road(scope: TestScope, private val road380: Double = 51.4910) {
+        var now: Instant = after(0)
+        var fix: LiveTrip.Fix? = null
+        /** A bus's times at each stop it has still to reach, in seconds from t0. */
+        var buses = listOf<TfLBuses.Prediction>()
+        var asked = 0
+        val boards = mutableMapOf<String, DepartureBoard>()
+
+        private val http = MultiBusFixture.http { request ->
+            val lines = request.arrivalLines
+            when {
+                lines != null -> { asked += 1; json(MultiBusFixture.arrivalsJson(*buses.filter { it.lineID in lines }.toTypedArray())) }
+                "outbound" !in request.url -> HttpResponse(404, ByteArray(0))
+                "/380/" in request.url -> json(MultiBusFixture.routeJson("380", bendLat = 51.4910).replace("51.491", "$road380"))
+                else -> json(MultiBusFixture.routeJson("244", bendLat = 51.4910))
+            }
+        }
+        val rides = RideTimes(TfLBusFeed(http, TfLRequestBudget(100), { now }, StandardTestDispatcher(scope.testScheduler)))
+        val planner = TripPlanner(DepartureStore(DepartureProvider(http), { now }), rides, { now })
+        val live = LiveBuses(rides, { boards[it.id] }, { null }, { fix })
+        private val scope = scope
+
+        fun trip(journey: Journey, picks: Map<String, DeparturePick> = emptyMap(), startingFrom: Journey? = null) = LiveTrip(
+            journey, JourneyQuery(Place(name = "Home", coordinate = home), Place(name = "Work", coordinate = home), TimeMode.LeaveNow),
+            scope, { now }, { fix }, { boards[it.id] }, {}, RecordedAlerts(), live = live, picks = picks, startingFrom = startingFrom,
+        )
+
+        fun see(place: Coordinate, speed: Double? = null) { fix = LiveTrip.Fix(place, now, speed, 10.0) }
+
+        /** TfL asked again, a half minute or more after the last time. */
+        suspend fun hear(ride: Leg) = rides.refresh(listOf(assertNotNull(BusWatch.fromLeg(ride))), null, now)
+    }
+
+    /** A bus due at stops 1 (yours) to 3 (where you get off), in seconds from t0. */
+    private fun bus(id: String, line: String, vararg at: Pair<Int, Int>) = at.map { (stop, seconds) -> MultiBusFixture.prediction(id, line, stop, seconds) }
+
+    // From the page to Go
+
+    @Test fun goStartsWithThePagesBus() = runTest {
+        val road = Road(this)
+        road.buses = bus("LTZ380", "380", 1 to 180, 3 to 900) + bus("LTZ244", "244", 1 to 480, 3 to 1200) + bus("LTZ999", "244", 1 to 1140, 3 to 1860)
+        road.hear(ride)
+        fun plan() = road.planner.plan(journey, TimeMode.LeaveNow, road.now)
+        val plan = plan()
+        assertEquals(listOf("380", "244", "244"), plan.board(ride)?.departures?.map { it.line })
+        assertEquals("tfl-LTZ244", plan.service(ride)?.id)
+        assertEquals(22.0, minutes(plan.journey.arrival))
+        road.see(home)
+        val trip = road.trip(journey, plan.picks)
+        assertEquals("tfl-LTZ244", trip.board(ride)?.planned?.id)
+        assertEquals(plan.journey.arrival, trip.eta)
+        assertEquals("LTZ244", trip.markedBus, "and the map picks out the same one")
+
+        // Closed and opened again, it's still that one.
+        val kept = assertNotNull(SavedTrip.decode(SavedTrip.encode(trip.saved)))
+        assertEquals(trip.saved.picks, kept.picks)
+        assertEquals("tfl-LTZ244", kept.picks[ride.id]?.id)
+        // A trip saved before picks were kept still opens.
+        val older = SavedTrip.encode(trip.saved.copy(picks = emptyMap())).replace(Regex(""","picks":\[]"""), "")
+        assertTrue("picks" !in older)
+        assertEquals(emptyMap(), SavedTrip.decode(older)?.picks)
+
+        // Tapping the later one, before Go or during it, comes to the same thing.
+        val later = assertNotNull(plan.board(ride)).departures.last()
+        road.planner.take(later, ride, journey, TimeMode.LeaveNow)
+        assertEquals("tfl-LTZ999", plan().service(ride)?.id)
+        trip.pick(later, ride)
+        assertEquals("tfl-LTZ999", trip.board(ride)?.planned?.id)
+        assertEquals(plan().journey.arrival, trip.eta)
+    }
+
+    /** With a later bus to go for, you're still to set off, whatever the plan's own times say. */
+    @Test fun goStartsOnTheWalkToTheBusThePageHas() = runTest {
+        val road = Road(this)
+        road.now = at(7)
+        road.boards[ride.id] = PlannedTripFixture.board(listOf(PlannedTripFixture.departure("a", at = 6), PlannedTripFixture.departure("b", at = 16)), planned = "a")
+        val plan = PlannedTrip.make(journey, TimeMode.LeaveNow, emptyMap(), road.now) { road.boards[it.id] }
+        assertEquals("b", plan.service(ride)?.id)
+        assertEquals(0, road.trip(journey, plan.picks, plan.journey).legIndex)
+        assertTrue(road.trip(journey, plan.picks).legIndex > 0)
+    }
+
+    // The bus you're going for
+
+    /** Held at the lights: its time passes and TfL's next answer still has it coming. It's yours, not the one behind. */
+    @Test fun aBusHeldAtTheLightsIsStillYours() = runTest {
+        val road = Road(this)
+        road.now = after(300)
+        road.buses = bus("X", "244", 1 to 360, 3 to 1080) + bus("Y", "244", 1 to 720, 3 to 1440)
+        road.hear(ride)
+        road.see(stop)
+        val trip = road.trip(journey)
+        trip.refresh()
+        assertEquals("tfl-X", trip.timeline.steps[1].service?.id)
+        // Ten seconds past its time, with nothing new from TfL.
+        road.now = after(370)
+        trip.refresh()
+        assertEquals("tfl-X", trip.timeline.steps[1].service?.id)
+        // TfL's next answer: a minute and a half late, and still coming.
+        road.now = after(375)
+        road.buses = bus("X", "244", 1 to 450, 3 to 1170) + bus("Y", "244", 1 to 720, 3 to 1440)
+        road.hear(ride)
+        trip.refresh()
+        assertEquals("tfl-X", trip.timeline.steps[1].service?.id)
+        assertEquals(after(450), trip.rideDeparture)
+        // Gone from the next one, it has left: the one behind is yours.
+        road.now = after(460)
+        road.buses = bus("Y", "244", 1 to 720, 3 to 1440)
+        road.hear(ride)
+        trip.refresh()
+        assertEquals("tfl-Y", trip.timeline.steps[1].service?.id)
+    }
+
+    /** Go asks for the ride's buses itself, no more than twice a minute however often it looks. */
+    @Test fun goKeepsItsBusesComing() = runTest {
+        val road = Road(this)
+        road.buses = bus("X", "244", 1 to 360, 3 to 1080)
+        road.see(home)
+        val trip = road.trip(journey)
+        trip.start()
+        for (second in 0..58 step 2) {
+            road.now = after(second)
+            trip.refresh()
+            runCurrent()
+        }
+        assertEquals(2, road.asked)
+        assertEquals("tfl-X", trip.timeline.steps[1].service?.id)
+        trip.stop()
+    }
+
+    // The bus you're on
+
+    @Test fun ridingTheStopsLeftAndTheArrivalAreTheBusesOwn() = runTest {
+        val road = Road(this)
+        road.now = after(300)
+        road.buses = bus("X", "244", 1 to 360, 2 to 700, 3 to 1080)
+        road.hear(ride)
+        road.see(stop)
+        val trip = road.trip(journey)
+        trip.refresh()
+        road.now = after(365)
+        trip.take(LiveTrip.Step.Boarded(ride))
+        assertEquals("tfl-X", trip.yourDeparture?.id)
+        // Past the stop, and running four minutes late by the time it gets to yours.
+        road.now = after(480)
+        road.buses = bus("X", "244", 2 to 640, 3 to 1320)
+        road.hear(ride)
+        road.see(Coordinate(51.4910, 0.0690))
+        trip.refresh()
+        assertEquals(1, trip.rideProgress?.stopsLeft)
+        assertEquals("Mid Stop", trip.rideProgress?.nextStop)
+        assertEquals(after(1320), trip.timeline.steps[1].arrival)
+        assertEquals("X", trip.markedBus)
+    }
+
+    /** TfL's board drops a bus the moment it goes, whichever line it was: a tap just after is about that one. */
+    @Test fun aTapJustAfterAnotherLineLeavesIsThatBus() = runTest {
+        val road = Road(this)
+        road.now = after(300)
+        road.see(stop)
+        fun departure(id: String, line: String, seconds: Int) = PlannedTripFixture.departure(id, line, at = seconds / 60.0)
+        road.boards[ride.id] = PlannedTripFixture.board(listOf(departure("tfl-Z", "380", 320), departure("tfl-X", "244", 540)), "tfl-X")
+        val trip = road.trip(journey)
+        trip.refresh()
+        assertEquals("tfl-X", trip.timeline.steps[1].service?.id)
+        road.boards[ride.id] = PlannedTripFixture.board(listOf(departure("tfl-X", "244", 540)), "tfl-X")
+        road.now = after(326)
+        trip.refresh()
+        road.now = after(340)
+        trip.take(LiveTrip.Step.Boarded(ride))
+        assertEquals("tfl-Z", trip.yourDeparture?.id)
+        assertEquals("380", trip.activeLeg(1).line)
+    }
+
+    /** The 244 leaves and the 380 is next: missed (or asked about) by its own number. */
+    @Test fun theOneThatLeftKeepsItsOwnNumber() = runTest {
+        fun departure(id: String, line: String, seconds: Int) = PlannedTripFixture.departure(id, line, at = seconds / 60.0)
+        for (seen in listOf(true, false)) {
+            val road = Road(this)
+            road.now = after(320)
+            road.see(stop)
+            road.boards[ride.id] = PlannedTripFixture.board(listOf(departure("tfl-X", "244", 360), departure("tfl-Z", "380", 510)), "tfl-X")
+            val trip = road.trip(journey)
+            trip.refresh()
+            assertTrue(trip.isWaiting)
+            road.boards[ride.id] = PlannedTripFixture.board(listOf(departure("tfl-Z", "380", 510)), "tfl-Z")
+            road.now = after(425)
+            if (seen) road.see(stop)
+            trip.refresh()
+            assertEquals(seen, trip.missedRide)
+            val gone = assertNotNull(trip.gone)
+            assertTrue(trip.namesLine(gone))
+            assertEquals("244", trip.lineOf(gone))
+            assertEquals("380", Replan.ride(trip.activeLeg(gone.leg)))
+            val step = assertNotNull(trip.card().step as? TripCard.Step.Waiting)
+            assertEquals("244", step.leftLine)
+            assertEquals(after(360), if (seen) step.missed else step.gone)
+            assertEquals("380", trip.card().line)
+        }
+    }
+
+    /** One line at the stop: its time alone says which. */
+    @Test fun theOneThatLeftNeedsNoNumberWhereOnlyOneLineStops() = runTest {
+        val only = journey.copy(legs = journey.legs.map { it.copy(alternativeLines = emptyList()) })
+        val road = Road(this)
+        road.now = after(320)
+        road.see(stop)
+        road.boards[ride.id] = PlannedTripFixture.board(listOf(PlannedTripFixture.departure("tfl-X", at = 6.0), PlannedTripFixture.departure("tfl-Y", at = 8.5)), "tfl-X")
+        val trip = road.trip(only)
+        trip.refresh()
+        road.boards[ride.id] = PlannedTripFixture.board(listOf(PlannedTripFixture.departure("tfl-Y", at = 8.5)), "tfl-Y")
+        road.now = after(425)
+        trip.refresh()
+        assertTrue(!trip.namesLine(assertNotNull(trip.gone)))
+        assertNull((trip.card().step as? TripCard.Step.Waiting)?.leftLine)
+    }
+
+    /** What you'd catch instead, and an earlier one worth hurrying for, are named when they're another line's than the one you're going for. */
+    @Test fun theNextOneIsNamedWhenItsAnotherLines() = runTest {
+        val road = Road(this)
+        road.see(home)
+        val planned = PlannedTripFixture.departure("tfl-X", "244", at = 8.0)
+        val other = PlannedTripFixture.departure("tfl-Z", "380", at = 10.0)
+        road.boards[ride.id] = PlannedTripFixture.board(listOf(planned, other), "tfl-X")
+        val trip = road.trip(journey)
+        trip.refresh()
+        assertEquals("244", Replan.ride(trip.activeLeg(1)))
+        assertEquals("380", trip.otherLine(other))
+        assertNull(trip.otherLine(planned))
+        // Going for the 380, it's the 244 that needs its number.
+        trip.pick(other, ride)
+        assertEquals("380", Replan.ride(trip.activeLeg(1)))
+        assertNull(trip.otherLine(other))
+        assertEquals("244", trip.otherLine(planned))
+    }
+
+    /** One TfL stopped reporting before its time never came, so it isn't the one you got on. */
+    @Test fun aBusThatNeverCameIsNotTheOneYouGotOn() = runTest {
+        val road = Road(this)
+        road.now = after(300)
+        road.see(stop)
+        fun departure(id: String, seconds: Int) = PlannedTripFixture.departure(id, at = seconds / 60.0)
+        road.boards[ride.id] = PlannedTripFixture.board(listOf(departure("tfl-X", 360), departure("tfl-Y", 510)), "tfl-X")
+        val trip = road.trip(journey)
+        trip.refresh()
+        road.boards[ride.id] = PlannedTripFixture.board(listOf(departure("tfl-Y", 510)), "tfl-Y")
+        road.now = after(310)
+        trip.refresh()
+        road.now = after(400)
+        trip.take(LiveTrip.Step.Boarded(ride))
+        assertEquals("tfl-Y", trip.yourDeparture?.id)
+    }
+
+    private fun snapshot(vararg predictions: List<TfLBuses.Prediction>, road380: Double = 51.4910): BusSnapshot {
+        val watch = assertNotNull(BusWatch.fromLeg(ride))
+        val lines = watch.allLines.map { line ->
+            val text = MultiBusFixture.routeJson(line.lineID, bendLat = 51.4910).let { if (line.lineID == "380") it.replace("51.491", "$road380") else it }
+            BusSnapshot.Line(line, TfLBuses.parseRoutes(text.toByteArray()).single(), 1, 3)
+        }
+        return BusSnapshot(watch, lines, predictions.toList().flatten(), after(0))
+    }
+
+    /** The 244 is level with you 400 m away on a parallel street; the 380 is right beside you. */
+    @Test fun parallelStreet244DoesNotWinMatchOrCorroborationOverNearby380() {
+        val snapshot = snapshot(bus("BUS244", "244", 1 to -60, 2 to 60), bus("BUS380", "380", 1 to -60, 2 to 60), road380 = 51.4946)
+        val you = Coordinate(51.4946, 0.0700)
+        assertEquals("BUS380", snapshot.yours(you, last = "BUS244", chosen = "BUS244", now = after(0))?.second?.id)
+        assertEquals("BUS380", snapshot.besideYou(you, chosen = "BUS244", now = after(0))?.id)
+    }
+
+    /** The one you meant to get is still coming to the stop; the one that has just left it is right by you. */
+    @Test fun aBusThatHasLeftYourStopIsYoursBeforeOneStillComing() {
+        val snapshot = snapshot(bus("BUS244", "244", 1 to 20, 2 to 240), bus("BUS380", "380", 1 to -40, 2 to 120))
+        assertEquals("BUS380", snapshot.yours(Coordinate(51.4910, 0.0672), last = null, chosen = "BUS244", now = after(0))?.second?.id)
+        // With no idea where you are, it's the one you said.
+        assertEquals("BUS244", snapshot.yours(null, last = null, chosen = "BUS244", now = after(0))?.second?.id)
+        assertNull(snapshot.yours(null, last = null, chosen = null, now = after(0)))
+    }
+
+    /** Taken down as on the 244, and the live buses have you on the 380: seen twice running, that's what it says. */
+    @Test fun onAnotherLinesBusItsNameAndTimesAreThatOnes() = runTest {
+        val there = journey.copy(legs = journey.legs.map { if (it.id == "bus") it.copy(alternativeLines = listOf(MultiBusFixture.also380.copy(
+            start = Coordinate(51.4928, 0.0650), end = Coordinate(51.4928, 0.0850)))) else it })
+        val ride = there.legs[1]
+        // Asked just before the buses came, or only once they had gone: then nothing says which you got on.
+        for ((asked, logged) in listOf(330 to "tfl-BUS244", 360 to null)) {
+            val road = Road(this, road380 = 51.4946)
+            road.now = after(asked)
+            road.buses = bus("BUS244", "244", 1 to 360, 2 to 480, 3 to 1080) + bus("BUS380", "380", 1 to 360, 2 to 480, 3 to 960)
+            road.hear(ride)
+            road.now = after(360)
+            val trip = road.trip(there)
+            trip.take(LiveTrip.Step.Boarded(ride))
+            assertEquals(logged, trip.yourDeparture?.id)
+            for ((second, seen) in listOf(420 to "244", 424 to "380")) {
+                road.now = after(second)
+                road.see(Coordinate(51.4946, 0.0700))
+                trip.refresh()
+                assertEquals(seen, trip.activeLeg(1).line, "at $second")
+            }
+            assertEquals("tfl-BUS380", trip.yourDeparture?.id)
+            assertEquals(after(360), trip.yourDeparture?.expected)
+            assertEquals(after(960), trip.timeline.steps[1].arrival)
+        }
+    }
+
+    /** The 380 takes another street from the same stop: riding along it puts you on the bus with no tap. */
+    @Test fun autoBoardsAlternative380RunningOnDifferentStreetWithoutTap() = runTest {
+        val road = Road(this, road380 = 51.4925)
+        val atStop = journey.copy(legs = journey.legs.drop(1).map { if (it.id == "bus") it.copy(alternativeLines = listOf(MultiBusFixture.also380.copy(
+            start = Coordinate(51.4925, 0.0650), end = Coordinate(51.4925, 0.0850)))) else it })
+        val ride = atStop.legs[0]
+        road.now = after(360)
+        road.buses = bus("BUS380", "380", 1 to 330, 2 to 450, 3 to 660)
+        road.hear(ride)
+        assertEquals(listOf("380"), road.live.roads(ride).map { it.id })
+        road.see(Coordinate(51.4925, 0.0700), speed = 7.0)
+        val trip = road.trip(atStop)
+        trip.refresh()
+        assertTrue(!trip.boarded)
+        road.now = after(380)
+        road.see(Coordinate(51.4925, 0.0725), speed = 7.0)
+        trip.refresh()
+        assertTrue(trip.boarded)
+    }
+
+    // From the next stop along
+
+    private val across = Coordinate(stop.latitude + 0.0013, stop.longitude)
+    private fun fromAcross(name: String = "Station Road", at: Coordinate = across) =
+        PlannedTripFixture.departure("tfl-Z", "380", at = 9).copy(stopName = name, stopCoordinate = at)
+
+    @Test fun aBusFromAnotherStopNamesThatStop() = runTest {
+        for ((bus, name) in listOf(fromAcross() to "Station Road", fromAcross("Stop A / High Street", stop) to "Stop A")) {
+            val road = Road(this)
+            road.see(home)
+            road.boards[ride.id] = PlannedTripFixture.board(listOf(bus), "tfl-Z")
+            val trip = road.trip(journey)
+            trip.refresh()
+            assertEquals(name, trip.activeLeg(1).fromName)
+        }
+    }
+
+    /** At the plan's own stop there's still a road to cross: the walk goes on to the stop your bus leaves from. */
+    @Test fun theWalkGoesToTheStopYourBusLeavesFrom() = runTest {
+        val road = Road(this)
+        road.see(stop)
+        road.boards[ride.id] = PlannedTripFixture.board(listOf(fromAcross()), "tfl-Z")
+        val trip = road.trip(journey)
+        trip.refresh()
+        assertEquals(0, trip.legIndex)
+        assertEquals(across, trip.walk?.path?.last())
+        assertTrue(assertNotNull(trip.remainingWalk) > 100)
+        road.now = after(100)
+        road.see(across)
+        trip.refresh()
+        assertEquals(1, trip.legIndex)
+    }
+}

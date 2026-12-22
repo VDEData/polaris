@@ -36,6 +36,30 @@ class SheetStateTest {
         assertEquals(1800f, s.top)
     }
 
+    /** Go's map is framed in the room a rest leaves, which it isn't leaving until the sheet has stopped there. */
+    @Test fun aRestIsSettledOnlyOnceTheSheetHasStoppedOnIt() = runTest {
+        val arrives = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val s = SheetState(Rest.Low, Rest.Low) { _, to, onValue -> arrives.await(); onValue(to) }
+        s.updateAnchors(this, anchors)
+        assertEquals(Rest.Low, s.settled)
+        s.personChose(this, Rest.Half); testScheduler.runCurrent()
+        assertEquals(Rest.Half, s.rest)
+        assertEquals(Rest.Low, s.settled, "still where it was")
+        assertEquals(false, s.isStill)
+        arrives.complete(Unit); advanceUntilIdle()
+        assertEquals(Rest.Half, s.settled)
+        assertEquals(1000f, s.top)
+        assertEquals(true, s.isStill)
+        s.dragBy(-40f)
+        assertEquals(false, s.isStill, "under a finger")
+        s.dragBy(40f)
+        // A new window shape puts it on its rest at once, and a scroll can leave it on one.
+        s.updateAnchors(this, anchors + (Rest.Half to 900f))
+        assertEquals(Rest.Half, s.settled)
+        s.dragBy(-5000f); s.landed()
+        assertEquals(Rest.Full, s.settled)
+    }
+
     @Test fun aSlowReleaseGoesToTheNearestRestAndAFlickToTheNext() = runTest {
         val s = sheet()
         s.dragBy(-300f)

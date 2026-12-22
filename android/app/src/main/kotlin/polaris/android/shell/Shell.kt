@@ -79,6 +79,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.launch
 import polaris.android.map.CameraFocus
 import polaris.android.map.CameraSnapshot
@@ -436,6 +438,10 @@ fun PolarisApp(
 @Composable
 private fun <T> kotlinx.coroutines.flow.StateFlow<T>.collectAsStateLifecycle(): androidx.compose.runtime.State<T> = collectAsStateWithLifecycle()
 
+/** The edge of a card over the map at night: a shadow doesn't show on the dark map, a hairline does. */
+@Composable
+internal fun nightEdge(): BorderStroke? = if (polaris.isNight) BorderStroke(1.dp, androidx.compose.ui.graphics.Color.White.copy(alpha = 0.16f)) else null
+
 /** Which rest a page asks for when it comes on top: Home goes back to the person's own, the others to half. */
 private fun preferredRest(key: NavKey?): Rest? = when (key) {
     null, is HomePage -> null
@@ -481,6 +487,7 @@ private fun MapAndSheet(
     var resolvingStopJob by remember { mutableStateOf<Job?>(null) }
 
     val focusCoordinate: (Coordinate) -> Unit = { coord ->
+        shell.busFrames.moved()
         cameraFocus = CameraFocus(coordinate = coord, minZoom = 15.0)
     }
     val openBusStop: (BusStop, String?) -> Unit = { stop, line ->
@@ -539,6 +546,16 @@ private fun MapAndSheet(
             lineWatch != null -> graph.liveBuses.run(lineWatch) { graph.settings.tflKey }
             else -> graph.liveBuses.clear()
         }
+    }
+    // Apart from the watch, so taking another bus marks it at once and asks TfL for nothing.
+    LaunchedEffect(content.busMarks) { graph.liveBuses.mark(content.busMarks) }
+    LaunchedEffect(content.frame) { shell.busFrames.framing(content.frame) }
+    LaunchedEffect(content.frame, content.holdsBus, content.busMarks?.yours) {
+        val frame = content.frame ?: return@LaunchedEffect
+        val yours = content.busMarks?.yours?.takeIf { content.holdsBus } ?: return@LaunchedEffect
+        if (shell.busFrames.holds(frame, yours)) return@LaunchedEffect
+        val bus = graph.liveBuses.rendered.mapNotNull { state -> state.buses.firstOrNull { it.id == yours } }.first()
+        shell.busFrames.take(frame, yours, bus.coordinate)
     }
 
     val sheet = rememberSaveable(saver = SheetState.Saver) { SheetState(Rest.Half, Rest.Half) }
@@ -662,10 +679,12 @@ private fun MapAndSheet(
             PaddingValues(top = statusTop + bannerDp, end = 0.dp, bottom = with(density) { (heightPx - sheetTop).coerceAtLeast(0f).toDp() })
         }
 
+        // A bus has its minutes under it.
+        val underBus = if (content.holdsBus) 16.dp else 0.dp
         PolarisMap(
             drawing = content.drawing,
             others = content.others,
-            frame = if (top is HomePage && keepHomeCamera) null else content.frame,
+            frame = if (top is HomePage && keepHomeCamera) null else shell.busFrames.of(content.frame),
             night = night,
             modifier = Modifier.fillMaxSize().semantics { isTraversalGroup = true; traversalIndex = 1f },
             contentPadding = covered,
@@ -674,16 +693,19 @@ private fun MapAndSheet(
             // Routes are framed above the credit too, so it never covers the start of a walk or your dot.
             fitPadding = if (wide && scene.dockOf(top) != null) PaddingValues(
                 start = covered.calculateStartPadding(direction), top = covered.calculateTopPadding(), end = covered.calculateEndPadding(direction),
-                bottom = with(density) { dockHeight.toDp() } + 64.dp,
+                // The card stands above the credit.
+                bottom = with(density) { dockHeight.toDp() } + navBottom + 64.dp + underBus,
             ) else PaddingValues(
                 start = covered.calculateStartPadding(direction), top = covered.calculateTopPadding(), end = covered.calculateEndPadding(direction),
-                bottom = covered.calculateBottomPadding() + 32.dp,
+                bottom = covered.calculateBottomPadding() + 32.dp + underBus,
             ),
             // The docked card (wide) and Go's banner are measured after the routes come: a change
             // in either fits the frame again inside the room left.
             // On Go the step is framed again in whatever the sheet's rest leaves showing, so your dot and
-            // the next point stay above the credit when the sheet rises (an offer raises it).
-            refitOn = listOf(if (wide) dockHeight else null, if (banner != null) bannerHeight else null, if (banner != null && !wide) sheet.rest else null),
+            // the next point stay above the credit when the sheet rises (an offer raises it). Once it has
+            // stopped there: on the way, the room left is still the old rest's.
+            refitOn = listOf(if (wide) dockHeight else null, if (banner != null) bannerHeight else null, if (banner != null && !wide) sheet.settled else null),
+            holdFit = !wide && !sheet.isStill,
             showLocation = showsLocation,
             recentre = recentre,
             estimate = content.estimate,
@@ -696,7 +718,10 @@ private fun MapAndSheet(
             clock = graph.clock,
             cameraFocus = cameraFocus,
             allowJourneyStopTap = content.allowJourneyStopTap,
-            onCameraMoveStarted = { isCameraMoving = true },
+            onCameraMoveStarted = {
+                isCameraMoving = true
+                shell.busFrames.moved()
+            },
             onRegionChanged = { region, snapshot ->
                 isCameraMoving = false
                 visibleRegion = region
@@ -846,8 +871,7 @@ private fun MapAndSheet(
                 shape = MaterialTheme.shapes.extraLarge,
                 color = polaris.paper,
                 shadowElevation = 6.dp,
-                // At night a shadow doesn't show on the dark map: a hairline edge does.
-                border = if (polaris.isNight) androidx.compose.foundation.BorderStroke(1.dp, androidx.compose.ui.graphics.Color.White.copy(alpha = 0.16f)) else null,
+                border = nightEdge(),
             ) { sheetContent() }
         } else {
             val fullHeight = with(density) { (heightPx - (sheet.anchors[Rest.Full] ?: sheet.anchors[Rest.Half] ?: 0f)).toDp() }

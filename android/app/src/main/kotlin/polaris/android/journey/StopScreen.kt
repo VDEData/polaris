@@ -66,6 +66,7 @@ import polaris.android.shell.SceneEffect
 import polaris.android.shell.SheetPage
 import polaris.android.ui.Clock
 import polaris.android.ui.LinePill
+import polaris.android.ui.SEPARATOR
 import polaris.android.ui.Symbol
 import polaris.android.ui.polaris
 import polaris.android.ui.surface
@@ -73,6 +74,7 @@ import polaris.engine.BusStop
 import polaris.engine.BusStopStore
 import polaris.engine.BusStopWatch
 import polaris.engine.Coordinate
+import polaris.engine.Journey
 import polaris.engine.JourneyMap
 import polaris.engine.LegMode
 import polaris.engine.LiveBusStore
@@ -81,7 +83,6 @@ import polaris.engine.TfLBusStops
 import polaris.engine.TfLBuses
 import polaris.engine.distance
 import java.time.Instant
-import kotlin.math.roundToInt
 
 private val TFL_BUS_RED = RGB(0.863, 0.141, 0.122)
 
@@ -558,6 +559,7 @@ private fun standOptionLabels(stop: BusStop, other: BusStop): Pair<String, Strin
 private fun localizedProblem(problem: String): String = when (problem) {
     LiveBusStore.PROBLEM_RATE_LIMITED -> stringResource(R.string.bus_stop_problem_rate_limited)
     LiveBusStore.PROBLEM_UNREACHABLE -> stringResource(R.string.bus_stop_problem_unreachable)
+    LiveBusStore.PROBLEM_NO_TIMES -> stringResource(R.string.bus_stop_problem_no_times)
     else -> problem
 }
 
@@ -862,7 +864,11 @@ private fun StatusNote(icon: Int, text: String, modifier: Modifier = Modifier) {
     }
 }
 
-/** Shared live bus summary card used inside JourneyScreen ("Where are the buses?") and LineScreen. */
+/**
+ * Shared live bus summary card used inside JourneyScreen ("Where are the buses?") and LineScreen.
+ * Where more than one bus would do, each row leads with its line, and says so when it leaves from
+ * another stop.
+ */
 @Composable
 fun LiveBusesCard(
     approaching: List<LiveBusStore.ApproachingSummary>,
@@ -871,9 +877,14 @@ fun LiveBusesCard(
     now: Instant,
     onTapBus: (String) -> Unit,
     modifier: Modifier = Modifier,
+    /** The line planned for: a row for any other names its own, however few rows there are. */
+    line: String? = null,
+    /** The walk from here to the stop, when there is one, to say which buses would take a run. */
+    walkMinutes: Int? = null,
 ) {
     val c = polaris
     val largeText = LocalDensity.current.fontScale >= 1.5f
+    val lines = (listOfNotNull(line) + approaching.map { it.lineName }).distinctBy(Journey::normalise)
     Column(modifier.fillMaxWidth().surface(c).padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Symbol(R.drawable.sym_directions_bus, null, Modifier.size(16.dp), tint = c.tint)
@@ -902,6 +913,11 @@ fun LiveBusesCard(
                     val stopsText = item.stopsAway?.takeIf { it > 0 }?.let {
                         pluralStringResource(R.plurals.bus_stops_away, it, it)
                     }
+                    val otherStop = item.otherStop?.let { stop ->
+                        stop.letter?.takeIf { it.isNotEmpty() }?.let { stringResource(R.string.bus_stop_flag, it) } ?: stop.name.ifEmpty { null }
+                    }
+                    val detail = listOfNotNull(stopsText, otherStop?.let { stringResource(R.string.bus_approaching_from, it) }).joinToString(SEPARATOR)
+                    val tight = walkMinutes?.takeIf { item.isTight(it, now) }
                     Row(
                         Modifier
                             .fillMaxWidth()
@@ -914,14 +930,25 @@ fun LiveBusesCard(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
+                        // Beside the words, or above them where large text needs the width. The card's
+                        // heading says they are buses, so the pill keeps to the line.
+                        val pill: @Composable () -> Unit = {
+                            if (lines.size > 1) LinePill(LegMode.bus, item.lineName, item.lineColor ?: TFL_BUS_RED, showsMode = false)
+                        }
+                        if (!largeText) pill()
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (largeText) pill()
+                            // "Yours" goes under a destination that needs the whole line, so neither is cut.
+                            androidx.compose.foundation.layout.FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(2.dp),
+                                itemVerticalAlignment = Alignment.CenterVertically,
+                            ) {
                                 Text(
                                     item.destination.ifEmpty { item.lineName },
                                     style = MaterialTheme.typography.bodyMedium,
                                     fontWeight = if (item.isYours) FontWeight.SemiBold else FontWeight.Normal,
                                     color = c.ink,
-                                    maxLines = if (largeText) 2 else 1,
+                                    maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 if (item.isYours) {
@@ -936,8 +963,14 @@ fun LiveBusesCard(
                                     )
                                 }
                             }
-                            if (stopsText != null) {
-                                Text(stopsText, style = MaterialTheme.typography.bodySmall, color = c.inkSoft)
+                            if (detail.isNotEmpty()) {
+                                Text(detail, style = MaterialTheme.typography.bodySmall, color = c.inkSoft)
+                            }
+                            if (tight != null) {
+                                Text(
+                                    stringResource(R.string.bus_approaching_tight, tight),
+                                    style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, color = c.warning,
+                                )
                             }
                         }
                         LiveDot()
@@ -956,9 +989,9 @@ fun LiveBusesCard(
     }
 }
 
+/** Whole minutes left, as the map's buses and a route's page count them. */
 @Composable
 private fun formatEta(expected: Instant, now: Instant): String {
-    val secs = expected.epochSecond - now.epochSecond
-    val mins = (secs / 60.0).roundToInt()
+    val mins = Math.floorDiv(expected.epochSecond - now.epochSecond, 60L).toInt()
     return if (mins <= 0) stringResource(R.string.bus_stop_due) else stringResource(R.string.bus_stop_minutes, mins)
 }

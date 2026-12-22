@@ -37,10 +37,14 @@ class MapScene {
         val frame: JourneyMap.Bounds? = drawing?.bounds,
         /** During Go on a ride with no fix: where it has got to by the clock. */
         val estimate: polaris.engine.Coordinate? = null,
-        /** See `PolarisMap`'s fitKey: Go refits when the window changes shape. */
+        /** See `PolarisMap`'s fitKey: a route and Go are framed again when the window changes shape. */
         val fitKey: String? = null,
         /** Single-line live bus tracking (Journey, LineScreen, Go). */
         val busWatch: polaris.engine.BusWatch? = null,
+        /** Which of those buses is the one you're going for, and which of the rest to draw. */
+        val busMarks: polaris.engine.LiveBusStore.Marks? = null,
+        /** Whether this view has room for the bus you're waiting for: not when a train or a walk is picked out. */
+        val holdsBus: Boolean = false,
         /** Pressed bus stop live tracking (BusStopPage). */
         val busStopWatch: polaris.engine.BusStopWatch? = null,
         /** Prominent selected stop pin shown while viewing BusStopPage. */
@@ -109,6 +113,17 @@ fun SceneEffect(key: NavKey, content: MapScene.Content) {
     val scene = LocalScene.current
     LaunchedEffect(key, content) { scene.set(key, content) }
     DisposableEffect(key) { onDispose { scene.clear(key) } }
+}
+
+/**
+ * A route's page and Go frame the map again whenever the screen is made anew (a fold, a turn, a
+ * change of language, text size or appearance), where other pages keep their camera: the sheet then
+ * covers another part of the map, and the route would be behind it or off the edge.
+ */
+@Composable
+fun framedAgainKey(): String {
+    val instance = androidx.compose.runtime.remember { java.util.UUID.randomUUID().toString() }
+    return androidx.compose.ui.platform.LocalConfiguration.current.let { "${it.screenWidthDp}x${it.screenHeightDp}:$instance" }
 }
 
 /** Measures a page's low-rest bar for the sheet without drawing it or showing it to TalkBack. */

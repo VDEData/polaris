@@ -43,6 +43,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -62,7 +63,9 @@ import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.pluralStringResource
@@ -104,7 +107,9 @@ import polaris.engine.RouteFilter
 import polaris.engine.RouteOption
 import polaris.engine.ServiceNotice
 import polaris.engine.SortOrder
+import polaris.engine.StaleResults
 import polaris.engine.TimeMode
+import java.time.Instant
 import kotlin.math.roundToInt
 
 /**
@@ -143,8 +148,33 @@ fun ResultsScreen(
         if (p.isOrigin) model.setOrigin(p.place) else model.setDestination(p.place)
     }
 
+    // Each card leads with a departure that can still be caught, so the page keeps the time.
+    val now by produceState(graph.clock()) {
+        while (true) {
+            kotlinx.coroutines.delay(TICK_MS)
+            value = graph.clock()
+        }
+    }
+    // By the same bus as each route's own page, so nothing changes when it opens.
+    val planner = graph.planner
+    val picked by planner.state.collectAsStateWithLifecycle()
+    val boards by graph.departures.version.collectAsStateWithLifecycle()
+    val buses by planner.rides.version.collectAsStateWithLifecycle()
+    val leaving = (ui.resolved ?: ui.query).time
+    val cards = remember(ui.ranked, ui.journeys, leaving, now, picked, boards, buses) {
+        val at = graph.clock()
+        RouteCards.at(at, ui.ranked, ui.journeys) { planner.live(it, leaving, at) }
+    }
+    // The first buses of the routes at the top, once they've settled, while the list is in front.
+    val lifecycle = LocalLifecycleOwner.current
+    val leads = ui.ranked.top.map { it.journey }
+    LaunchedEffect(leads.map { it.id }, ui.isSearching, lifecycle) {
+        if (leads.isEmpty() || ui.isSearching) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) { planner.followFirstBuses(leads) { graph.settings.tflKey } }
+    }
+
     // The map: every listed route framed, the shown one in colour, the others faint.
-    val content = remember(ui.ranked, ui.selectedId, night, ui.query) { sceneFor(ui, night) }
+    val content = remember(cards, ui.selectedId, night, ui.query) { sceneFor(ui, cards, night) }
     SceneEffect(key, content)
 
     var showOptions by rememberSaveable { mutableStateOf(false) }
@@ -205,7 +235,7 @@ fun ResultsScreen(
             // the first screenful: two or more notices below full height, large text, or a short window.
             val summarise = layout.short || (notices.size > 1 && (large || (belowFull && !docks)))
             if (notices.isNotEmpty()) item(key = "notices") { NoticeList(notices, summarised = summarise) }
-            routeCards(ui, model, onOpen)
+            routeCards(ui, cards, now, model, onOpen)
         }
     }
 
@@ -220,16 +250,21 @@ fun ResultsScreen(
     if (showSources) SourcesDialog(ui.statuses, ui.ranked.top.size + ui.ranked.more.size) { showSources = false }
 }
 
-private fun LazyListScope.routeCards(ui: ResultsViewModel.Ui, model: ResultsViewModel, onOpen: (String) -> Unit) {
+/** How often the cards look at the clock. */
+private const val TICK_MS = 20_000L
+
+private fun LazyListScope.routeCards(ui: ResultsViewModel.Ui, cards: RouteCards, now: Instant, model: ResultsViewModel, onOpen: (String) -> Unit) {
     val ranked = ui.ranked
-    val reference = reference(ui)
-    val open: (RouteOption) -> Unit = { option ->
-        model.select(option.id)
-        onOpen(option.id)
+    val arriveBy = ui.query.time.isArriveBy
+    val reference = reference(cards, arriveBy)
+    val shown = cards.shown(ui.selectedId)?.id
+    val open: (RouteCards.Card) -> Unit = { card ->
+        model.open(card)
+        onOpen(card.planned.id)
     }
-    items(ranked.top, key = { it.id }) { option ->
-        RouteCard(option, isBest = option.id == ui.best?.id, isShown = option.id == ui.shown?.id && option.id != ui.best?.id,
-            reference = reference, arriveBy = ui.query.time.isArriveBy, onClick = { open(option) })
+    items(cards.top, key = { it.id }) { card ->
+        val isBest = card.id == cards.best?.id
+        RouteCard(card.option, isBest = isBest, isShown = card.id == shown && !isBest, reference = reference, arriveBy = arriveBy, now = now, onClick = { open(card) })
     }
     if (ranked.more.isNotEmpty()) {
         item(key = "more") {
@@ -241,8 +276,8 @@ private fun LazyListScope.routeCards(ui: ResultsViewModel.Ui, model: ResultsView
                 Symbol(R.drawable.sym_keyboard_arrow_down, null, Modifier.size(20.dp).graphicsLayer { rotationZ = if (ui.showMore) 180f else 0f })
             }
         }
-        if (ui.showMore) items(ranked.more, key = { "more-" + it.id }) { option ->
-            RouteCard(option, isBest = false, isShown = option.id == ui.shown?.id, reference = reference, arriveBy = ui.query.time.isArriveBy, onClick = { open(option) })
+        if (ui.showMore) items(cards.more, key = { "more-" + it.id }) { card ->
+            RouteCard(card.option, isBest = false, isShown = card.id == shown, reference = reference, arriveBy = arriveBy, now = now, onClick = { open(card) })
         }
     }
     if (ranked.hidden > 0) item(key = "hidden") {
@@ -261,8 +296,8 @@ private fun LazyListScope.routeCards(ui: ResultsViewModel.Ui, model: ResultsView
 }
 
 /** What each card's "+3 min" is measured against: the earliest arrival (or, arriving by a time, the latest departure). */
-private fun reference(ui: ResultsViewModel.Ui) =
-    if (ui.query.time.isArriveBy) ui.ranked.top.maxOfOrNull { it.journey.departure } else ui.ranked.top.minOfOrNull { it.journey.arrival }
+private fun reference(cards: RouteCards, arriveBy: Boolean): Instant? =
+    if (arriveBy) cards.top.maxOfOrNull { it.option.journey.departure } else cards.top.minOfOrNull { it.option.journey.arrival }
 
 @Composable
 private fun moreLabel(more: List<RouteOption>): String {
@@ -276,14 +311,14 @@ private fun moreLabel(more: List<RouteOption>): String {
 }
 
 /** The map for this page: every top route framed, the shown one drawn in its colours, the others faint. */
-private fun sceneFor(ui: ResultsViewModel.Ui, night: Boolean): MapScene.Content {
-    val shown = ui.shown ?: return MapScene.Content()
+private fun sceneFor(ui: ResultsViewModel.Ui, cards: RouteCards, night: Boolean): MapScene.Content {
+    val shown = cards.shown(ui.selectedId) ?: return MapScene.Content()
     // Current Location's saved coordinate is a placeholder: only a resolved fix is drawn.
     val q = ui.resolved ?: ui.query
     val known = { p: Place -> if (!p.isCurrentLocation || ui.resolved != null) p.coordinate else null }
     val drawingOf = { j: Journey -> JourneyMap.drawing(j, night, known(q.origin), known(q.destination)) }
-    val main = drawingOf(shown.journey)
-    val others = ui.ranked.top.take(4).filter { it.id != shown.id }.map { drawingOf(it.journey) }
+    val main = drawingOf(shown.option.journey)
+    val others = cards.top.take(4).filter { it.id != shown.id }.map { drawingOf(it.option.journey) }
     val boxes = (others + main).mapNotNull { it.bounds }
     val frame = if (boxes.isEmpty()) null else JourneyMap.Bounds(boxes.minOf { it.south }, boxes.minOf { it.west }, boxes.maxOf { it.north }, boxes.maxOf { it.east })
     return MapScene.Content(main, others, frame)
@@ -689,11 +724,11 @@ private fun NoticeList(notices: List<ServiceNotice>, summarised: Boolean = false
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun RouteCard(option: RouteOption, isBest: Boolean, isShown: Boolean, reference: java.time.Instant?, arriveBy: Boolean, onClick: () -> Unit) {
+fun RouteCard(option: RouteOption, isBest: Boolean, isShown: Boolean, reference: Instant?, arriveBy: Boolean, now: Instant, onClick: () -> Unit) {
     val c = polaris
     val j = option.journey
     val delta = reference?.let {
-        val minutes = (((if (arriveBy) it.epochSecond - j.departure.epochSecond else j.arrival.epochSecond - it.epochSecond)) / 60.0).roundToInt()
+        val minutes = RouteCards.minutesBehind(j, it, arriveBy)
         if (minutes > 0) (if (arriveBy) stringResource(R.string.route_leave_earlier, minutes) else stringResource(R.string.route_later, minutes)) else null
     }
     val platformWords = j.transitLegs.firstOrNull()?.let { ride -> ride.platform?.let { standingText(ride, it) } }
@@ -703,13 +738,18 @@ fun RouteCard(option: RouteOption, isBest: Boolean, isShown: Boolean, reference:
     val details = details(j)
     val and = stringResource(R.string.list_and)
     val or = stringResource(R.string.list_or)
-    val otherTimes = spokenList(option.otherDepartures.take(3).map { Clock.of(it) }, or, stringResource(R.string.list_separator))
+    val separator = stringResource(R.string.list_separator)
+    // Another bus that leaves from a different stop: said here, before anyone walks to the wrong one.
+    val otherStops = j.transitLegs.flatMap { it.fromOtherStops }.map { stringResource(R.string.route_line_from, it.line, it.fromName.orEmpty()) }
+        .joinToString(SEPARATOR).ifEmpty { null }
+    val later = StaleResults.stillToCome(option.otherDepartures, now)
+    val otherTimes = spokenList(later.take(3).map { Clock.of(it) }, or, separator)
     val spoken = listOfNotNull(
         if (isBest) stringResource(R.string.route_best) else null, j.worstNotice?.title, minutesText(j.duration),
         stringResource(R.string.route_leave_arrive, Clock.of(j.departure), Clock.of(j.arrival)),
-        spokenList(j.transitLegs.mapNotNull { it.line }, and, stringResource(R.string.list_separator)), boarding, details,
-        stringResource(R.string.route_found_by, spokenList(option.providers.map { it.displayName }, and, stringResource(R.string.list_separator))),
-        if (option.otherDepartures.isNotEmpty()) stringResource(R.string.route_or_leave_at_spoken, otherTimes) else null,
+        spokenList(j.transitLegs.map { spokenList(it.allLines, or, separator) }.filter { it.isNotEmpty() }, and, separator), boarding, otherStops, details,
+        stringResource(R.string.route_found_by, spokenList(option.providers.map { it.displayName }, and, separator)),
+        if (later.isNotEmpty()) stringResource(R.string.route_or_leave_at_spoken, otherTimes) else null,
         if (j.isRealtime) stringResource(R.string.route_live_times) else null,
     ).joinToString(", ")
 
@@ -724,7 +764,7 @@ fun RouteCard(option: RouteOption, isBest: Boolean, isShown: Boolean, reference:
     ) {
         // The times stay whole; at large text the duration moves under them rather than splitting them.
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalArrangement = Arrangement.spacedBy(2.dp), itemVerticalAlignment = Alignment.CenterVertically) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.padding(end = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (isBest) FractalStar(18.dp)
                 Text(stringResource(R.string.route_time_range, Clock.of(j.departure), Clock.of(j.arrival)), style = MaterialTheme.typography.titleMedium, color = c.ink, softWrap = false)
             }
@@ -746,6 +786,7 @@ fun RouteCard(option: RouteOption, isBest: Boolean, isShown: Boolean, reference:
             }
         }
         boarding?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = c.inkSoft, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+        otherStops?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = c.inkSoft) }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp), itemVerticalAlignment = Alignment.CenterVertically) {
             Text(details, style = MaterialTheme.typography.bodySmall, color = c.inkSoft)
             if (j.hasDisruption && j.notices.isEmpty()) {
@@ -755,7 +796,7 @@ fun RouteCard(option: RouteOption, isBest: Boolean, isShown: Boolean, reference:
             }
             option.providers.forEach { SourceBadge(it) }
         }
-        if (option.otherDepartures.isNotEmpty()) {
+        if (later.isNotEmpty()) {
             Text(
                 stringResource(R.string.route_or_leave_at, otherTimes),
                 style = MaterialTheme.typography.bodySmall, color = c.inkFaint,

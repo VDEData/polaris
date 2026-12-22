@@ -71,6 +71,18 @@ class BusStopAppTest {
         assertEquals(far.latitude, mid["V2"]!!.latitude, 1e-6)
     }
 
+    /** Zoomed out, the dot of the bus behind yours is left out rather than drawn over yours; zoomed in, both show. */
+    @Test fun aDotOnYourBusIsLeftOut() {
+        val stop = Coordinate(51.5300, -0.1200)
+        val behind = Coordinate(51.5290, -0.1200)
+        fun bus(id: String, at: Coordinate, yours: Boolean) = LiveBusStore.DrawnBus(id, "73", "73", at, 0.0, "", null, 2, yours, false, false, isDot = !yours)
+        val buses = listOf(bus("yours", stop, true), bus("behind", behind, false))
+        val at = buses.associate { it.id to it.coordinate }
+        assertEquals(listOf("yours"), PolarisBusLayers.clearOfNamed(buses, at, 0.0001).map { it.id })
+        assertEquals(listOf("yours", "behind"), PolarisBusLayers.clearOfNamed(buses, at, 0.00001).map { it.id })
+        assertEquals(2, PolarisBusLayers.clearOfNamed(buses.map { it.copy(isDot = true) }, at, 0.0001).size, "with none named every dot shows")
+    }
+
     @Test fun imageLruCacheProtectsActiveStopImagesAcross300BusUpdates() {
         val tracker = ImageLruTracker(maxEntries = 32)
         val activeStops = setOf("bstop:K:1:0:1", "bstop:M:0:0:1", "bstop::0:0:1")

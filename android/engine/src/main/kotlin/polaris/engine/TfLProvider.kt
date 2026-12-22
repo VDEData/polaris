@@ -67,6 +67,16 @@ class TfLProvider(private val http: HTTP, val appKey: String? = null) : JourneyP
             val mode = base.refined(rawLine, null)
             val line = if (mode.isTransit) rawLine else null
             val path = l.path?.lineString?.let { runCatching { HTTP.json.decodeFromString<List<List<Double>>>(it) }.getOrNull() } ?: emptyList()
+            val coords = path.mapNotNull { if (it.size == 2) Coordinate(it[0], it[1]) else null }
+            // TfL lists every bus that does this ride: the first is the plan, the rest will do as well.
+            val others = if (mode != LegMode.bus) emptyList() else (l.routeOptions ?: emptyList()).drop(1).mapNotNull { other ->
+                val name = other.name?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+                Leg.AlternativeLine(
+                    line = name, lineColor = LineColors.color(other.lineIdentifier?.id ?: name, mode),
+                    headsign = other.directions?.firstOrNull(), fromName = cleanName(l.departurePoint?.commonName),
+                    start = coords.firstOrNull(), end = coords.lastOrNull(),
+                )
+            }
             val realtime = l.scheduledDepartureTime != null && l.scheduledDepartureTime != l.departureTime
             return Leg(
                 mode = mode, line = line,
@@ -77,12 +87,12 @@ class TfLProvider(private val http: HTTP, val appKey: String? = null) : JourneyP
                 departure = dep, arrival = arr,
                 stopCount = if (mode.isTransit) l.path?.stopPoints?.size else null,
                 distanceMeters = l.distance,
-                path = path.mapNotNull { if (it.size == 2) Coordinate(it[0], it[1]) else null },
+                path = coords,
                 isRealtime = realtime,
                 platform = l.departurePoint?.platformName?.takeIf { it.isNotEmpty() },
                 // stopPoints ends with the alighting stop.
                 intermediateStops = if (mode.isTransit) (l.path?.stopPoints ?: emptyList()).mapNotNull { p -> p.name?.let(::cleanName) }.dropLast(1) else emptyList(),
-            )
+            ).withAlternatives(others)
         }
 
         fun mode(id: String?): LegMode = when (id) {
