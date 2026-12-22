@@ -80,7 +80,7 @@ struct MapCanvas: View {
                     allowAmbientPulse: router.trip == nil && busStopWatch != nil,
                     onlyComing: router.trip == nil && scene.isJourney,
                     isWholeRoute: router.trip == nil && scene.isJourney && !scene.isAtStop,
-                    degreesPerPoint: (rawMapRegion?.span.latitudeDelta ?? 0) / max(mapSize.height, 1),
+                    degreesPerPoint: visibleRegion.map { $0.latDelta / max($0.heightPoints, 1) } ?? 0,
                     scene: scene,
                     onSelectBus: selectBus
                 )
@@ -96,6 +96,7 @@ struct MapCanvas: View {
                 JourneyLines(journey: journey, dimmed: false, walkOverride: router.trip?.walk?.path,
                              activeLeg: router.trip.map { $0.leg.id } ?? scene.focusedLeg, onImagery: onImagery)
                 JourneyStops(journey: journey, destination: destination, inTrip: router.trip != nil,
+                             unnamed: scene.isAtStop || scene.yourBus == nil ? nil : busWatch?.from,
                              resolvingKey: resolvingJourneyStopKey, onTapBusStop: tapJourneyBusStop)
                 // A faster way on offer, edged in blue over the current one, to see where it goes.
                 if let offer = router.trip?.offer {
@@ -732,6 +733,9 @@ struct JourneyStops: MapContent {
     var journey: Journey
     var destination: Place
     var inTrip: Bool = false
+    /// With the whole route in view, the stop your bus is coming to: its name would run under the
+    /// bus's minutes, and the page has it.
+    var unnamed: Coordinate?
     var resolvingKey: String? = nil
     var onTapBusStop: (Leg, Coordinate, String, Bool) -> Void = { _, _, _, _ in }
 
@@ -744,7 +748,8 @@ struct JourneyStops: MapContent {
             if let start = leg.start {
                 if leg.mode == .bus, !inTrip {
                     let isResolving = resolvingKey == Self.stopKey(leg: leg, isBoarding: true)
-                    Annotation(StopName.short(leg.fromName), coordinate: start.clLocation) {
+                    let isUnnamed = unnamed.map { $0.distance(to: start) < 150 } ?? false
+                    Annotation(isUnnamed ? "" : StopName.short(leg.fromName), coordinate: start.clLocation) {
                         Button { onTapBusStop(leg, start, leg.fromName, true) } label: {
                             Image(systemName: "bus.fill")
                                 .font(.system(size: 10, weight: .bold))

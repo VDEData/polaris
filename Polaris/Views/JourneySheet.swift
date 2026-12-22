@@ -47,35 +47,35 @@ struct JourneySheet: View {
     private func page(now: Date) -> some View {
         let plan = trip == nil ? planner.plan(journey, leaving: query.time, at: now, comparing: true) : nil
         let notRunning = trip == nil ? Self.notRunning(journey, boards: boards, now: now) : nil
-        return ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                if let trip {
-                    LiveGuide(trip: trip, onSettings: { showSettings = true }, onEnd: end)
-                } else if let plan, typeSize.isAccessibilitySize {
-                    RouteHeader(plan: plan, notRunning: notRunning, now: now, onGo: start)
-                }
-                RouteSteps(query: query, journey: trip?.journey ?? journey, plan: plan, trip: trip, now: now, boardLeg: $boardLeg,
-                           notRunningShown: notRunning != nil)
-                    .padding(.top, trip == nil && !typeSize.isAccessibilitySize ? 2 : 0)
-                if trip == nil { RouteFoot(journey: journey, query: query) }
-            }
-            .padding(.horizontal, 16)
-            // Go has no navigation bar: its own top row sits under the grabber.
-            .padding(.top, trip != nil ? 14 : 6)
-            .padding(.bottom, 30)
-            .animation(.snappy, value: usesColumn)
-        }
-        // When to leave and Go stay put while the route scrolls under them. At the largest sizes
-        // they'd take the whole sheet, so they scroll with it.
-        .safeAreaBar(edge: .top, spacing: 0) {
+        return VStack(spacing: 0) {
+            // When to leave and Go stay put over the route, not on top of it: the sheet is glass, and
+            // the lines' colours smeared through a bar as they passed under. At the largest sizes
+            // they'd take the whole sheet, so they scroll with it.
             if let plan, !typeSize.isAccessibilitySize {
                 RouteHeader(plan: plan, notRunning: notRunning, now: now, onGo: start)
                     .padding(.horizontal, 16)
                     .padding(.bottom, 8)
+                Divider()
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    if let trip {
+                        LiveGuide(trip: trip, onSettings: { showSettings = true }, onEnd: end)
+                    } else if let plan, typeSize.isAccessibilitySize {
+                        RouteHeader(plan: plan, notRunning: notRunning, now: now, onGo: start)
+                    }
+                    RouteSteps(query: query, journey: trip?.journey ?? journey, plan: plan, trip: trip, now: now, boardLeg: $boardLeg,
+                               notRunningShown: notRunning != nil)
+                        .padding(.top, trip == nil && !typeSize.isAccessibilitySize ? 2 : 0)
+                    if trip == nil { RouteFoot(journey: journey, query: query) }
+                }
+                .padding(.horizontal, 16)
+                // Go has no navigation bar: its own top row sits under the grabber.
+                .padding(.top, trip != nil ? 14 : 6)
+                .padding(.bottom, 30)
+                .animation(.snappy, value: usesColumn)
             }
         }
-        // A line under it, not rows showing through as they pass.
-        .scrollEdgeEffectStyle(trip == nil ? .hard : .automatic, for: .top)
         .refreshable { await planner.refresh(journey, appKey: settings.tflKey) }
         .onChange(of: plan?.picks, initial: true) { if let plan { planner.settle(plan) } }
         .onChange(of: plan?.lost, initial: true) { if let plan { planner.settle(plan) } }
