@@ -491,9 +491,10 @@ sealed interface Loadable<out T> {
  * Departure boards for the journey on screen, and what's leaving near you, as iOS's
  * `DepartureStore`. Each is kept for a minute, so moving between screens (or a rotation) doesn't
  * ask again: one request per board per minute at most, and nearby only when the person has moved
- * 150 m or a minute has passed. A failed refresh keeps what was there.
+ * 150 m or a minute has passed since it was last asked for, however that went
+ * ([canLoadNearby]). A failed refresh keeps what was there.
  *
- * Android adds two limits iOS doesn't have: a request already on its way is never sent again
+ * Android adds two limits for a ride's board: a request already on its way is never sent again
  * (a Refresh during the first load waits for it), and nothing that loaded is asked again within
  * [MIN_SECONDS] of the last time it was asked. After a failure the first Try again goes at once,
  * further ones wait [RETRY_SECONDS]; a source that said it was busy (429, 503) gets the full floor.
@@ -521,10 +522,14 @@ class DepartureStore(
     /** Per-stop bus departures from the same nearby response, keeping opposite road sides separate. */
     @Volatile var nearbyBusStops: List<NearbyStop> = emptyList()
         private set
+    /** When and where the list shown was asked for. */
     @Volatile private var nearbyFetched: Pair<Instant, Coordinate>? = null
-    @Volatile private var nearbyAsked: Instant? = null
+    /**
+     * When and where nearby was last asked for, however that went: a server that failed is left
+     * its minute too. No signal doesn't count, as nothing was asked.
+     */
+    @Volatile private var nearbyAsked: Pair<Instant, Coordinate>? = null
     @Volatile private var nearbyInFlight = false
-    @Volatile private var nearbyFailures: Failures? = null
 
     fun board(leg: Leg): Loadable<DepartureBoard>? = boards[key(leg)]
 
@@ -580,14 +585,16 @@ class DepartureStore(
     /** The last request for [leg]'s board failed (a board already held is kept, so its state alone doesn't say). */
     fun boardFailed(leg: Leg): Boolean = failures.containsKey(key(leg))
 
-    /** Whether nearby was fetched within the minute: checked before asking for a fix at all. */
-    fun nearbyIsFresh(): Boolean = fresh(nearbyFetched?.first, clock())
-
-    /** Whether a nearby request is on its way or was asked for too recently (a Refresh would send nothing). */
-    fun nearbyIsBusy(): Boolean = nearbyInFlight || nearbyHeldFor() > 0
-
-    /** Seconds until a Refresh of nearby would go (0 when it would go now, or after a failure). */
-    fun nearbyHeldFor(): Long = heldFor(nearbyAsked, floor(nearbyFailures))
+    /**
+     * Whether asking for what's near [coordinate] would do anything: once a minute for a place.
+     * The buttons that ask are off until it would; checked before asking for a fix at all. With no
+     * coordinate, whether it would wherever the person is.
+     */
+    fun canLoadNearby(coordinate: Coordinate?): Boolean {
+        val last = nearbyAsked ?: return true
+        if (!fresh(last.first, clock())) return true
+        return coordinate != null && JourneyMap.metres(last.second, coordinate) >= 150
+    }
 
     /** Seconds until a Refresh of [leg]'s board would go (0 when it would go now, or after a failure). */
     fun boardHeldFor(leg: Leg): Long { val key = key(leg); return heldFor(asked[key], floor(failures[key])) }
@@ -598,16 +605,11 @@ class DepartureStore(
         if (elapsed < 0) 0L else (floor - elapsed).coerceIn(0L, floor)
     } ?: 0L
 
-    suspend fun loadNearby(coordinate: Coordinate, force: Boolean = false) {
+    suspend fun loadNearby(coordinate: Coordinate) {
         val now = clock()
         synchronized(this) {
-            if (nearbyInFlight) return
-            val last = nearbyFetched
-            if (!force && last != null && fresh(last.first, now) &&
-                JourneyMap.metres(last.second, coordinate) < 150
-            ) return
-            if (tooSoon(nearbyAsked, now, floor(nearbyFailures))) return
-            nearbyAsked = now
+            if (nearbyInFlight || !canLoadNearby(coordinate)) return
+            nearbyAsked = now to coordinate
             nearbyInFlight = true
         }
         try {
@@ -618,7 +620,6 @@ class DepartureStore(
             if (nearby?.value == null || elsewhere) set { nearby = Loadable.Loading }
             val result = provider.nearbyWithStops(coordinate, now)
             nearbyFetched = now to coordinate
-            nearbyFailures = null
             set {
                 nearbyBusStops = result.busStops
                 nearby = Loadable.Loaded(result.lines)
@@ -628,8 +629,9 @@ class DepartureStore(
             if (nearby == Loadable.Loading) nearby = null
             throw e
         } catch (e: Exception) {
-            nearbyFailures = failed(nearbyFailures, e)
-            set { if (nearby?.value == null) nearby = Loadable.Failed(describe(e)) }
+            val why = describe(e)
+            if (why == Loadable.Reason.offline) nearbyAsked = null
+            set { if (nearby?.value == null) nearby = Loadable.Failed(why) }
         } finally {
             nearbyInFlight = false
         }
@@ -642,7 +644,7 @@ class DepartureStore(
 
     companion object {
         const val FRESH_SECONDS = 60L
-        /** The least time between two requests for the same board, or for nearby, once it has loaded (or the source said it was busy). */
+        /** The least time between two requests for the same board, once it has loaded (or the source said it was busy). */
         const val MIN_SECONDS = 15L
         /** Between retries after the first, when a request failed for another reason (offline, a timeout, an error). */
         const val RETRY_SECONDS = 5L

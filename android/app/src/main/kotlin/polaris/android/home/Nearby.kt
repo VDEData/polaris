@@ -16,9 +16,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import polaris.android.ui.QuietButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -42,6 +40,8 @@ import polaris.android.journey.reasonText
 import polaris.android.journey.roundedMetres
 import polaris.android.journey.ticking
 import polaris.android.shell.ShellViewModel
+import polaris.android.ui.AskAgain
+import polaris.android.ui.RowButton
 import polaris.android.ui.SectionHeader
 import polaris.android.ui.Symbol
 import polaris.android.ui.polaris
@@ -49,26 +49,26 @@ import polaris.android.ui.surface
 import polaris.android.ui.shortLineName
 import polaris.engine.Loadable
 import polaris.engine.NearbyLine
+import polaris.engine.NearbyLines
+import polaris.engine.StopName
 import java.time.Instant
 
 /**
  * "Leaving near you" (iOS's `NearbyList`): lines leaving stops within a short walk, soonest first
  * in each direction, three rows (four wide) then "Show N more", each opening the line's page. One
- * request once the person has allowed location, kept a minute; Refresh asks again.
+ * request once the person has allowed location, kept a minute; Refresh asks again after it.
  */
 fun LazyListScope.nearbySection(graph: AppGraph, shell: ShellViewModel, wide: Boolean, openLine: (NearbyLine) -> Unit) {
     item(key = "nearby-h") {
         val loading by shell.nearbyLoading.collectAsStateWithLifecycle()
-        val noFix by shell.nearbyNoFix.collectAsStateWithLifecycle()
         val version by graph.departures.version.collectAsStateWithLifecycle()
-        val state = remember(version) { graph.departures.nearby }
+        val listed = remember(version) { graph.departures.nearby?.value != null }
         SectionHeader(stringResource(R.string.nearby_title)) {
             // One 48 dp slot, whether it holds Refresh, the spinner or nothing, so the heading never jumps.
             androidx.compose.foundation.layout.Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
-                if (loading) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                else if (state != null && state != Loadable.Loading || noFix) {
-                    IconButton(onClick = { shell.refreshNearby(force = true) }) { Symbol(R.drawable.sym_refresh, stringResource(R.string.nearby_refresh), tint = polaris.tint) }
-                }
+                // With nothing listed, the list itself says what's happening and offers the way on.
+                if (listed && loading) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                else if (listed) RefreshNearby(shell, stringResource(R.string.nearby_refresh))
             }
         }
     }
@@ -85,9 +85,32 @@ fun LazyListScope.nearbySection(graph: AppGraph, shell: ShellViewModel, wide: Bo
             onPauseOrDispose { }
         }
         NearbyList(
-            state, locationOff = !graph.locator.hasPermission, noFix = noFix && state?.value == null && !loading,
-            collapsed = if (wide) 4 else 3, allowLocation = shell::locateMe, retry = { shell.refreshNearby(force = true) }, openLine = openLine,
+            state, locationOff = !graph.locator.hasPermission, noFix = noFix && state?.value == null && !loading, asking = loading,
+            ready = canRefreshNearby(shell), collapsed = if (wide) 4 else 3, allowLocation = shell::locateMe, retry = shell::refreshNearby, openLine = openLine,
         )
+    }
+}
+
+/** Whether asking again would do anything: it becomes so with the clock, not with anything the page watches. */
+@Composable
+fun canRefreshNearby(shell: ShellViewModel): Boolean {
+    val loading by shell.nearbyLoading.collectAsStateWithLifecycle()
+    // Off the main thread: where the person last was is a call to the platform's location service.
+    val ready by androidx.compose.runtime.produceState(false, loading) {
+        while (true) {
+            value = !loading && kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { shell.canRefreshNearby() }
+            kotlinx.coroutines.delay(5_000)
+        }
+    }
+    return ready
+}
+
+/** Refresh as an icon, greyed until the list is a minute old and asking again would change it. */
+@Composable
+fun RefreshNearby(shell: ShellViewModel, label: String) {
+    val ready = canRefreshNearby(shell)
+    IconButton(onClick = shell::refreshNearby, enabled = ready) {
+        Symbol(R.drawable.sym_refresh, label, tint = if (ready) polaris.tint else androidx.compose.material3.LocalContentColor.current)
     }
 }
 
@@ -96,6 +119,8 @@ private fun NearbyList(
     state: Loadable<List<NearbyLine>>?,
     locationOff: Boolean,
     noFix: Boolean,
+    asking: Boolean,
+    ready: Boolean,
     collapsed: Int,
     allowLocation: () -> Unit,
     retry: () -> Unit,
@@ -103,6 +128,7 @@ private fun NearbyList(
 ) {
     val c = polaris
     var showAll by rememberSaveable { mutableStateOf(false) }
+    val finding = stringResource(R.string.nearby_finding)
     androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
     val narrow = maxWidth < 400.dp
     Column(Modifier.fillMaxWidth().surface(c)) {
@@ -110,23 +136,16 @@ private fun NearbyList(
         when {
             locationOff -> {
                 Note(stringResource(R.string.nearby_location_off))
-                Action(stringResource(R.string.nearby_use_location), allowLocation)
+                HorizontalDivider(Modifier.padding(horizontal = 12.dp), color = c.hairline)
+                RowButton(stringResource(R.string.nearby_use_location), onClick = allowLocation)
             }
-            noFix -> {
-                Note(stringResource(R.string.nearby_no_fix))
-                Action(stringResource(R.string.nearby_try_again), retry)
-            }
+            noFix -> AskAgain(stringResource(R.string.nearby_no_fix), stringResource(R.string.nearby_try_again), asking = false, ready = true, finding, retry)
             lines != null && lines.isEmpty() -> Note(stringResource(R.string.nearby_none))
             lines != null -> {
                 val now = ticking(30)
-                // Gone more than 30 s ago: off the list, as the board does (iOS asks again instead).
-                val live = lines.mapNotNull { line ->
-                    line.departures.filter { it.expected > now.minusSeconds(30) }.takeIf { it.isNotEmpty() }?.let { line.copy(departures = it) }
-                }.take(10)
-                if (live.isEmpty()) {
-                    Note(stringResource(R.string.nearby_all_gone))
-                    Action(stringResource(R.string.board_refresh), retry)
-                }
+                val live = NearbyLines.leaving(lines, now).take(10)
+                // Everything the list knew of has gone, and no newer one could be had.
+                if (live.isEmpty()) AskAgain(stringResource(R.string.nearby_all_gone), stringResource(R.string.nearby_ask_again), asking, ready, finding, retry)
                 val shown = if (showAll) live else live.take(collapsed)
                 // One width for every pill, the widest, so names start at the same place on every row.
                 val pillWidth = pillColumnWidth(live)
@@ -136,40 +155,30 @@ private fun NearbyList(
                 }
                 if (live.size > collapsed) {
                     HorizontalDivider(Modifier.padding(horizontal = 12.dp), color = c.hairline)
-                    QuietButton(onClick = { showAll = !showAll }, modifier = Modifier.fillMaxWidth()) {
-                        Text(if (showAll) stringResource(R.string.nearby_show_fewer) else stringResource(R.string.nearby_show_more, live.size - collapsed), fontWeight = FontWeight.Medium)
-                    }
+                    RowButton(if (showAll) stringResource(R.string.nearby_show_fewer) else stringResource(R.string.nearby_show_more, live.size - collapsed)) { showAll = !showAll }
                 }
             }
-            state is Loadable.Failed -> {
-                Note(reasonText(state.reason))
-                Action(stringResource(R.string.nearby_try_again), retry)
-            }
+            state is Loadable.Failed -> AskAgain(reasonText(state.reason), stringResource(R.string.nearby_try_again), asking, ready, finding, retry)
             else -> Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                Text(stringResource(R.string.nearby_finding), style = MaterialTheme.typography.bodyMedium, color = c.inkSoft)
+                Text(finding, style = MaterialTheme.typography.bodyMedium, color = c.inkSoft)
             }
         }
     }
     }
 }
 
-/** "to Paddington"; a headsign that is already a "via …" stands as it is; none, the line's name. */
+/** "to Paddington", as the signs have it; a headsign that is already a "via …" stands as it is; none, the line's name. */
 @Composable
 fun headsignText(line: String, headsign: String): String = when {
     headsign.isEmpty() -> line
     headsign.lowercase().startsWith("via ") -> headsign
-    else -> stringResource(R.string.nearby_to, headsign)
+    else -> stringResource(R.string.nearby_to, StopName.short(headsign))
 }
 
 @Composable
 private fun Note(text: String) {
     Text(text, Modifier.fillMaxWidth().padding(14.dp), style = MaterialTheme.typography.bodyMedium, color = polaris.inkSoft)
-}
-
-@Composable
-private fun Action(label: String, onClick: () -> Unit) {
-    QuietButton(onClick = onClick, modifier = Modifier.padding(start = 6.dp, bottom = 4.dp)) { Text(label) }
 }
 
 /** The widest pill among [lines], measured, so every row's text starts at the same place. */
@@ -197,6 +206,7 @@ private fun NearbyRow(line: NearbyLine, now: Instant, pillWidth: androidx.compos
     val times = minutes.joinToString(", ") { if (it == 0) nowWord else it.toString() }
         .let { if (minutes.isEmpty() || minutes.last() == 0) it else stringResource(R.string.nearby_minutes_suffix, it) }
     val toText = headsignText(line.line, line.headsign)
+    val stopName = StopName.short(line.stopName)
     val metres = roundedMetres(line.distance)
     val timesView: @Composable () -> Unit = {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -218,7 +228,7 @@ private fun NearbyRow(line: NearbyLine, now: Instant, pillWidth: androidx.compos
                 timesView()
             }
             Text(toText, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = c.ink)
-            Text(stringResource(R.string.nearby_stop_distance, line.stopName, metres), style = MaterialTheme.typography.bodySmall, color = c.inkSoft)
+            Text(stringResource(R.string.nearby_stop_distance, stopName, metres), style = MaterialTheme.typography.bodySmall, color = c.inkSoft)
         }
         return
     }
@@ -234,7 +244,7 @@ private fun NearbyRow(line: NearbyLine, now: Instant, pillWidth: androidx.compos
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(stringResource(R.string.nearby_metres, metres), style = MaterialTheme.typography.bodySmall, color = c.inkSoft, maxLines = 1, softWrap = false)
                 Text(stringResource(R.string.nearby_dot), style = MaterialTheme.typography.bodySmall, color = c.inkSoft, maxLines = 1)
-                Text(line.stopName, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = c.inkSoft)
+                Text(stopName, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = c.inkSoft)
             }
         }
         timesView()

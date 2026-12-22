@@ -944,7 +944,7 @@ private fun SheetPages(
                         onBack = { pages.removeLastOrNull() },
                         onSwitchStop = openBusStop,
                         onFocusCoordinate = onFocusCoordinate,
-                        onRefreshNearby = { shell.refreshNearby(force = true) },
+                        onRefreshNearby = shell::refreshNearby,
                     )
                 }
             }

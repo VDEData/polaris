@@ -155,11 +155,12 @@
     <string name="nearby_refresh">Refresh what\'s leaving near you</string>
     <string name="nearby_location_off">Turn on location for Polaris to see what\'s leaving near you.</string>
     <string name="nearby_use_location">Use my location</string>
-    <string name="nearby_none">Nothing is leaving from stops within 400 m right now.</string>
+    <string name="nearby_none">Nothing leaving within 400\u00A0m</string>
     <string name="nearby_finding">Finding departures near you…</string>
-    <string name="nearby_no_fix">Couldn\'t find where you are, so nothing near you could be looked up.</string>
+    <string name="nearby_no_fix">Can\'t find where you are</string>
     <string name="nearby_try_again">Try again</string>
-    <string name="nearby_all_gone">Everything listed here has left. Refresh for what\'s leaving now.</string>
+    <string name="nearby_all_gone">No more departures listed</string>
+    <string name="nearby_ask_again">Refresh</string>
     <string name="nearby_dot">·</string>
     <string name="nearby_metres">%s\u00A0m</string>
     <string name="nearby_show_more">Show %s more</string>
@@ -173,7 +174,10 @@
     <string name="line_stop_away">%1$s ·\u00A0%2$s m away</string>
     <string name="line_gone">These times weren\'t kept</string>
     <string name="line_gone_body">Android closed Polaris while it was in the background. Refresh to see what\'s leaving now.</string>
-    <string name="line_all_gone">These have all left. Refresh for what\'s leaving now.</string>
+    <string name="line_title_stop">Stop %s</string>
+    <string name="line_title_bus">Bus %s</string>
+    <string name="line_title_coach">Coach %s</string>
+    <string name="line_title_line">%s line</string>
     <string name="line_source">Times from Transitous (open timetables), live where marked.</string>
 
     <!-- Bus stops and live moving buses -->

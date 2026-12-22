@@ -30,6 +30,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import polaris.android.R
+import polaris.android.home.RefreshNearby
+import polaris.android.home.canRefreshNearby
 import polaris.android.home.headsignText
 import polaris.android.app.AppGraph
 import polaris.android.shell.BoardPage
@@ -39,6 +41,7 @@ import polaris.android.shell.SceneEffect
 import polaris.android.shell.SheetPage
 import polaris.android.shell.ShellViewModel
 import polaris.android.shell.factory
+import polaris.android.ui.AskAgain
 import polaris.android.ui.Clock
 import polaris.android.ui.Symbol
 import polaris.android.ui.polaris
@@ -49,6 +52,7 @@ import polaris.engine.Coordinate
 import polaris.engine.JourneyMap
 import polaris.engine.LiveBusStore
 import polaris.engine.NearbyLine
+import polaris.engine.NearbyLines
 import polaris.engine.StopName
 import polaris.engine.TripPlanner
 
@@ -114,7 +118,9 @@ fun LineScreen(
 ) {
     val c = polaris
     val version by graph.departures.version.collectAsStateWithLifecycle()
-    val line: NearbyLine? = remember(version, key) { graph.departures.nearby?.value?.firstOrNull { it.id == key.lineId && it.stopName == key.stopName } }
+    // As it was opened, for once the list has moved on without it (you've walked, or asked again elsewhere).
+    val opened = remember(key) { java.util.concurrent.atomic.AtomicReference<NearbyLine?>() }
+    val line = remember(version, key) { NearbyLines.latest(key.lineId, key.stopName, opened.get(), graph.departures.nearby?.value)?.also(opened::set) }
     val busWatch = remember(line) { line?.let(BusWatch::fromNearby) }
     val liveBusSheet by graph.liveBuses.sheet.collectAsStateWithLifecycle()
     val content = remember(line, busWatch) {
@@ -126,9 +132,9 @@ fun LineScreen(
         } ?: MapScene.Content()
     }
     SceneEffect(key, content)
-    val title = key.stopName
+    // The line: the stop's name is in the header below, where a long one has room.
+    val title = line?.let { lineTitle(NearbyLines.title(it, stopLetter = null)) } ?: StopName.short(key.stopName)
     val refreshing by shell.nearbyLoading.collectAsStateWithLifecycle()
-    val refresh = { shell.refreshNearby(force = true) }
     SheetPage(key, bar = { PageBar(title, onBack) }) {
         val now = ticking(30)
         LazyColumn(
@@ -141,7 +147,7 @@ fun LineScreen(
                     IconButton(onClick = onBack) { Symbol(R.drawable.sym_arrow_back, stringResource(R.string.common_back)) }
                     Text(title, Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleMedium, color = c.ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     if (refreshing) CircularProgressIndicator(Modifier.padding(12.dp).size(20.dp), strokeWidth = 2.dp)
-                    else IconButton(onClick = refresh) { Symbol(R.drawable.sym_refresh, stringResource(R.string.board_refresh), tint = c.tint) }
+                    else RefreshNearby(shell, stringResource(R.string.board_refresh))
                 }
             }
             if (line == null) {
@@ -149,7 +155,7 @@ fun LineScreen(
                     Column(Modifier.fillMaxWidth().surface(c).padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(stringResource(R.string.line_gone), style = MaterialTheme.typography.titleSmall, color = c.ink)
                         Text(stringResource(R.string.line_gone_body), style = MaterialTheme.typography.bodyMedium, color = c.inkSoft)
-                        QuietButton(onClick = refresh) { Text(stringResource(R.string.board_refresh)) }
+                        QuietButton(onClick = shell::refreshNearby, enabled = canRefreshNearby(shell)) { Text(stringResource(R.string.board_refresh)) }
                     }
                 }
             } else {
@@ -162,7 +168,7 @@ fun LineScreen(
                                 style = MaterialTheme.typography.titleMedium, color = c.ink,
                             )
                         }
-                        Text(stringResource(R.string.line_stop_away, line.stopName, roundedMetres(line.distance)), style = MaterialTheme.typography.bodyMedium, color = c.inkSoft)
+                        Text(stringResource(R.string.line_stop_away, StopName.short(line.stopName), roundedMetres(line.distance)), style = MaterialTheme.typography.bodyMedium, color = c.inkSoft)
                     }
                 }
                 if (busWatch != null) {
@@ -180,12 +186,17 @@ fun LineScreen(
                         )
                     }
                 }
-                item(key = "times") {
+                val live = NearbyLines.stillToCome(line.departures, now)
+                if (live.isEmpty()) item(key = "all-gone") {
+                    Column(Modifier.fillMaxWidth().surface(c)) {
+                        AskAgain(
+                            stringResource(R.string.nearby_all_gone), stringResource(R.string.nearby_ask_again), asking = refreshing, ready = canRefreshNearby(shell),
+                            askingLabel = stringResource(R.string.nearby_finding), onAsk = shell::refreshNearby,
+                        )
+                    }
+                } else item(key = "times") {
                     Column(Modifier.fillMaxWidth().surface(c).padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(stringResource(R.string.line_leaving), Modifier.semantics { heading() }, style = MaterialTheme.typography.labelLarge, color = c.inkSoft)
-                        // Gone more than 30 s ago: off the list.
-                        val live = line.departures.filter { it.expected > now.minusSeconds(30) }
-                        if (live.isEmpty()) Text(stringResource(R.string.line_all_gone), style = MaterialTheme.typography.bodyMedium, color = c.inkSoft)
                         live.forEach { d ->
                             Row(Modifier.fillMaxWidth().heightIn(min = 32.dp).semantics(mergeDescendants = true) {}, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(Clock.of(d.expected), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold, color = c.ink)
@@ -201,6 +212,15 @@ fun LineScreen(
             }
         }
     }
+}
+
+@Composable
+private fun lineTitle(title: NearbyLines.Title): String = when (title) {
+    is NearbyLines.Title.Stop -> stringResource(R.string.line_title_stop, title.letter)
+    is NearbyLines.Title.Bus -> stringResource(R.string.line_title_bus, title.line)
+    is NearbyLines.Title.Coach -> stringResource(R.string.line_title_coach, title.line)
+    is NearbyLines.Title.Line -> stringResource(R.string.line_title_line, title.line)
+    is NearbyLines.Title.Name -> title.line
 }
 
 /** To the nearest 10 m, as iOS shows it. */
