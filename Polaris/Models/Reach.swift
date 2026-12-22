@@ -44,7 +44,7 @@ struct Reach: Hashable, Sendable {
     }
 }
 
-private extension TimeMode {
+extension TimeMode {
     /// The time the search asked to leave at, if it asked for one.
     var leaveAt: Date? {
         if case .departAt(let date) = self { date } else { nil }

@@ -19,8 +19,11 @@ struct PlannedTrip: Equatable, Sendable {
     var differences: [UUID: [String: TimeInterval]] = [:]
     /// The planned departure has gone, or won't run, and nothing says what follows: the times are the plan's.
     var hasPassed = false
-    /// The planned departure, cancelled with nothing to take its place.
+    /// A ride's planned departure, cancelled with nothing to take its place: the first ride's, or a
+    /// change's, whose times from there on are the plan's and no promise.
     var cancelled: Departure?
+    /// The first ride's planned departure, which leaves before you can be there, with none listed after it.
+    var missed: Departure?
 
     /// One you tapped that the route has had to let go of.
     struct Lost: Hashable, Sendable {
@@ -36,6 +39,11 @@ struct PlannedTrip: Equatable, Sendable {
     }
 
     var journey: Journey { timeline.journey }
+
+    /// Go has to find another way: a ride on it has nothing you can catch.
+    var needsAnother: Bool { hasPassed || cancelled != nil }
+    /// When you get there rests on a ride past what its departures cover.
+    var isGuess: Bool { timeline.steps.contains(where: \.isEstimate) }
 
     /// What Share can send as the arrival. One off a departure you'd have to run for is a guess.
     var shared: TripTimeline {
@@ -76,6 +84,8 @@ struct PlannedTrip: Equatable, Sendable {
         var reach = Reach.forRide(first, of: plan, leaving: time)
         if let walkLeft { reach.leadIn = walkLeft }
         let ready = reach.earliest(at: now)
+        // Never setting off before the time you asked to leave at.
+        let start = max(now, min(reach.notBefore ?? now, plan.departure))
 
         var boards: [UUID: DepartureBoard] = [:]
         var lost: [UUID: Lost] = [:]
@@ -113,7 +123,7 @@ struct PlannedTrip: Equatable, Sendable {
         func timed(for departure: Departure?) -> TripTimeline {
             var all = boards
             if let departure { all[ride.id]?.plannedID = departure.id }
-            return TripTimeline.make(plan.leaving(for: departure, at: first, walk: walkLeft, now: now), log: TripLog(began: now), current: 0,
+            return TripTimeline.make(plan.leaving(for: departure, at: first, walk: walkLeft, notBefore: start), log: TripLog(began: now), current: 0,
                                      now: now, insisted: insisted) { all[$0.id] }
         }
 
@@ -128,9 +138,15 @@ struct PlannedTrip: Equatable, Sendable {
         }
 
         var timeline = timed(for: chosen)
-        let passed = timeline.steps[first].isEstimate
+        // Everything listed has gone, or goes before you can be there.
+        let noneLeft = chosen == nil && boards[ride.id]?.departures.isEmpty == false
+        let passed = timeline.steps[first].isEstimate || noneLeft
             || (chosen == nil && plan.departure.addingTimeInterval(TripTimeline.catchGrace) < now)
-        if passed { timeline = .plan(plan) }
+        var missed: Departure?
+        if passed {
+            timeline = .plan(plan)
+            if cancelled == nil, let planned = board(ride)?.asOf(now).planned, !planned.isCancelled { missed = planned }
+        }
         var picks = mine
         if let chosen, mine[ride.id] == nil { picks[ride.id] = DeparturePick(chosen) }
         // As the boards came: what each ride would go for if another before it changed.
@@ -142,6 +158,13 @@ struct PlannedTrip: Equatable, Sendable {
                 picks[leg.id] = nil
                 lost[leg.id] = Lost(pick: pick, reason: .tooFar)
             }
+            // Cancelled, with nothing after it to take: nobody knows when you'd get there. The plan's
+            // times stand from here on, as a guess, and the page says which one isn't running.
+            if cancelled == nil, timeline.steps[index].isEstimate, let planned = asked[leg.id]?.planned, planned.isCancelled {
+                cancelled = planned
+                boards[leg.id]?.plannedID = planned.id
+                timeline = timeline.asPlanned(plan, from: index)
+            }
         }
 
         var atStop = [ride.id: ready]
@@ -149,21 +172,21 @@ struct PlannedTrip: Equatable, Sendable {
             atStop[leg.id] = timeline.steps[index - 1].arrival
         }
         var differences: [UUID: [String: TimeInterval]] = [:]
-        for (index, leg) in plan.legs.enumerated() where comparing && !passed && leg.mode.isTransit {
+        for (index, leg) in plan.legs.enumerated() where comparing && !passed && cancelled == nil && leg.mode.isTransit {
             guard let known = boards[leg.id], let ready = atStop[leg.id] else { continue }
             let open = known.departures.filter { !$0.isCancelled && $0.id != known.plannedID && $0.expected >= ready.addingTimeInterval($0.extraWalk(from: leg) - hurry) }
             differences[leg.id] = open.prefix(24).reduce(into: [:]) { found, departure in
                 var all = asked
                 all[leg.id]?.plannedID = departure.id
-                let start = plan.leaving(for: index == first ? departure : chosen, at: first, walk: walkLeft, now: now)
-                let other = TripTimeline.make(start, log: TripLog(began: now), current: 0, now: now, insisted: insisted.union([leg.id])) { all[$0.id] }
+                let leaving = plan.leaving(for: index == first ? departure : chosen, at: first, walk: walkLeft, notBefore: start)
+                let other = TripTimeline.make(leaving, log: TripLog(began: now), current: 0, now: now, insisted: insisted.union([leg.id])) { all[$0.id] }
                 // Past what a later ride's departures cover it would be a guess.
                 guard !other.steps.contains(where: \.isEstimate) else { return }
                 found[departure.id] = DepartureBoard.shown(other.arrival, after: timeline.arrival)
             }
         }
         return PlannedTrip(timeline: timeline, boards: boards, picks: picks, lost: lost, ready: atStop, differences: differences,
-                           hasPassed: passed, cancelled: passed ? cancelled : nil)
+                           hasPassed: passed, cancelled: cancelled, missed: missed)
     }
 
     /// The first ride's departure when you haven't tapped one. A train, or a bus only the timetable
@@ -178,15 +201,19 @@ struct PlannedTrip: Equatable, Sendable {
         let ready = { (departure: Departure) in ready.addingTimeInterval(departure.extraWalk(from: ride)) }
         let catchable = running.filter { $0.expected >= ready($0).addingTimeInterval($0.isTracked ? boardingMargin : 0) }
         // Rather one you may have to hurry for than none.
-        let open = catchable.isEmpty ? running.filter { $0.expected >= ready($0).addingTimeInterval(-hurry) } : catchable
+        let hurried = running.filter { $0.expected >= ready($0).addingTimeInterval(-hurry) }
+        let open = catchable.isEmpty ? hurried : catchable
         func inTime(_ departure: Departure) -> Bool {
             deadline.map { JourneyRanker.minute(arrival(departure)) <= JourneyRanker.minute($0) } ?? true
         }
         func best() -> Departure? {
-            if deadline != nil {
+            if let deadline {
                 let gap = { (departure: Departure) in abs(departure.expected.timeIntervalSince(ride.departure)) }
-                let nearest = open.sorted { gap($0) < gap($1) }.prefix(8)
-                return nearest.first(where: inTime) ?? nearest.first
+                // Hurrying for one that's in time comes before being late.
+                for some in [open, hurried] {
+                    if let made = some.filter({ $0.expected <= deadline }).sorted(by: { gap($0) < gap($1) }).first(where: inTime) { return made }
+                }
+                return open.min { gap($0) < gap($1) }
             }
             let target = board.planned?.expected ?? ride.departure
             return open.prefix(6).map { ($0, (arrival($0).timeIntervalSinceReferenceDate / 60).rounded()) }
@@ -198,16 +225,36 @@ struct PlannedTrip: Equatable, Sendable {
         }
         guard running.contains(where: \.isTracked) else {
             if let planned, planned.expected >= ready(planned).addingTimeInterval(-hurry), inTime(planned) { return planned }
-            return best() ?? planned
+            return best()
         }
         let kept = held.flatMap { $0.find(in: board) }.flatMap { found in
             running.contains { $0.id == found.id } && found.expected >= ready(found).addingTimeInterval(-hurry / 2) ? found : nil
         }
-        guard let kept else { return best() ?? planned }
+        guard let kept else { return best() }
         guard deadline == nil else { return inTime(kept) ? kept : best() ?? kept }
         guard let other = best(), other.id != kept.id,
               arrival(kept).timeIntervalSince(arrival(other)) >= worthChanging else { return kept }
         return other
+    }
+}
+
+extension Leg {
+    /// This ride on `service`, which may be another of its lines or leave from the next stop along: the
+    /// line, stop and direction you'd look for. The planned line stays, as one you could take instead.
+    func taking(_ service: Departure) -> Leg {
+        var leg = self
+        let isOther = line.map { Journey.normalise($0) != Journey.normalise(service.line) } ?? false
+        if isOther, let line, !service.line.isEmpty {
+            leg.line = service.line
+            leg.lineColor = service.lineColor ?? LineColors.color(line: service.line, mode: service.mode)
+            leg.headsign = service.headsign.isEmpty ? headsign : service.headsign
+            leg.alternativeLines = [AlternativeLine(line: line, lineColor: lineColor, headsign: headsign, fromName: fromName, start: start, end: end)]
+                + (alternativeLines ?? []).filter { Journey.normalise($0.line) != Journey.normalise(service.line) }
+        }
+        let isElsewhere = service.otherStop(from: self) != nil
+        if isElsewhere, !service.stopName.isEmpty { leg.fromName = service.stopName }
+        leg.platform = isOther || isElsewhere ? service.platform : service.platform ?? platform
+        return leg
     }
 }
 
@@ -237,9 +284,9 @@ extension Departure {
     func extraWalk(from ride: Leg) -> TimeInterval { otherStop(from: ride).map { $0 * 1.3 / Connection.walkingSpeed } ?? 0 }
 }
 
-private extension Journey {
+extension Journey {
     /// The same journey with these legs moved in time (and its own ends with them).
-    func moved(by seconds: TimeInterval, legs indices: Range<Int>) -> Journey {
+    fileprivate func moved(by seconds: TimeInterval, legs indices: Range<Int>) -> Journey {
         var journey = self
         for index in indices {
             journey.legs[index].departure += seconds
@@ -251,9 +298,11 @@ private extension Journey {
     }
 
     /// With the way to the first ride moved to meet `departure`, getting there as long before it as
-    /// planned (three minutes at most), and setting off no earlier than now.
-    /// - Parameter walk: walking still to do, when some of it is behind you.
-    func leaving(for service: Departure?, at first: Int, walk: TimeInterval?, now: Date) -> Journey {
+    /// planned (three minutes at most).
+    /// - Parameters:
+    ///   - walk: walking still to do, when some of it is behind you.
+    ///   - notBefore: the soonest you can set off.
+    func leaving(for service: Departure?, at first: Int, walk: TimeInterval?, notBefore: Date) -> Journey {
         guard first > 0 else { return self }
         var journey = self
         // It may leave from the next stop along: that much further to walk.
@@ -273,7 +322,7 @@ private extension Journey {
         journey.legs[first - 1].arrival += extra
         let arrives = journey.legs[first - 1].arrival
         let meets = service.map { $0.expected.addingTimeInterval(-slack).timeIntervalSince(arrives) } ?? 0
-        let late = now.timeIntervalSince(journey.legs[0].departure.addingTimeInterval(meets))
+        let late = notBefore.timeIntervalSince(journey.legs[0].departure.addingTimeInterval(meets))
         return journey.moved(by: meets + max(0, late), legs: 0..<first)
     }
 }

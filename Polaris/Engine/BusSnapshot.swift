@@ -87,8 +87,9 @@ struct BusSnapshot: Equatable, Sendable {
         var seen = Set<String>()
         var result: [Approach] = []
         for watched in watch.allLines {
-            // One line's times gone old while the others' were kept up say nothing now.
-            guard let line = lines[watched.lineID], isFresh(watched.lineID, at: min(now, updatedAt ?? now)) else { continue }
+            // One line's times gone old while the others' were kept up say nothing now. (With all of
+            // them old, whoever asks says so.)
+            guard let line = lines[watched.lineID], isFresh(watched.lineID, at: now) || !isFresh(at: now) else { continue }
             let stop = line.stop
             func add(_ bus: TfLBuses.Bus, due: Date, nextStop: Int) {
                 guard !finishesShort(bus, on: line), seen.insert(bus.id).inserted else { return }
@@ -110,14 +111,25 @@ struct BusSnapshot: Equatable, Sendable {
         return result.sorted { $0.due < $1.due }
     }
 
-    /// A bus TfL has times for past your stop, but none where you get off, though it would be well
-    /// inside the half hour TfL looks ahead: it turns or finishes before then.
+    /// A bus TfL has no time for where you get off, though it would be well inside the half hour TfL
+    /// looks ahead: it turns or finishes before then. One with none past your own stop finishes there
+    /// if that's where it says it's going, or if TfL does list the stops after it for another of the line.
     private func finishesShort(_ bus: TfLBuses.Bus, on line: Line) -> Bool {
         guard let end = line.endIndex, let answered = answered[line.line.lineID] else { return false }
-        let calls = line.route.stops.indices.filter { bus.due[line.route.stops[$0].id] != nil }
-        guard let last = calls.last, last > line.stopIndex, last < end,
-              let due = bus.due[line.route.stops[last].id] else { return false }
-        return due < answered.addingTimeInterval(Self.forecastEdge)
+        let stops = line.route.stops
+        guard let last = stops.indices.last(where: { bus.due[stops[$0].id] != nil }), last >= line.stopIndex, last < end,
+              let due = bus.due[stops[last].id], due < answered.addingTimeInterval(Self.forecastEdge) else { return false }
+        guard last == line.stopIndex else { return true }
+        if Self.isPlace(bus.destination, stops[last].name) { return true }
+        let later = Set(stops[(last + 1)...end].map(\.id))
+        return predictions.contains { $0.vehicleID != bus.id && $0.lineID == line.line.lineID && later.contains($0.stopID) }
+    }
+
+    /// A bus's destination names this stop: "Lewisham Station" for "Lewisham Station / Station Road".
+    private static func isPlace(_ destination: String, _ stop: String) -> Bool {
+        let going = BusWatch.words(destination)
+        guard going.isEmpty else { return going.isSubset(of: BusWatch.words(stop)) }
+        return !destination.isEmpty && destination.lowercased() == stop.lowercased()
     }
 
     /// Those buses as departures from the ride's stop, each with its own line and when it gets you off.
@@ -208,8 +220,8 @@ struct DeparturePick: Codable, Hashable, Sendable {
         let near = line.min { abs($0.expected.timeIntervalSince(time)) < abs($1.expected.timeIntervalSince(time)) }
         if let near, abs(near.expected.timeIntervalSince(time)) <= Self.sameBus { return near }
         // Picked off the timetable, and TfL now follows that line's buses: it is running late, and
-        // is the first of them from its time on.
-        return line.first { $0.isTracked && $0.expected > time }
+        // is the first of them from its time on. A quarter of an hour on is another bus.
+        return line.first { $0.isTracked && $0.expected > time && $0.expected <= time.addingTimeInterval(DepartureBoard.notOutYet) }
     }
 
     /// Whether you can still go for it, by the board as it is now.
@@ -232,7 +244,10 @@ struct DeparturePick: Codable, Hashable, Sendable {
             guard board.followed.contains(Journey.normalise(line)) else { return .unseen }
             return seen.map { now.timeIntervalSince($0) < Self.missed } ?? false ? .unseen : .lost(.notComing)
         }
-        // TfL may not have picked up a timetable's bus yet, and nothing says it won't run.
+        // TfL may not have picked up a timetable's bus yet, and nothing says it won't run. Due this
+        // soon, one on a line TfL is following would be on the road by now.
+        if departure.mode == .bus, time < now.addingTimeInterval(DepartureBoard.notOutYet),
+           board.followed.contains(Journey.normalise(line)) { return .lost(.notComing) }
         guard departure.mode != .bus, let last = board.departures.last else { return .unseen }
         return last.expected >= time ? .lost(.notComing) : .unseen
     }

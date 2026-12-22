@@ -9,7 +9,7 @@ struct DeparturePicker: View {
     var ready: Date
     var now: Date
     /// What each would do to when you get there.
-    var differences: [String: TimeInterval] = [:]
+    var differences: [String: TimeInterval]?
     var onPick: (Departure) -> Void
     var onAll: () -> Void
 

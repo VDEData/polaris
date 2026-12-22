@@ -30,6 +30,8 @@ struct SavedTrip: Codable, Equatable, Sendable {
     var shut: Set<UUID>? = nil
     /// The departure each ride is going for, so a relaunch goes for the same ones.
     var picks: [UUID: DeparturePick]? = nil
+    /// Legs whose "get off next" has gone out by where you were, so a relaunch doesn't say it again.
+    var nudged: Set<Int>? = nil
 
     /// Past the arrival by more than this, the trip is over: closed and never ended.
     static let staleAfter: TimeInterval = 30 * 60
@@ -46,7 +48,7 @@ struct SavedTrip: Codable, Equatable, Sendable {
         journey == other.journey && query == other.query && legIndex == other.legIndex && log == other.log
             && replanWatch == other.replanWatch && checkedWaits == other.checkedWaits && offerKey == other.offerKey
             && gone == other.gone && missedSaid == other.missedSaid && missedSeenFor == other.missedSeenFor
-            && shut == other.shut && sameChoices(other)
+            && shut == other.shut && nudged == other.nudged && sameChoices(other)
             && abs(arrival.timeIntervalSince(other.arrival)) < 5 * 60
     }
 

@@ -70,9 +70,12 @@ final class TripPlanner {
     func live(_ journey: Journey, leaving time: TimeMode, at now: Date) -> Journey? {
         guard !journey.isBlocked, let ride = journey.transitLegs.first, liveState(ride, at: now) == .live else { return nil }
         let plan = plan(journey, leaving: time, at: now)
-        guard !plan.hasPassed, plan.service(ride)?.isTracked == true else { return nil }
+        guard !plan.needsAnother, let bus = plan.service(ride), bus.isTracked else { return nil }
         var live = plan.journey
-        if let index = live.legs.firstIndex(where: { $0.id == ride.id }) { live.legs[index].isRealtime = true }
+        if let index = live.legs.firstIndex(where: { $0.id == ride.id }) {
+            live.legs[index] = live.legs[index].taking(bus)
+            live.legs[index].isRealtime = true
+        }
         return live
     }
 

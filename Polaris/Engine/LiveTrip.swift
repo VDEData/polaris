@@ -319,6 +319,7 @@ final class LiveTrip {
             alertsMayBePending = true
             quietLegs = Set(saved.journey.legs.dropFirst(saved.legIndex).filter(\.mode.isTransit).map(\.id))
             savedOfferKey = saved.offerKey
+            proximityAlerted = saved.nudged ?? []
             gone = saved.gone
             missedSaid = saved.missedSaid
             missedSeenFor = saved.missedSeenFor
@@ -440,7 +441,7 @@ final class LiveTrip {
     /// A ride's departures, with the one the timeline has you on (or catching) as its
     /// planned one, so what's said about missing it is about that one.
     func board(for ride: Leg) -> DepartureBoard? {
-        guard var board = rawBoard(for: ride) else { return nil }
+        guard var board = knownBoard(for: ride) else { return nil }
         if let index = journey.legs.firstIndex(where: { $0.id == ride.id }), index >= legIndex,
            let step = timeline.steps[safe: index] {
             board.plannedID = step.service?.id
@@ -448,8 +449,16 @@ final class LiveTrip {
         return board
     }
 
-    /// TfL's live buses for the bus you're going for, otherwise the timetable's.
+    /// A ride's departures; with none to be had (picked up again offline), the one you were going for.
     private func rawBoard(for ride: Leg) -> DepartureBoard? {
+        if let board = knownBoard(for: ride) { return board }
+        guard var yours = picks[ride.id]?.departure, !yours.hasGone(at: now) else { return nil }
+        yours.isRealtime = false
+        return DepartureBoard(stopName: yours.stopName, departures: [yours], plannedID: yours.id, isOnlyYours: true)
+    }
+
+    /// TfL's live buses for the bus you're going for, otherwise the timetable's.
+    private func knownBoard(for ride: Leg) -> DepartureBoard? {
         let timetable = timetable(ride)
         let pick = picks[ride.id]
         return buses.board(for: ride, timetable: timetable, pick: pick, at: now) ?? timetable?.going(for: pick)
@@ -505,6 +514,13 @@ final class LiveTrip {
         guard journey.legs.contains(where: { $0.id == ride.id }), !(leg.id == ride.id && boarded) else { return }
         picks[ride.id] = DeparturePick(departure, byYou: true)
         now = clock()
+        // Waiting for that one now: the one before it leaving is nothing you missed, or might be on.
+        if leg.id == ride.id {
+            waitingFor = nil
+            gone = nil
+            missedSaid = nil
+            missedSeenFor = nil
+        }
         refresh()
     }
 
@@ -1122,7 +1138,7 @@ final class LiveTrip {
     /// again without it, or its minute's grace is up.
     private func holdChosenBus() {
         guard let ride = nextRide ?? (isWaiting ? leg : nil), ride.mode == .bus,
-              let planned = rawBoard(for: ride)?.planned, planned.id.hasPrefix(Self.liveBusPrefix) else { return }
+              let planned = knownBoard(for: ride)?.planned, planned.id.hasPrefix(Self.liveBusPrefix) else { return }
         let vehicle = String(planned.id.dropFirst(Self.liveBusPrefix.count))
         let chosen = chosenBus(ride)
         if let chosen, chosen != vehicle, let seen = chosenBusSeen, seen.vehicle == chosen, seen.answer == buses.updatedAt,
@@ -1138,7 +1154,7 @@ final class LiveTrip {
         guard let ride = nextRide ?? (isWaiting ? leg : nil), ride.mode == .bus else { return }
         var seen = (liveBusesSeen?.ride == ride.id ? liveBusesSeen?.buses : nil) ?? [:]
         seen = seen.filter { $0.value.expected <= now && now.timeIntervalSince($0.value.expected) <= TripLog.snapWindow }
-        for bus in rawBoard(for: ride)?.departures ?? [] where bus.id.hasPrefix(Self.liveBusPrefix) && !bus.isCancelled {
+        for bus in knownBoard(for: ride)?.departures ?? [] where bus.id.hasPrefix(Self.liveBusPrefix) && !bus.isCancelled {
             seen[bus.id] = bus
         }
         liveBusesSeen = (ride.id, seen)
@@ -1514,7 +1530,7 @@ final class LiveTrip {
     }
 
     private var holdsUnseenRide: Bool {
-        quietSince != nil && leg.mode.isTransit && !boarded && rawBoard(for: leg) == nil
+        quietSince != nil && leg.mode.isTransit && !boarded && knownBoard(for: leg) == nil
     }
 
     /// Works the timeline out again from what's happened, where you are and the boards.
@@ -1522,6 +1538,11 @@ final class LiveTrip {
         var walkLeft: TimeInterval?
         if !leg.mode.isTransit, let progress = walkProgress { walkLeft = progress.remaining / pace }
         let live = boarded ? yourBus.flatMap(buses.arrival(of:)) : nil
+        // The train you're on, held or late since you got on: when its board now has it getting in.
+        if let yours = log.boardings[legIndex]?.departure, log.ended[legIndex] == nil,
+           let gets = knownBoard(for: leg)?.departures.first(where: { $0.id == yours.id })?.arrivalThere, gets != yours.arrivalThere {
+            log.boardings[legIndex]?.departure?.arrivalThere = gets
+        }
         timedWith = (live, walkLeft)
         timeline = timed(liveArrival: live, walkLeft: walkLeft) { rawBoard(for: $0) }
         if live == nil, let late = arrivalWhenBehind() {
@@ -1537,8 +1558,17 @@ final class LiveTrip {
                        board: (Leg) -> DepartureBoard?) -> TripTimeline {
         var insisted = Set(picks.filter(\.value.byYou).keys)
         if let ride { insisted.insert(ride) }
-        return TripTimeline.make(journey, log: log, current: legIndex, now: now,
-                                 liveArrival: liveArrival, walkLeft: walkLeft, insisted: insisted, board: board)
+        func make(_ journey: Journey) -> TripTimeline {
+            TripTimeline.make(journey, log: log, current: legIndex, now: now,
+                              liveArrival: liveArrival, walkLeft: walkLeft, insisted: insisted, board: board)
+        }
+        let timeline = make(journey)
+        // Not at the first ride yet: the walk there is for the departure you're going for, which may not
+        // be the plan's. When to leave, and the alert that says so, go by it.
+        guard let first = journey.legs.firstIndex(where: \.mode.isTransit), legIndex < first,
+              let service = timeline.steps[first].service else { return timeline }
+        let asked = Reach.forRide(first, of: journey, leaving: query.time).notBefore
+        return make(journey.leaving(for: service, at: first, walk: nil, notBefore: max(log.began, min(asked ?? log.began, journey.departure))))
     }
 
     /// Past this much later than it was due, a ride is clearly behind.
@@ -1631,7 +1661,8 @@ final class LiveTrip {
         return SavedTrip(journey: journey, query: query, legIndex: legIndex, log: log, replanWatch: replanWatch,
                          checkedWaits: checkedWaits, arrival: eta, offerKey: key ?? savedOfferKey,
                          gone: gone, missedSaid: missedSaid, missedSeenFor: missedSeenFor,
-                         shut: shutOnTheWay.isEmpty ? nil : shutOnTheWay, picks: picks.isEmpty ? nil : picks)
+                         shut: shutOnTheWay.isEmpty ? nil : shutOnTheWay, picks: picks.isEmpty ? nil : picks,
+                         nudged: proximityAlerted.isEmpty ? nil : proximityAlerted)
     }
 
     /// Keeps the trip for a relaunch, when something worth keeping has changed: a step, a
@@ -1655,7 +1686,7 @@ final class LiveTrip {
         let at = moment ?? now
         let ride = journey.legs[index]
         let board = boardWithBusesJustLeft(for: ride)
-        let departure = known.map { known in board?.departures.first { $0.id == known.id } ?? known }
+        let departure = (known ?? yourPick(for: ride, at: at, notBefore: notBefore)).map { known in board?.departures.first { $0.id == known.id } ?? known }
             ?? TripLog.departure(boardedAt: at, on: board, notBefore: notBefore, preferredLine: line ?? ride.line)
         log.boardings[index] = TripLog.Boarding(at: at, departure: departure)
         if index == legIndex, ride.mode == .bus, let dep = departure {
@@ -1663,6 +1694,19 @@ final class LiveTrip {
         }
         retime()
     }
+
+    /// The departure you chose yourself, where you got on about when it left: that one, whatever else
+    /// was at the stop.
+    private func yourPick(for ride: Leg, at: Date, notBefore: Date?) -> Departure? {
+        guard let pick = picks[ride.id], pick.byYou else { return nil }
+        let yours = pick.find(in: rawBoard(for: ride) ?? DepartureBoard(stopName: "", departures: [])) ?? pick.departure
+        guard !yours.isCancelled, notBefore.map({ yours.expected >= $0 }) ?? true,
+              at >= yours.expected.addingTimeInterval(-Self.boardsBefore), at <= yours.expected.addingTimeInterval(TripLog.snapWindow) else { return nil }
+        return yours
+    }
+
+    /// On before it goes, by this much at most: at the stop while people get on, or ahead of its time.
+    static let boardsBefore: TimeInterval = 2 * 60
 
     /// Stabilises live bus line switches over two consecutive ticks on bunched corridors and
     /// retains any confirmed alternative bus line for the rest of the leg.

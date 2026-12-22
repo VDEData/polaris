@@ -23,7 +23,7 @@ struct TripPlannerTests {
         let all = [2, 4, 9, 15, 22, 30].map { Plan.departure("d\(Int($0))", at: $0) }
         let shown = choices(all, planned: "d9", ready: 6)
         #expect(shown.choices.map(\.id) == ["d4", "d9", "d15", "d22"])
-        #expect(shown.choices.map(\.caption) == ["too soon", "9 min", "+6 min", "+13 min"])
+        #expect(shown.choices.map(\.caption) == ["too soon", "in 9 min", "+6 min", "+13 min"])
         #expect(shown.choices.map(\.isYours) == [false, true, false, false])
         #expect(shown.more == 2)
     }
@@ -33,7 +33,7 @@ struct TripPlannerTests {
         let before = choices(all, planned: "d9", ready: 6)
         let after = choices(all, planned: "d15", ready: 6)
         #expect(before.choices.map(\.id) == after.choices.map(\.id))
-        #expect(after.choices.map(\.caption) == ["too soon", "−6 min", "15 min", "+7 min"])
+        #expect(after.choices.map(\.caption) == ["too soon", "−6 min", "in 15 min", "+7 min"])
         // One off the end is brought in, with the one after it.
         #expect(choices(all, planned: "d30", ready: 6, room: 3).choices.map(\.id) == ["d15", "d22", "d30"])
         #expect(choices(all, planned: "d22", ready: 6, room: 3).choices.map(\.id) == ["d15", "d22", "d30"])
@@ -78,7 +78,7 @@ struct TripPlannerTests {
         #expect(plan.differences[train.id]?.mapValues { Int($0 / 60) } == ["t40": 15])
         let choices = DepartureChoices.make(plan.board(bus), for: bus, ready: try #require(plan.ready[bus.id]), now: Plan.t0,
                                             differences: plan.differences[bus.id] ?? [:], room: 4)
-        #expect(choices.choices.map(\.caption) == ["8 min", "same", "+15 min"])
+        #expect(choices.choices.map(\.caption) == ["in 8 min", "same", "+15 min"])
         // And tapping it does exactly that.
         let taken = PlannedTrip.make(journey, leaving: .leaveNow, held: [bus.id: DeparturePick(buses.departures[2], byYou: true)], now: Plan.t0) { $0.id == bus.id ? buses : trains }
         #expect(taken.journey.arrival == plan.journey.arrival + 15 * 60)

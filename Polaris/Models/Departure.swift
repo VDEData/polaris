@@ -47,6 +47,8 @@ struct DepartureBoard: Hashable, Sendable {
     var alerts: [ServiceAlert] = []
     /// Bus lines TfL has just listed every bus of (`BusSnapshot.followed`).
     var followed: Set<String> = []
+    /// No board at all: only the departure you were going for, with nothing else known.
+    var isOnlyYours = false
 
     var planned: Departure? { departures.first { $0.id == plannedID } }
 

@@ -83,7 +83,7 @@ struct RouteSteps: View {
         } else if let plan {
             step.board = plan.board(leg)
             step.ready = plan.ready[leg.id] ?? now
-            step.differences = plan.differences[leg.id] ?? [:]
+            step.differences = plan.differences[leg.id]
             step.lost = planner.lost[leg.id]
         }
         step.service = step.board?.planned
@@ -177,7 +177,7 @@ private struct RouteStep: View {
         var ready = Date.distantPast
         var standBy = Date.distantPast
         /// What each other departure would do to when you get there.
-        var differences: [String: TimeInterval] = [:]
+        var differences: [String: TimeInterval]?
         var platform: String?
         /// During Go, on this ride now: its departures would only say your own has gone.
         var isAboard = false

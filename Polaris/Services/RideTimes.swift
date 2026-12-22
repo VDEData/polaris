@@ -80,6 +80,7 @@ final class RideTimes {
         snapshots.removeAll { snapshot in
             !keys.contains(Key(snapshot.watch)) && !snapshot.isFresh(at: clock())
         }
+        for watch in watches { take(watch) }
         loading.formUnion(keys)
         defer { loading.subtract(keys) }
         // The planned lines' times alongside their routes: two waits become one.
@@ -118,12 +119,14 @@ final class RideTimes {
 
     private func resolve(_ lineID: String, for watches: [BusWatch], appKey: String?) async {
         let found = await feed.bothWays(lineID, appKey: appKey).routes
+        guard !Task.isCancelled else { return }
         for watch in watches {
-            guard let index = watch.allLines.firstIndex(where: { $0.lineID == lineID }) else { continue }
-            let item = watch.allLines[index]
-            // Another line may leave from a stop round the corner.
-            guard let match = BusWatch.resolve(item, in: found, stopLimit: index == 0 ? 120 : 220) else { continue }
-            update(watch) { $0.lines[lineID] = .init(line: item, route: match.route, stopIndex: match.stop, endIndex: match.end) }
+            guard let item = watch.allLines.first(where: { $0.lineID == lineID }) else { continue }
+            guard let match = BusWatch.resolve(item, for: watch, in: found) else { continue }
+            update(watch) { snapshot in
+                guard snapshot.watch.allLines.contains(where: { $0.lineID == lineID }) else { return }
+                snapshot.lines[lineID] = .init(line: item, route: match.route, stopIndex: match.stop, endIndex: match.end)
+            }
         }
     }
 
@@ -141,6 +144,7 @@ final class RideTimes {
         guard !lineIDs.isEmpty else { return couldNotAsk([]) }
         do {
             let answer = try await feed.arrivals(lineIDs, appKey: appKey)
+            guard !Task.isCancelled else { return }
             for watch in watches {
                 let ids = Set(watch.allLines.map(\.lineID)).intersection(answer.answered.keys)
                 guard !ids.isEmpty else { continue }
@@ -161,14 +165,18 @@ final class RideTimes {
         }
     }
 
+    /// The lines to follow for a ride, as last asked. An answer still on its way for an earlier list
+    /// fills in what it can and doesn't bring that list back.
+    private func take(_ watch: BusWatch) {
+        guard let index = snapshots.firstIndex(where: { $0.watch.samePrimary(as: watch) }), snapshots[index].watch != watch else { return }
+        let keep = Set(watch.allLines.map(\.lineID))
+        snapshots[index].watch = watch
+        snapshots[index].lines = snapshots[index].lines.filter { keep.contains($0.key) }
+    }
+
     private func update(_ watch: BusWatch, _ change: (inout BusSnapshot) -> Void) {
         if let index = snapshots.firstIndex(where: { $0.watch.samePrimary(as: watch) }) {
             var snapshot = snapshots[index]
-            if snapshot.watch != watch {
-                let keep = Set(watch.allLines.map(\.lineID))
-                snapshot.watch = watch
-                snapshot.lines = snapshot.lines.filter { keep.contains($0.key) }
-            }
             change(&snapshot)
             if snapshot != snapshots[index] { snapshots[index] = snapshot }
         } else {

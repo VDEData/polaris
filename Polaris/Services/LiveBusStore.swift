@@ -93,6 +93,19 @@ struct BusWatch: Hashable, Sendable {
                             from: watch.from, to: watch.to, headsign: watch.headsign), in: routes)
     }
 
+    /// The same for one of the watch's lines. Another line you could take leaves from your own stop
+    /// where it calls there, whichever stop near it the timetable happened to list it at; failing
+    /// that, from one round the corner.
+    static func resolve(_ line: WatchedLine, for watch: BusWatch, in routes: [TfLBuses.Route]) -> (route: TfLBuses.Route, stop: Int, end: Int?)? {
+        guard line.lineID != watch.lineID else { return resolve(line, in: routes) }
+        var here = line
+        here.from = watch.from
+        return resolve(here, in: routes, stopLimit: sameStop) ?? resolve(line, in: routes, stopLimit: 220)
+    }
+
+    /// Sources put one stop up to this far apart.
+    static let sameStop: Double = 60
+
     /// Resolves one line (primary or acceptable alternative) against its TfL route sequences.
     static func resolve(_ line: WatchedLine, in routes: [TfLBuses.Route], stopLimit: Double = 120) -> (route: TfLBuses.Route, stop: Int, end: Int?)? {
         let wanted = line.headsign.map(words) ?? []
@@ -849,8 +862,8 @@ final class LiveBusStore {
         }[...]
         await withTaskGroup(of: Void.self) { group in
             func next() {
-                guard let (index, item) = waiting.popFirst() else { return }
-                group.addTask { await self.resolve(item, isPrimary: index == 0, of: watch, at: moment, appKey: appKey) }
+                guard let (_, item) = waiting.popFirst() else { return }
+                group.addTask { await self.resolve(item, of: watch, at: moment, appKey: appKey) }
             }
             for _ in 0..<4 { next() }
             while await group.next() != nil { next() }
@@ -869,12 +882,12 @@ final class LiveBusStore {
         return true
     }
 
-    private func resolve(_ item: BusWatch.WatchedLine, isPrimary: Bool, of watch: BusWatch, at moment: Date, appKey: String?) async {
+    private func resolve(_ item: BusWatch.WatchedLine, of watch: BusWatch, at moment: Date, appKey: String?) async {
         let found = await feed.bothWays(item.lineID, appKey: appKey)
         guard !Task.isCancelled, self.watch == watch else { return }
         // With one way missing, a stop that isn't found (or is across the road, for a line opened
         // from a stop with nowhere to get off) may be on the other: it's looked up again.
-        if let match = BusWatch.resolve(item, in: found.routes, stopLimit: isPrimary ? 120 : 220), found.complete || match.end != nil {
+        if let match = BusWatch.resolve(item, for: watch, in: found.routes), found.complete || match.end != nil {
             resolvedLines[item.lineID] = ResolvedLine(line: item, route: match.route, stopIndex: match.stop, endIndex: match.end)
         } else if found.complete, !found.routes.isEmpty {
             permanentlyUnmatchedLines.insert(item.lineID)

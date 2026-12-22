@@ -45,6 +45,8 @@ enum TripAlerts {
         let journey = timeline.journey
         var alerts: [TripAlert] = []
         for (offset, leg) in journey.legs.enumerated().dropFirst(index) where leg.mode.isTransit && log.ended[offset] == nil {
+            // A ride you aren't on, past what its departures cover: there's no saying when it gets in.
+            if timeline.steps[safe: offset]?.isEstimate == true, log.boardings[offset] == nil { continue }
             let then = followUpText(for: journey, timeline: timeline, after: offset, destination: destination)
             let getOff = leg.arrival.addingTimeInterval(-getOffLead(leg))
             if due("getoff.\(offset)", getOff, 30), leg.duration >= 90 {

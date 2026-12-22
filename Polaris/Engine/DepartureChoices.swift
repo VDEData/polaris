@@ -8,6 +8,8 @@ struct DepartureChoices: Equatable, Sendable {
         var isYours: Bool
         /// Under the time: how long until yours goes, or what another does to when you get there.
         var caption: String
+        /// The caption is the time until it leaves, where nothing says what it would do to the trip.
+        var isWait = false
         /// You can't be at the stop by then.
         var isTooSoon = false
         /// Its line, where it isn't the ride's.
@@ -26,9 +28,10 @@ struct DepartureChoices: Equatable, Sendable {
 
     /// - Parameters:
     ///   - ready: when you can be at the stop at the soonest.
-    ///   - differences: what each would do to when you get there, where the route has worked it out.
+    ///   - differences: what each would do to when you get there, where the route has worked it out;
+    ///     one it leaves out is past what the later rides' departures cover.
     ///   - room: how many fit.
-    static func make(_ board: DepartureBoard?, for ride: Leg, ready: Date, now: Date, differences: [String: TimeInterval] = [:],
+    static func make(_ board: DepartureBoard?, for ride: Leg, ready: Date, now: Date, differences: [String: TimeInterval]? = nil,
                      room: Int) -> DepartureChoices {
         guard let board else { return DepartureChoices() }
         // Gone ones are no choice; yours stays until the route moves on from it.
@@ -46,7 +49,7 @@ struct DepartureChoices: Equatable, Sendable {
         start = max(0, min(start, open.count - room))
         let shown = open[start..<min(open.count, start + room)]
         return DepartureChoices(choices: shown.map { departure in
-            choice(departure, on: board, for: ride, ready: ready, now: now, difference: differences[departure.id], isWholeRoute: !differences.isEmpty)
+            choice(departure, on: board, for: ride, ready: ready, now: now, difference: differences?[departure.id], isWholeRoute: differences != nil)
         }, more: open.count - shown.count)
     }
 
@@ -54,30 +57,29 @@ struct DepartureChoices: Equatable, Sendable {
                                difference: TimeInterval?, isWholeRoute: Bool) -> Choice {
         let yours = departure.id == board.plannedID
         let tooSoon = !yours && departure.isTooSoon(for: ride, ready: ready)
+        let isWait = yours || (isWholeRoute && difference == nil)
         let caption: String = if departure.notRunning != nil {
             "not running"
         } else if departure.isCancelled {
             "cancelled"
         } else if departure.reportedClosed != nil {
             "may not run"
-        } else if yours {
-            wait(until: departure.expected, now: now)
         } else if tooSoon {
             "too soon"
-        } else if isWholeRoute, difference == nil {
-            // Past what the later rides' boards cover: when it leaves, not a comparison of another kind.
-            wait(until: departure.expected, now: now)
+        } else if isWait {
+            // Yours; or past what the later rides' boards cover: when it leaves, not a comparison of another kind.
+            wait(until: departure.expected, now: now) ?? (yours ? "yours" : "later")
         } else {
             change(difference ?? board.shownDifference(departure) ?? departure.expected.timeIntervalSince(ride.departure))
         }
         let line = ride.line.flatMap { Journey.normalise($0) == Journey.normalise(departure.line) ? nil : LinePill.shortName(departure.line) }
-        return Choice(departure: departure, isYours: yours, caption: caption, isTooSoon: tooSoon, line: line)
+        return Choice(departure: departure, isYours: yours, caption: caption, isWait: isWait, isTooSoon: tooSoon, line: line)
     }
 
-    /// "6 min", "now"; past an hour the time above says enough.
-    static func wait(until date: Date, now: Date) -> String {
+    /// "in 6 min", "now". Past an hour the time above says enough.
+    static func wait(until date: Date, now: Date) -> String? {
         let minutes = Int((date.timeIntervalSince(now) / 60).rounded(.down))
-        return minutes < 1 ? "now" : minutes < 60 ? "\(minutes) min" : "yours"
+        return minutes < 1 ? "now" : minutes < 60 ? "in \(minutes) min" : nil
     }
 
     /// What another departure does to when you get there: "+3 min", "−6 min", "same".
@@ -91,8 +93,9 @@ struct DepartureChoices: Equatable, Sendable {
         if let line = choice.line { parts.append(line) }
         if choice.isOff || choice.departure.reportedClosed != nil || choice.isTooSoon {
             parts.append(choice.isTooSoon ? "leaves before you can get there" : choice.caption)
-        } else if choice.isYours {
-            parts.append(choice.caption == "now" ? "leaving now" : choice.caption == "yours" ? "yours" : "leaves in \(choice.caption)")
+        } else if choice.isWait {
+            let wait = wait(until: choice.departure.expected, now: now)
+            if let wait { parts.append(wait == "now" ? "leaving now" : "leaves \(wait)") } else if choice.isYours { parts.append("yours") }
         } else if choice.caption == "same" {
             parts.append("gets you there at the same time")
         } else {

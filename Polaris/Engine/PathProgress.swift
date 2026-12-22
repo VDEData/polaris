@@ -782,6 +782,22 @@ struct TripTimeline: Equatable, Sendable {
         TripTimeline(journey: journey, steps: journey.legs.map { Step(departure: $0.departure, arrival: $0.arrival) })
     }
 
+    /// The same, with the plan's own times from the leg at `index` on, as guesses: no earlier than
+    /// you'd be there for them.
+    func asPlanned(_ plan: Journey, from index: Int) -> TripTimeline {
+        var timeline = self
+        let late = index > 0 ? max(0, steps[index - 1].arrival.timeIntervalSince(plan.legs[index].departure)) : 0
+        for at in plan.legs.indices.dropFirst(index) {
+            let leg = plan.legs[at]
+            let step = Step(departure: leg.departure.addingTimeInterval(late), arrival: leg.arrival.addingTimeInterval(late), isEstimate: true)
+            timeline.steps[at] = step
+            timeline.journey.legs[at].departure = step.departure
+            timeline.journey.legs[at].arrival = step.arrival
+        }
+        timeline.journey.arrival = timeline.steps.last?.arrival ?? timeline.journey.arrival
+        return timeline
+    }
+
     /// - Parameters:
     ///   - current: the leg you're on.
     ///   - liveArrival: when the vehicle you're on gets in, where the operator says (TfL's buses).
@@ -852,10 +868,13 @@ struct TripTimeline: Equatable, Sendable {
                  arrival: departure.arrivalThere ?? departure.expected.addingTimeInterval(leg.duration), service: departure)
         }
         let asPlanned = planned.map(timed) ?? Step(departure: leg.departure, arrival: leg.arrival)
+        // At a change, one from the next stop along is a longer walk away. (The walk to a first ride is
+        // the plan's, which already goes to the stop its departure leaves from.)
+        let isChange = index > current && plan.legs[..<index].contains(where: \.mode.isTransit)
+        let further = { (departure: Departure?) -> TimeInterval in isChange ? departure?.extraWalk(from: leg) ?? 0 : 0 }
         // Whatever leaves from `from` and gets there first (consistently comparing arrivals).
         let soonest = { (from: Date) -> Step? in
-            // At a change, one from the next stop along is a longer walk away.
-            running.filter { $0.expected >= (index > current + 1 ? from.addingTimeInterval($0.extraWalk(from: leg)) : from) }
+            running.filter { $0.expected >= from.addingTimeInterval(further($0)) }
                 .min {
                     let a = $0.arrivalThere ?? $0.expected.addingTimeInterval(leg.duration)
                     let b = $1.arrivalThere ?? $1.expected.addingTimeInterval(leg.duration)
@@ -867,7 +886,7 @@ struct TripTimeline: Equatable, Sendable {
         // the next whole minute: it moves once a minute while you wait with no board, not with
         // every look at the clock (each one an update to the Lock Screen).
         let beyond = { (from: Date) -> Step in
-            let boardEnds = known == nil ? from : leg.departure.addingTimeInterval(DepartureProvider.boardSpan - DepartureProvider.boardLead)
+            let boardEnds = known?.isOnlyYours ?? true ? from : leg.departure.addingTimeInterval(DepartureProvider.boardSpan - DepartureProvider.boardLead)
             let departure = nextMinute(max(from, boardEnds))
             return Step(departure: departure, arrival: departure.addingTimeInterval(leg.duration), isEstimate: true)
         }
@@ -903,18 +922,20 @@ struct TripTimeline: Equatable, Sendable {
             let plannedAt = index > 0 ? plan.legs[index - 1].arrival : leg.departure
             let margin = min(changeMargin, max(0, leg.departure.timeIntervalSince(plannedAt)))
             let from = at.addingTimeInterval(margin)
+            // The walk on to its stop, where it's another one.
+            let walkOn = further(planned)
             let shift = at.timeIntervalSince(plannedAt)
             // As tight as the plan had it is fine; running early, it can go before you're there.
-            let leaves = min(from, leg.departure).addingTimeInterval(-30)
+            let leaves = min(from, leg.departure).addingTimeInterval(walkOn - 30)
             if abs(shift) < onPlan, !plannedCancelled, asPlanned.departure >= leaves {
                 step = asPlanned
-            } else if insisted, !plannedCancelled, asPlanned.departure >= at.addingTimeInterval(-PlannedTrip.hurry) {
+            } else if insisted, !plannedCancelled, asPlanned.departure >= at.addingTimeInterval(walkOn - PlannedTrip.hurry) {
                 // The one you chose, even if you'd have to hurry.
                 step = asPlanned
             } else if shift < 0 {
                 // Early: whatever you can now make that gets there first (never falling back to a cancelled train).
-                step = soonest(from) ?? (plannedCancelled ? beyond(from) : asPlanned)
-            } else if asPlanned.departure >= from, !plannedCancelled {
+                step = soonest(from) ?? (plannedCancelled || asPlanned.departure < leaves ? beyond(from) : asPlanned)
+            } else if asPlanned.departure >= from.addingTimeInterval(walkOn), !plannedCancelled {
                 step = asPlanned
             } else {
                 step = soonest(from) ?? beyond(from)
