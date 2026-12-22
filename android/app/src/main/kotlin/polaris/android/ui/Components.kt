@@ -131,9 +131,9 @@ fun shortLineName(line: String): String {
 @Composable
 fun LinePill(leg: Leg, modifier: Modifier = Modifier) = LinePill(leg.mode, leg.line, leg.lineColor, modifier)
 
-/** The same pill for a line that isn't a ride (an alert's line). */
+/** The same pill for a line that isn't a ride (an alert's line), or without its icon beside one that has it. */
 @Composable
-fun LinePill(mode: LegMode, line: String?, lineColor: RGB?, modifier: Modifier = Modifier) {
+fun LinePill(mode: LegMode, line: String?, lineColor: RGB?, modifier: Modifier = Modifier, showsMode: Boolean = true) {
     val c = polaris
     // A pill keeps its line's own colour in both appearances, as iOS's `LinePill` does; only lines
     // drawn on the map and down the itinerary lift near-black at night. A dark pill at night, or a
@@ -151,8 +151,35 @@ fun LinePill(mode: LegMode, line: String?, lineColor: RGB?, modifier: Modifier =
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(3.dp),
     ) {
-        Symbol(modeIcon(mode), null, Modifier.size(14.dp), tint = ink)
+        if (showsMode) Symbol(modeIcon(mode), null, Modifier.size(14.dp), tint = ink)
         line?.let { Text(shortLineName(it), color = ink, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false) }
+    }
+}
+
+/**
+ * A ride's pill, and beside it the other buses that would do: "244 / 380 / 178 +1". Read out
+ * with every one of them: "244, 380, 178 or 96". Wraps between pills, never inside one.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun RidePills(leg: Leg, modifier: Modifier = Modifier) {
+    val others = leg.alternativeLines
+    if (others.isEmpty()) return LinePill(leg, modifier)
+    val spoken = spokenList(leg.allLines, stringResource(R.string.list_or), stringResource(R.string.list_separator))
+    val shown = others.take(2)
+    val quiet = MaterialTheme.typography.labelMedium
+    FlowRow(
+        modifier.clearAndSetSemantics { contentDescription = spoken },
+        horizontalArrangement = Arrangement.spacedBy(3.dp), verticalArrangement = Arrangement.spacedBy(3.dp), itemVerticalAlignment = Alignment.CenterVertically,
+    ) {
+        LinePill(leg)
+        shown.forEachIndexed { index, other ->
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text("/", style = quiet, color = polaris.inkFaint)
+                LinePill(leg.mode, other.line, other.lineColor ?: leg.lineColor, showsMode = false)
+                if (index == shown.lastIndex && others.size > shown.size) Text("+${others.size - shown.size}", style = quiet, color = polaris.inkSoft)
+            }
+        }
     }
 }
 
@@ -170,7 +197,7 @@ fun LegStrip(legs: List<Leg>, modifier: Modifier = Modifier) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (index > 0) Symbol(R.drawable.sym_chevron_right, null, Modifier.size(16.dp), tint = polaris.inkFaint)
                 if (leg.mode.isTransit) {
-                    LinePill(leg)
+                    RidePills(leg)
                 } else {
                     val minutes = (leg.duration / 60).roundToInt()
                     val walk = stringResource(R.string.leg_walk_minutes, minutes)

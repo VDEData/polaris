@@ -78,6 +78,9 @@ class AppGraph(
 
     fun searchModel(): SearchModel = SearchModel.create(settings, usage, version, identity, transport, networkCache)
 
+    /** Which route led each recent search, so the next one doesn't swap it for a near tie. */
+    val lastLeads = polaris.android.results.LastLeads()
+
     fun placeSearch(scope: kotlinx.coroutines.CoroutineScope): PlaceSearch = PlaceSearch(http, scope)
 
     /** Departure boards and what's leaving nearby, each kept a minute, for the whole app. */
