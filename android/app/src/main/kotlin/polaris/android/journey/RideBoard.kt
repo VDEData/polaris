@@ -97,6 +97,8 @@ internal data class RideDepartures(val board: DepartureBoard?, val list: Departu
         val isOpen: Boolean get() = state.canBeTaken
         /** Gone, or before you can be there: further back than the ones to take. */
         val isOut: Boolean get() = isGone || isTooSoon
+        /** Its time is a live one and still matters: the dot beside it, which the list's last line explains. */
+        val isLive: Boolean get() = departure.isRealtime && !isOut && state != ChoiceState.off
     }
 
     companion object {
@@ -210,9 +212,14 @@ internal fun RideBoard(
                 }
             }
             item(key = "source") {
-                val live = shown.rows.any { it.departure.isTracked }
                 Text(
-                    stringResource(if (live) R.string.board_source_buses else R.string.board_source), Modifier.padding(horizontal = 4.dp, vertical = 12.dp),
+                    stringResource(
+                        when {
+                            shown.rows.any { it.departure.isTracked } -> R.string.board_source_buses
+                            shown.rows.any { it.isLive } -> R.string.board_source
+                            else -> R.string.board_source_timetable
+                        },
+                    ), Modifier.padding(horizontal = 4.dp, vertical = 12.dp),
                     style = MaterialTheme.typography.bodySmall, color = c.inkSoft,
                 )
             }
@@ -335,7 +342,7 @@ private fun Wait(row: RideDepartures.Row, now: Instant, side: Alignment.Horizont
     val isOff = row.state == ChoiceState.off
     Column(horizontalAlignment = side) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            if (departure.isRealtime && !row.isOut && !isOff) LiveDot()
+            if (row.isLive) LiveDot()
             Text(
                 waitText(departure, now), style = MaterialTheme.typography.bodyMedium.tabular,
                 fontWeight = if (row.isYours) FontWeight.Bold else if (row.isOut) FontWeight.Normal else FontWeight.Medium,

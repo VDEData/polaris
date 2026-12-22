@@ -292,6 +292,13 @@ class RoutePageTest {
         assertNull(gone.arrives, "nothing on the route is timed by it")
     }
 
+    /** The dot is for a live time that still matters, and the list's last line explains it only where one is on show. */
+    @Test fun onlyALiveTimeToTakeHasTheDot() {
+        fun live(vararg departures: Departure, now: Number = 0) = RideDepartures.of(plan(*departures, now = now), bus.legs[1], at(now)).rows.map { it.isLive }
+        assertEquals(listOf(true, false), live(departure("a", 9), departure("b", 16).copy(isRealtime = false)))
+        assertEquals(listOf(false, false, true), live(departure("a", 6), departure("b", 9, cancelled = true), departure("c", 16), now = 8))
+    }
+
     /** In its last minute one can still be caught, so it isn't "Gone" and a tap takes it. */
     @Test fun whatSaysItHasGoneCantBeTaken() {
         fun row(seconds: Int) = at(6).plusSeconds(seconds.toLong()).let { now ->

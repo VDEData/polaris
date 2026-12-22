@@ -156,6 +156,8 @@
     <string name="board_calling">Calling at %s</string>
     <string name="board_nothing">Nothing stops at %1$s from here around %2$s.</string>
     <string name="board_source">Times from Transitous (open timetables). A dot marks a live time.</string>
+    <!-- With no live time listed. -->
+    <string name="board_source_timetable">Times from Transitous (open timetables).</string>
     <string name="board_source_buses">Live buses from TfL, other times from Transitous (open timetables). A dot marks a live time.</string>
     <string name="board_refresh">Refresh departures</string>
     <string name="board_close">Close departures</string>
