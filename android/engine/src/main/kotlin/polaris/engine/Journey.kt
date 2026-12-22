@@ -262,6 +262,41 @@ data class ServiceNotice(
         /** The journey probably won't work as planned. */
         closed,
     }
+
+    /**
+     * The operator's words without the line or station they open with ("PICCADILLY LINE: "),
+     * which the screen already shows: "No service between Rayners Lane and Uxbridge while we fix a
+     * signal failure." The first sentence only with [firstSentence].
+     */
+    fun reason(firstSentence: Boolean = false): String = reason(detail.ifEmpty { title }, firstSentence)
+
+    companion object {
+        private val abbreviations = listOf("St", "Rd", "Ave")
+
+        fun reason(words: String, firstSentence: Boolean = false): String {
+            var text = words.trim()
+            // "PICCADILLY LINE: …", "District Line: …", "BURNT OAK STATION: …", "Canary Wharf: …".
+            val colon = text.indexOf(':')
+            if (colon in 0..40 && text.take(colon).none { it in ".,;" }) text = text.drop(colon + 1).trim()
+            if (firstSentence) {
+                // A full stop then a capital ends a sentence, unless it's an abbreviation ("St. Pancras").
+                var stop = text.indexOf('.')
+                while (stop >= 0 && stop < text.lastIndex) {
+                    val next = text.drop(stop + 1)
+                    if (next.startsWith(" ") && next.trimStart().firstOrNull()?.isUpperCase() == true &&
+                        text.take(stop).substringAfterLast(' ') !in abbreviations
+                    ) {
+                        text = text.take(stop)
+                        break
+                    }
+                    stop = text.indexOf('.', stop + 1)
+                }
+                // One sentence, without its full stop, to sit after "Not running: ".
+                if (text.endsWith(".") && abbreviations.none { text.endsWith("$it.") }) text = text.dropLast(1)
+            }
+            return text.replaceFirstChar { it.uppercase() }
+        }
+    }
 }
 
 data class Coordinate(val latitude: Double, val longitude: Double) {

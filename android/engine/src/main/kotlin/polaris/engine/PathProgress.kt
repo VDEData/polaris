@@ -511,6 +511,7 @@ data class TripTimeline(
                 val shift = at since plannedAt
                 step = when {
                     abs(shift) < onPlan && !plannedCancelled -> asPlanned
+                    known?.isInsisted == true && !plannedCancelled && asPlanned.departure >= from -> asPlanned
                     // Early: whatever you can now make that gets there first.
                     shift < 0 -> soonest(from) ?: asPlanned
                     asPlanned.departure >= from && !plannedCancelled -> asPlanned
