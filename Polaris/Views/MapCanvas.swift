@@ -84,6 +84,7 @@ struct MapCanvas: View {
                     selected: buses.selectedVehicleID,
                     allowAmbientPulse: router.trip == nil && busStopWatch != nil,
                     onlyComing: router.trip == nil && scene.isJourney,
+                    isWholeRoute: router.trip == nil && scene.isJourney && !scene.isAtStop,
                     scene: scene,
                     onSelectBus: selectBus
                 )

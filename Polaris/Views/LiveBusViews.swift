@@ -8,6 +8,8 @@ struct BusMarker: View {
     var label: String?
     var isYours: Bool
     var isSelected: Bool
+    /// A dot in the line's colour, where its pill would cover the bus you're going for.
+    var isDot = false
     /// Limits continuous pulse animations to stop browsing (or the rider's/selected bus) so Go
     /// mode and long bus lines don't animate 20–40 markers simultaneously.
     var allowAmbientPulse: Bool = false
@@ -37,93 +39,108 @@ struct BusMarker: View {
         let rx = badgeWidth / 2 + 6
         let ry = badgeHeight / 2 + 6
 
-        Button(action: onTap) {
-            VStack(spacing: 2) {
-                ZStack {
-                    if shouldPulse {
-                        Capsule()
-                            .fill(fill.opacity(pulse ? 0.0 : 0.28))
-                            .frame(width: badgeWidth + (pulse ? 14 : 4), height: badgeHeight + (pulse ? 14 : 4))
-                    }
-                    if let heading = bus.heading {
-                        let relative = heading - scene.cameraHeading
-                        let rad = relative * .pi / 180
-                        Image(systemName: "arrowtriangle.up.fill")
-                            .font(.system(size: 9, weight: .bold))
-                            .foregroundStyle(fill)
-                            .shadow(color: .white, radius: 0.75)
-                            .rotationEffect(.degrees(relative))
-                            .offset(x: sin(rad) * rx, y: -cos(rad) * ry)
-                    }
-                    HStack(spacing: 3) {
-                        Image(systemName: "bus.fill")
-                            .font(.system(size: 10, weight: .bold))
-                        if !bus.lineName.isEmpty {
-                            Text(bus.lineName)
-                                .font(.system(size: 11, weight: .heavy, design: .rounded))
-                                .monospacedDigit()
-                                .lineLimit(1)
+        if isDot {
+            Button(action: onTap) {
+                Circle()
+                    .fill(fill)
+                    .strokeBorder(.white, lineWidth: 1.5)
+                    .frame(width: 13, height: 13)
+                    .shadow(color: .black.opacity(0.28), radius: 1.5, y: 0.5)
+                    .padding(8)
+                    .contentShape(.circle)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(accessibilityText)
+            .accessibilityHint("Focuses this bus on the map")
+        } else {
+            Button(action: onTap) {
+                VStack(spacing: 2) {
+                    ZStack {
+                        if shouldPulse {
+                            Capsule()
+                                .fill(fill.opacity(pulse ? 0.0 : 0.28))
+                                .frame(width: badgeWidth + (pulse ? 14 : 4), height: badgeHeight + (pulse ? 14 : 4))
                         }
+                        if let heading = bus.heading {
+                            let relative = heading - scene.cameraHeading
+                            let rad = relative * .pi / 180
+                            Image(systemName: "arrowtriangle.up.fill")
+                                .font(.system(size: 9, weight: .bold))
+                                .foregroundStyle(fill)
+                                .shadow(color: .white, radius: 0.75)
+                                .rotationEffect(.degrees(relative))
+                                .offset(x: sin(rad) * rx, y: -cos(rad) * ry)
+                        }
+                        HStack(spacing: 3) {
+                            Image(systemName: "bus.fill")
+                                .font(.system(size: 10, weight: .bold))
+                            if !bus.lineName.isEmpty {
+                                Text(bus.lineName)
+                                    .font(.system(size: 11, weight: .heavy, design: .rounded))
+                                    .monospacedDigit()
+                                    .lineLimit(1)
+                            }
+                        }
+                        .foregroundStyle(onFill)
+                        .frame(width: badgeWidth, height: badgeHeight)
+                        .background(fill, in: .capsule)
+                        .overlay(Capsule().strokeBorder(highlighted ? Theme.tint : .white, lineWidth: highlighted ? 2.5 : 1.5))
+                        .shadow(color: .black.opacity(0.28), radius: 2.5, y: 1)
                     }
-                    .foregroundStyle(onFill)
-                    .frame(width: badgeWidth, height: badgeHeight)
-                    .background(fill, in: .capsule)
-                    .overlay(Capsule().strokeBorder(highlighted ? Theme.tint : .white, lineWidth: highlighted ? 2.5 : 1.5))
-                    .shadow(color: .black.opacity(0.28), radius: 2.5, y: 1)
-                }
-                .frame(width: badgeWidth + 18, height: badgeHeight + 18)
+                    .frame(width: badgeWidth + 18, height: badgeHeight + 18)
 
-                // Constant height slot underneath the badge so ETA appearing/disappearing never shifts
-                // the vehicle marker relative to the road polyline.
-                ZStack {
-                    Text("Due")
-                        .font(.caption2.weight(.bold))
-                        .monospacedDigit()
-                        .lineLimit(1)
-                        .fixedSize()
-                        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 1.5)
-                        .hidden()
-                    if let label {
-                        Text(label)
+                    // Constant height slot underneath the badge so ETA appearing/disappearing never shifts
+                    // the vehicle marker relative to the road polyline.
+                    ZStack {
+                        Text("Due")
                             .font(.caption2.weight(.bold))
                             .monospacedDigit()
                             .lineLimit(1)
                             .fixedSize()
                             .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-                            .foregroundStyle(Theme.ink)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 1.5)
-                            .background(Theme.surface, in: .capsule)
-                            .overlay(Capsule().strokeBorder(highlighted ? Theme.tint : Theme.hairline, lineWidth: highlighted ? 1 : 0.5))
-                            .shadow(color: .black.opacity(0.12), radius: 1.5, y: 0.5)
+                            .hidden()
+                        if let label {
+                            Text(label)
+                                .font(.caption2.weight(.bold))
+                                .monospacedDigit()
+                                .lineLimit(1)
+                                .fixedSize()
+                                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                                .foregroundStyle(Theme.ink)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1.5)
+                                .background(Theme.surface, in: .capsule)
+                                .overlay(Capsule().strokeBorder(highlighted ? Theme.tint : Theme.hairline, lineWidth: highlighted ? 1 : 0.5))
+                                .shadow(color: .black.opacity(0.12), radius: 1.5, y: 0.5)
+                        }
                     }
+                    .offset(y: -5)
                 }
-                .offset(y: -5)
+                .fixedSize()
+                .contentShape(.rect)
             }
-            .fixedSize()
-            .contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-        .onAppear {
-            guard shouldPulse else { return }
-            withAnimation(.easeOut(duration: 2.2).repeatForever(autoreverses: false)) {
-                pulse = true
-            }
-        }
-        .onChange(of: shouldPulse) { _, active in
-            if active {
-                pulse = false
+            .buttonStyle(.plain)
+            .onAppear {
+                guard shouldPulse else { return }
                 withAnimation(.easeOut(duration: 2.2).repeatForever(autoreverses: false)) {
                     pulse = true
                 }
-            } else {
-                pulse = false
             }
+            .onChange(of: shouldPulse) { _, active in
+                if active {
+                    pulse = false
+                    withAnimation(.easeOut(duration: 2.2).repeatForever(autoreverses: false)) {
+                        pulse = true
+                    }
+                } else {
+                    pulse = false
+                }
+            }
+            .accessibilityLabel(accessibilityText)
+            .accessibilityHint("Focuses this bus on the map")
         }
-        .accessibilityLabel(accessibilityText)
-        .accessibilityHint("Focuses this bus on the map")
     }
 
     private var accessibilityText: String {
@@ -165,6 +182,10 @@ struct LiveBusMarkersLayer: MapContent {
     var allowAmbientPulse: Bool = false
     /// Planning a route: only the buses still coming to its stop.
     var onlyComing = false
+    /// The whole route is in view, where buses a stop apart sit on top of each other: yours (and
+    /// one you've tapped) is named with when it's due, the others are dots. The page's times say
+    /// the rest.
+    var isWholeRoute = false
     var scene: MapScene
     var onSelectBus: (BusRenderState.Bus) -> Void
 
@@ -178,6 +199,7 @@ struct LiveBusMarkersLayer: MapContent {
                     label: bus.dueAtStop.map { Self.label(due: $0, now: render.labelNow) },
                     isYours: bus.id == yours,
                     isSelected: bus.id == selected,
+                    isDot: isWholeRoute && yours != nil && bus.id != yours && bus.id != selected,
                     allowAmbientPulse: pulseBuses,
                     scene: scene,
                     onTap: { onSelectBus(bus) }

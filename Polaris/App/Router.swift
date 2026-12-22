@@ -378,6 +378,8 @@ final class MapScene {
 
     /// What a route's page last put in view: all of it, or the leg picked out.
     private var routeFrame: [Coordinate]?
+    /// A stop's departures are open: close enough in for every bus to say when it's due.
+    private(set) var isAtStop = false
     /// Whether that view has room for the bus you're waiting for: not when a train or a walk is picked out.
     private var holdsBus = false
 
@@ -406,8 +408,9 @@ final class MapScene {
         // A lone stop has no size of its own: a bus within a mile or so is worth the zoom.
         let limit = max(max(own.width, own.height) * 1.6, 2000 * MKMapPointsPerMeterAtLatitude(bus.latitude))
         guard max(both.width, both.height) <= limit else { return }
+        let atStop = isAtStop
         self.frame(frame.coordinates + [bus], margin: frame.margin)
-        busFrame = frame
+        (busFrame, isAtStop) = (frame, atStop)
     }
 
     /// What's framed on a route's page or its departures, before your bus is added to it.
@@ -428,6 +431,7 @@ final class MapScene {
         if leg.mode == .bus { focusedLeg = leg.id }
         guard let start = leg.start else { return }
         frame([start], margin: 300 * MKMapPointsPerMeterAtLatitude(start.latitude), withBus: leg.mode == .bus)
+        isAtStop = true
     }
 
     /// A stop near you and one line leaving it, live where it's a London bus.
@@ -548,6 +552,7 @@ final class MapScene {
     func frame(_ coordinates: [Coordinate], margin: Double = 250) {
         guard !coordinates.isEmpty else { return }
         followAskedAt = nil
+        isAtStop = false
         lastFrame = (coordinates, margin)
         busFrame = nil
         movedByYou = false
