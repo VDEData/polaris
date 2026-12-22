@@ -1,6 +1,7 @@
 package polaris.engine
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -15,6 +16,8 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import java.net.URI
@@ -116,6 +119,12 @@ data class HttpResponse(val status: Int, val body: ByteArray, val location: Stri
 /** What sends requests: the network on a phone, a recording fake in tests. */
 fun interface HttpTransport {
     suspend fun send(request: HttpRequest): HttpResponse
+
+    /**
+     * Where an answer is read, which for a long one takes longer than a frame: away from the main
+     * thread on a phone, and wherever it was asked for in tests, whose clock stands still meanwhile.
+     */
+    val reading: CoroutineContext get() = EmptyCoroutineContext
 }
 
 /**
@@ -152,6 +161,8 @@ class OkHttpTransport(client: OkHttpClient? = null) : HttpTransport {
         .readTimeout(HTTP.TIMEOUT_MILLIS.toLong(), TimeUnit.MILLISECONDS)
         .writeTimeout(HTTP.TIMEOUT_MILLIS.toLong(), TimeUnit.MILLISECONDS)
         .build()
+
+    override val reading: CoroutineContext get() = Dispatchers.Default
 
     override suspend fun send(request: HttpRequest): HttpResponse {
         var current = request
@@ -245,6 +256,9 @@ class HTTP(
 ) {
     /** "Polaris/0.1.0 (Android transit app; <contact>)". */
     val userAgent: String get() = userAgent(appVersion, contact())
+
+    /** Where to read what [data] returns: see [HttpTransport.reading]. */
+    val reading: CoroutineContext get() = transport.reading
 
     suspend fun data(request: HttpRequest): ByteArray {
         val response = transport.send(request.copy(headers = request.headers + ("User-Agent" to userAgent)))

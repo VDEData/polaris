@@ -133,7 +133,8 @@ class SearchModel(
         val active = providers.filter { statuses[it.id] == ProviderStatus.Loading }
         coroutineScope {
             for (provider in active) {
-                launch {
+                // Reading the answers and folding them together is work enough to drop frames.
+                launch(http.reading) {
                     val result = try {
                         Result.success(provider.journeys(query, deep))
                     } catch (e: CancellationException) {
@@ -145,7 +146,7 @@ class SearchModel(
                 }
             }
             if (checksNetwork) {
-                launch {
+                launch(http.reading) {
                     // Without it the routes still show, just unchecked.
                     val status = networkCache.status(http, tflKey)
                     write(mine) { state -> (if (status == null) state else publish(state.copy(network = status))).copy(checkingNetwork = false) }

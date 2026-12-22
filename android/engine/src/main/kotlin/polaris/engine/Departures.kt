@@ -1,5 +1,6 @@
 package polaris.engine
 
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import java.time.Duration
 import java.time.Instant
@@ -139,18 +140,23 @@ data class NearbyResult(
 class DepartureProvider(private val http: HTTP) {
     suspend fun board(leg: Leg): DepartureBoard {
         val request = boardRequest(leg) ?: throw ProviderError.NoRoutes
-        return parseBoard(http.data(request), leg)
+        val data = http.data(request)
+        return withContext(http.reading) { parseBoard(data, leg) }
     }
 
-    suspend fun nearby(coordinate: Coordinate, now: Instant = Instant.now()): List<NearbyLine> =
-        parseNearby(http.data(nearbyRequest(coordinate, now)), coordinate, now)
+    suspend fun nearby(coordinate: Coordinate, now: Instant = Instant.now()): List<NearbyLine> {
+        val data = http.data(nearbyRequest(coordinate, now))
+        return withContext(http.reading) { parseNearby(data, coordinate, now) }
+    }
 
     suspend fun nearbyWithStops(coordinate: Coordinate, now: Instant = Instant.now()): NearbyResult {
         val data = http.data(nearbyRequest(coordinate, now))
-        return NearbyResult(
-            lines = parseNearby(data, coordinate, now),
-            busStops = parseNearbyStops(data, now),
-        )
+        return withContext(http.reading) {
+            NearbyResult(
+                lines = parseNearby(data, coordinate, now),
+                busStops = parseNearbyStops(data, now),
+            )
+        }
     }
 
     companion object {
