@@ -10,6 +10,8 @@ struct ResultsSheet: View {
     @Environment(MapScene.self) private var scene
     @Environment(LocationService.self) private var location
     @Environment(DepartureStore.self) private var departures
+    @Environment(TripPlanner.self) private var planner
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var model = SearchModel()
     /// Which trip the routes are for, and whether a newer one is waiting to be searched.
@@ -114,6 +116,11 @@ struct ResultsSheet: View {
             if RouteOptions.hasPassed(query.time, now: .now) { query.time = .leaveNow } else { await search(again: true) }
         }
         .task(id: query) { await search() }
+        // The first buses of the routes at the top, once they've settled, while the list is in front.
+        .task(id: LiveCards(routes: ranked.top.map(\.journey.id), isShown: isOnTop && scenePhase == .active && !isAsking)) {
+            guard isOnTop, scenePhase == .active, !isAsking else { return }
+            await planner.followFirstBuses(ranked.top.map(\.journey)) { [settings] in settings.tflKey }
+        }
         // A route opened with Options up (the panel stays beside the list on the open Duo): the
         // time chosen applies, as closing Options would.
         .onChange(of: router.path.count) { old, new in
@@ -161,6 +168,11 @@ struct ResultsSheet: View {
         #endif
     }
 
+    private struct LiveCards: Equatable {
+        var routes: [UUID]
+        var isShown: Bool
+    }
+
     /// Searches from where you are now when the trip starts (or ends) at Current
     /// Location: the fix saved with the trip may be from before you moved.
     private func search(again: Bool = false) async {
@@ -178,7 +190,8 @@ struct ResultsSheet: View {
     }
 
     private func list(_ ranked: JourneyRanker.Ranked, reference: Date?, now: Date) -> some View {
-        let stale = staleness(ranked, now: now)
+        let cards = cards(ranked.top, now: now)
+        let stale = staleness(lead: cards.first?.option.journey, now: now)
         return VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 8) {
                 if isTight { compactTripEditor } else { tripEditor }
@@ -189,10 +202,10 @@ struct ResultsSheet: View {
             if model.alreadyThere { alreadyThereState }
             // The best route first, then what's reported on these lines folded into one row
             // (it opens on a tap), then the rest: the best way is always in the first screenful.
-            if let lead = ranked.top.first { routeCard(lead, isLead: true, now: now) }
+            if let lead = cards.first, let option = ranked.top.first { routeCard(lead, of: option, isLead: true, now: now) }
             let notices = Notices.shown(for: ranked)
             if !notices.isEmpty { NoticeList(notices: notices) }
-            ForEach(ranked.top.dropFirst()) { routeCard($0, isLead: false, now: now) }
+            ForEach(Array(zip(cards, ranked.top).dropFirst()), id: \.1.id) { routeCard($0, of: $1, isLead: false, now: now) }
             appleHintIfQuicker(reference)
             if !ranked.more.isEmpty { moreSection(ranked.more, now: now) }
             if ranked.hidden > 0 { hiddenNote(ranked.hidden, all: ranked.top.isEmpty && ranked.more.isEmpty) }
@@ -206,10 +219,9 @@ struct ResultsSheet: View {
     }
 
     /// Why the list is out of date, once its search is in: never while asking.
-    private func staleness(_ ranked: JourneyRanker.Ranked, now: Date) -> StaleResults.Reason? {
+    /// - Parameter lead: the best card's route as it stands now.
+    private func staleness(lead: Journey?, now: Date) -> StaleResults.Reason? {
         guard !isAsking, !model.alreadyThere else { return nil }
-        // The best card as it leads now: its next departure once its own has gone (`StaleResults.leading`).
-        let lead = ranked.top.first.map { StaleResults.leading($0, in: journeys, now: now).journey }
         return StaleResults.reason(time: query.time, lead: lead, searchedAt: model.searchedAt,
                                    startsHere: query.origin.isCurrentLocation, searchedFrom: searchedFrom,
                                    here: location.last, now: now)
@@ -530,14 +542,46 @@ struct ResultsSheet: View {
     // MARK: Routes
 
     /// One route in its own card, as Maps lists them; the whole card opens the journey.
-    private func routeCard(_ option: RouteOption, isLead: Bool, now: Date) -> some View {
+    /// What a card shows: by its live bus while TfL is following one, or else its own departure, then
+    /// the next it folds in that can still be caught. And the route as planned, for its page to work
+    /// from the same way.
+    private func card(_ option: RouteOption, now: Date) -> Card {
+        let time = run.listed(query).time
+        if let live = planner.live(option.journey, leaving: time, at: now) {
+            return Card(option: option.moved(to: live), planned: option.journey, isLive: true)
+        }
+        let leading = StaleResults.leading(option, in: journeys, now: now)
+        guard leading.journey.id != option.journey.id, let live = planner.live(leading.journey, leaving: time, at: now) else {
+            return Card(option: leading, planned: leading.journey)
+        }
+        return Card(option: leading.moved(to: live), planned: leading.journey, isLive: true)
+    }
+
+    private struct Card {
+        var option: RouteOption
+        var planned: Journey
+        var isLive = false
+    }
+
+    /// The cards at the top. The "+N min" on each was worked out between the times the search found:
+    /// once a live bus has moved one of them, it's worked out again. The order stays.
+    private func cards(_ options: [RouteOption], now: Date) -> [Card] {
+        let cards = options.map { card($0, now: now) }
+        guard cards.contains(where: \.isLive), !query.time.isArriveBy else { return cards }
+        let moved = RouteOption.compared(cards.map(\.option))
+        return zip(cards, moved).map { card, option in
+            var card = card
+            card.option = option
+            return card
+        }
+    }
+
+    private func routeCard(_ card: Card, of option: RouteOption, isLead: Bool, now: Date) -> some View {
         // The trip these routes were searched for, which the trip above can run ahead of while a
         // new search waits to start (`RouteSearchRun.listed`).
         let listed = run.listed(query)
-        // Its own departure gone, the card leads with the next it folds in that can still be
-        // caught. Worked out here, inside the row, so the row keeps its place on the list.
-        let shown = StaleResults.leading(option, in: journeys, now: now)
-        return NavigationLink(value: Page.journey(shown.journey, listed)) {
+        let shown = card.option
+        return NavigationLink(value: Page.journey(card.planned, listed)) {
             VStack(alignment: .leading, spacing: 0) {
                 RouteRow(option: shown, isLead: isLead, now: now)
                 if isLead, showsLeadBoard, let ride = shown.journey.transitLegs.first {
@@ -595,7 +639,7 @@ struct ResultsSheet: View {
             .buttonStyle(.borderless)
             .tint(Theme.tint)
             if showMore {
-                ForEach(more) { routeCard($0, isLead: false, now: now) }
+                ForEach(more) { routeCard(card($0, now: now), of: $0, isLead: false, now: now) }
             }
         }
     }

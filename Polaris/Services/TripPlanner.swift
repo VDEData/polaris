@@ -61,6 +61,36 @@ final class TripPlanner {
     /// evening keeps its timetable, whatever is going past the stop at lunchtime.
     static func isSoon(_ ride: Leg, at now: Date) -> Bool { ride.departure < now.addingTimeInterval(RideTimes.ahead) }
 
+    // MARK: In the list of routes
+
+    /// A route on the list, by TfL's live buses: when to leave and when it gets there as its own page
+    /// will say. Nil where its first ride isn't a bus TfL is following, and the search's times stand.
+    func live(_ journey: Journey, leaving time: TimeMode, at now: Date) -> Journey? {
+        guard !journey.isBlocked, let ride = journey.transitLegs.first, liveState(ride, at: now) == .live else { return nil }
+        let plan = plan(journey, leaving: time, at: now)
+        guard !plan.hasPassed, plan.service(ride)?.isTracked == true else { return nil }
+        var live = plan.journey
+        if let index = live.legs.firstIndex(where: { $0.id == ride.id }) { live.legs[index].isRealtime = true }
+        return live
+    }
+
+    /// Keeps the first buses of the routes on the list up to date, in one request each half minute.
+    func followFirstBuses(_ journeys: [Journey], appKey: @escaping @MainActor () -> String?) async {
+        await keepLive(appKey: appKey) { [self] in firstBuses(journeys, at: clock()) }
+    }
+
+    /// Every line you could take on the best route, as its page will ask for; on the others the
+    /// planned line alone, as each new line takes two more requests to find its stops.
+    func firstBuses(_ journeys: [Journey], at now: Date) -> [BusWatch] {
+        var watches: [BusWatch] = []
+        for (index, journey) in journeys.enumerated() {
+            guard let ride = journey.transitLegs.first, Self.isSoon(ride, at: now), var watch = watch(ride) else { continue }
+            if index > 0 { watch.alternatives = [] }
+            if !watches.contains(where: { $0.samePrimary(as: watch) }) { watches.append(watch) }
+        }
+        return watches
+    }
+
     // MARK: Picking
 
     /// Takes the departure you tapped. Tapping the one it would have picked anyway hands the
@@ -90,7 +120,7 @@ final class TripPlanner {
     /// - Parameter showing: the ride whose departures are open, kept up instead of the next one's.
     func follow(_ journey: Journey, leaving time: TimeMode, showing ride: Leg? = nil, appKey: @escaping @MainActor () -> String?) async {
         async let boards: Void = keepBoards(journey, leaving: time, showing: ride)
-        async let live: Void = keepLive(journey, appKey: appKey)
+        async let live: Void = keepLive(appKey: appKey) { [self] in watches(journey, at: clock()) }
         async let walk: Void = keepWalk(journey)
         _ = await (boards, live, walk)
     }
@@ -121,11 +151,11 @@ final class TripPlanner {
     /// Within this of leaving, a ride's departures are asked for again each minute.
     static let nearBy: TimeInterval = 45 * 60
 
-    private func keepLive(_ journey: Journey, appKey: @escaping @MainActor () -> String?) async {
+    private func keepLive(appKey: @escaping @MainActor () -> String?, watching: @MainActor () -> [BusWatch]) async {
         var asked: [BusWatch] = []
         var askedAt = Date.distantPast
         while !Task.isCancelled {
-            let watches = watches(journey, at: clock())
+            let watches = watching()
             // Again each half minute, or as soon as the departures name another line you could take.
             if !watches.isEmpty, watches != asked || clock().timeIntervalSince(askedAt) >= TfLBusFeed.refreshEvery {
                 asked = watches

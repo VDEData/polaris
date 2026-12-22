@@ -164,6 +164,28 @@ enum StaleResults {
     }
 }
 
+extension RouteOption {
+    /// The same card with its route at its live times.
+    func moved(to live: Journey) -> RouteOption {
+        var option = self
+        option.journey = live
+        option.otherDepartures = otherDepartures.filter { $0 > live.departure }
+        return option
+    }
+
+    /// Each card's "+N min" against the soonest there as the cards now stand, between the clock times
+    /// they show. The order of the list doesn't change under your finger.
+    static func compared(_ options: [RouteOption]) -> [RouteOption] {
+        guard let soonest = options.filter({ !$0.journey.isBlocked }).map(\.journey.arrival).min() else { return options }
+        return options.map { option in
+            guard !option.journey.isBlocked else { return option }
+            var option = option
+            option.minutesLater = max(0, JourneyRanker.minute(option.journey.arrival) - JourneyRanker.minute(soonest))
+            return option
+        }
+    }
+}
+
 #if DEBUG
 /// Launch flags for checking honest times on screen, with `-demo -demoDisrupted` (canned routes,
 /// nothing fetched).
