@@ -24,7 +24,7 @@ import java.time.temporal.ChronoUnit
 import kotlin.math.roundToInt
 
 /**
- * `--es demo bus [--es demoBus live|two|none|down|lost]`: a canned bus trip, King's Cross to
+ * `--es demo bus [--es demoBus live|two|none|down|lost|work]`: a canned bus trip, King's Cross to
  * Newington Green, with buses that move (iOS's `BusDemo`). It opens on its routes; the first is the
  * bus. The route, stops and times are made up here and answered in TfL's and Transitous's own
  * shapes, so the real reading, matching and picking runs; nothing is fetched for it.
@@ -33,6 +33,7 @@ import kotlin.math.roundToInt
  * - `none`: TfL answers with no buses, so the timetable stands.
  * - `down`: TfL's live times can't be reached.
  * - `lost`: TfL answers for twenty seconds, then no more: after two minutes the buses stop.
+ * - `work`: TfL has planned work on the bus, in made-up words.
  */
 internal class BusDemo(private val scenario: String) : HttpTransport {
     /** Everything is timed from the launch, so a minute later each bus is a minute nearer. */
@@ -128,6 +129,7 @@ internal class BusDemo(private val scenario: String) : HttpTransport {
                         "departureTime" to london(at(p.leaves)), "arrivalTime" to london(at(p.arrives)), "mode" to json("id" to p.mode),
                         "departurePoint" to json("commonName" to p.from, "platformName" to p.stand), "arrivalPoint" to json("commonName" to p.to), "distance" to p.metres,
                         "path" to json("lineString" to p.path.joinToString(",", "[", "]") { "[${it.latitude},${it.longitude}]" }, "stopPoints" to p.stops.map { json("name" to it) }),
+                        "disruptions" to if (scenario == "work" && p.mode == "bus") listOf(json("category" to "PlannedWork", "type" to "lineInfo", "description" to WORK)) else null,
                         "routeOptions" to p.line?.let { line ->
                             (listOf(Triple(line, p.lineId, p.headsign)) + p.others.map { Triple(it.first, it.first, it.second) }).map { (name, id, to) ->
                                 json("name" to name, "directions" to listOf(to), "lineIdentifier" to json("id" to id, "name" to name))
@@ -229,6 +231,7 @@ internal class BusDemo(private val scenario: String) : HttpTransport {
         private val HACKNEY = Coordinate(51.5471, -0.0563)
         private val KINGS_CROSS = Coordinate(51.5303, -0.1233)
         private val HIGHBURY = Coordinate(51.5460, -0.1040)
+        const val WORK = "ESSEX ROAD: Closed for gas main works. Route 73 is on diversion and misses four stops."
         private val MODES = mapOf("walking" to "WALK", "bus" to "BUS", "tube" to "SUBWAY", "overground" to "SUBURBAN")
         private val LONDON = ZoneId.of("Europe/London")
 
