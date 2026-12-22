@@ -7,6 +7,7 @@ enum Loadable<Value: Sendable>: Sendable {
     case failed(String)
 
     var value: Value? { if case .loaded(let v) = self { v } else { nil } }
+    var isLoading: Bool { if case .loading = self { true } else { false } }
 }
 
 /// Departure boards for the journey on screen, and what's leaving near you.

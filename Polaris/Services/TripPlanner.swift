@@ -66,15 +66,18 @@ final class TripPlanner {
     // MARK: In the list of routes
 
     /// A route on the list, by TfL's live buses: when to leave and when it gets there as its own page
-    /// will say. Nil where its first ride isn't a bus TfL is following, and the search's times stand.
+    /// will say. Or by the departure you chose for it, live or not. Nil otherwise, and the search's
+    /// times stand.
     func live(_ journey: Journey, leaving time: TimeMode, at now: Date) -> Journey? {
-        guard !journey.isBlocked, let ride = journey.transitLegs.first, liveState(ride, at: now) == .live else { return nil }
+        guard !journey.isBlocked, let ride = journey.transitLegs.first else { return nil }
+        let isChosen = picks[ride.id]?.byYou == true
+        guard isChosen || liveState(ride, at: now) == .live else { return nil }
         let plan = plan(journey, leaving: time, at: now)
-        guard !plan.needsAnother, let bus = plan.service(ride), bus.isTracked else { return nil }
+        guard !plan.needsAnother, let service = plan.service(ride), service.isTracked || isChosen else { return nil }
         var live = plan.journey
         if let index = live.legs.firstIndex(where: { $0.id == ride.id }) {
-            live.legs[index] = live.legs[index].taking(bus)
-            live.legs[index].isRealtime = true
+            live.legs[index] = live.legs[index].taking(service)
+            if service.isRealtime { live.legs[index].isRealtime = true }
         }
         return live
     }

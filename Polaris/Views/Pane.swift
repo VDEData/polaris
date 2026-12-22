@@ -215,7 +215,8 @@ struct MapHalf: View {
 
     var body: some View {
         ZStack(alignment: .bottomTrailing) {
-            if let foldX = router.foldX, router.isPane, let panel = router.panel {
+            // Not beside a page that has taken over the pane: that one is modal.
+            if let foldX = router.foldX, router.isPane, router.covers.isEmpty, let panel = router.panel {
                 panel.content
                     .environment(\.paneClose, PaneClose { [router, id = panel.id] in router.close(id) })
                     // Its leading edge 24 pt past the fold, clear of the crease.
@@ -234,6 +235,7 @@ struct MapHalf: View {
             }
         }
         .animation(.snappy, value: router.panel?.id)
+        .animation(.snappy, value: router.covers.isEmpty)
     }
 }
 

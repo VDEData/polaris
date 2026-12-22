@@ -215,7 +215,7 @@ struct MapCanvas: View {
         .onChange(of: router.inTablePose) {
             if let trip = router.trip { updateCamera(for: trip) }
         }
-        .background { TripCamera(trip: router.trip, scene: scene) }
+        .background { TripCamera(trip: router.trip, render: buses.render, scene: scene) }
         }
     }
 
@@ -634,6 +634,7 @@ struct TripBusMarkersLayer: MapContent {
 /// changes with every fix, so that the map's own body doesn't have to.
 struct TripCamera: View {
     var trip: LiveTrip?
+    var render: BusRenderState
     var scene: MapScene
 
     private struct Key: Equatable {
@@ -647,7 +648,21 @@ struct TripCamera: View {
             underground: trip.map { $0.phase == .riding && $0.trustedPosition == nil } ?? false)
     }
 
+    /// The bus you're at the stop for, and how near it's got.
+    private struct Coming: Equatable {
+        var bus: String
+        var step: Int
+    }
+
+    private var coming: (key: Coming, at: Coordinate)? {
+        guard let trip, trip.phase == .waiting, let stop = trip.leg.start, let id = trip.markedBusID,
+              let bus = render.buses.first(where: { $0.id == id }),
+              let step = MapScene.step(away: bus.coordinate.distance(to: stop)) else { return nil }
+        return (Coming(bus: id, step: step), bus.coordinate)
+    }
+
     var body: some View {
+        let coming = coming
         Color.clear
             // Go starts before the first fix more often than not; pick you up when it comes.
             .onChange(of: trip?.position != nil) { _, located in
@@ -658,6 +673,9 @@ struct TripCamera: View {
             // estimate), and arriving frames the destination.
             .onChange(of: key) {
                 if let trip { scene.follow(trip: trip) }
+            }
+            .onChange(of: coming?.key, initial: true) {
+                if let trip { scene.keepInView(comingBus: coming?.at, for: trip) }
             }
             .accessibilityHidden(true)
     }
@@ -727,8 +745,8 @@ struct JourneyLines: MapContent {
     }
 }
 
-/// Where you board and get off, labelled like an atlas, and the destination's star.
-/// Outside Go, bus boarding and alighting stops are tappable so pressing one opens live buses there.
+/// Where you board and get off, each a ring in its line's colour as on the page, labelled like an
+/// atlas, and the destination's star. Outside Go a bus's stops are tappable, to open live buses there.
 struct JourneyStops: MapContent {
     var journey: Journey
     var destination: Place
@@ -746,52 +764,11 @@ struct JourneyStops: MapContent {
     var body: some MapContent {
         ForEach(journey.transitLegs) { leg in
             if let start = leg.start {
-                if leg.mode == .bus, !inTrip {
-                    let isResolving = resolvingKey == Self.stopKey(leg: leg, isBoarding: true)
-                    let isUnnamed = unnamed.map { $0.distance(to: start) < 150 } ?? false
-                    Annotation(isUnnamed ? "" : StopName.short(leg.fromName), coordinate: start.clLocation) {
-                        Button { onTapBusStop(leg, start, leg.fromName, true) } label: {
-                            Image(systemName: "bus.fill")
-                                .font(.system(size: 10, weight: .bold))
-                                .foregroundStyle(.white)
-                                .frame(width: 22, height: 22)
-                                .background(Theme.line(leg.lineColor), in: .circle)
-                                .overlay(Circle().strokeBorder(isResolving ? Theme.tint : .white, lineWidth: isResolving ? 3 : 2))
-                                .shadow(color: .black.opacity(0.28), radius: 2, y: 1)
-                                .scaleEffect(isResolving ? 1.15 : 1)
-                                .padding(6)
-                                .contentShape(.circle)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("\(leg.fromName), bus \(leg.line ?? "")")
-                        .accessibilityHint("Shows live buses moving towards this stop")
-                    }
-                } else {
-                    Annotation(StopName.short(leg.fromName), coordinate: start.clLocation) { StopDot(color: leg.lineColor) }
-                }
+                let isUnnamed = unnamed.map { $0.distance(to: start) < 150 } ?? false
+                stop(leg, at: start, name: leg.fromName, isBoarding: true, isNamed: !isUnnamed)
             }
-            if let end = leg.end {
-                if leg.mode == .bus, !inTrip {
-                    let isResolving = resolvingKey == Self.stopKey(leg: leg, isBoarding: false)
-                    Annotation(StopName.short(leg.toName), coordinate: end.clLocation) {
-                        Button { onTapBusStop(leg, end, leg.toName, false) } label: {
-                            StopDot(color: leg.lineColor)
-                                .overlay {
-                                    if isResolving {
-                                        Circle().stroke(Theme.tint, lineWidth: 2.5).frame(width: 19, height: 19)
-                                    }
-                                }
-                                .padding(10)
-                                .contentShape(.circle)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("\(leg.toName), bus stop")
-                        .accessibilityHint("Shows live buses at this stop")
-                    }
-                } else {
-                    Annotation(StopName.short(leg.toName), coordinate: end.clLocation) { StopDot(color: leg.lineColor) }
-                }
-            }
+            // Getting off at the destination itself, the star is there.
+            if let end = leg.end, leg.id != journey.legs.last?.id { stop(leg, at: end, name: leg.toName, isBoarding: false) }
         }
         if let start = journey.legs.first?.start, !journey.legs.isEmpty {
             Annotation("", coordinate: start.clLocation) {
@@ -801,6 +778,28 @@ struct JourneyStops: MapContent {
         Annotation(destination.name, coordinate: (journey.legs.last?.end ?? destination.coordinate).clLocation) {
             FractalStar(size: 30)
                 .background(Circle().fill(Theme.surface).frame(width: 22, height: 22))
+        }
+    }
+
+    @MapContentBuilder private func stop(_ leg: Leg, at point: Coordinate, name: String, isBoarding: Bool, isNamed: Bool = true) -> some MapContent {
+        Annotation(isNamed || inTrip ? StopName.short(name) : "", coordinate: point.clLocation) {
+            if leg.mode == .bus, !inTrip {
+                Button { onTapBusStop(leg, point, name, isBoarding) } label: {
+                    StopDot(color: leg.lineColor)
+                        .overlay {
+                            if resolvingKey == Self.stopKey(leg: leg, isBoarding: isBoarding) {
+                                Circle().stroke(Theme.tint, lineWidth: 2.5).frame(width: 19, height: 19)
+                            }
+                        }
+                        .padding(15)
+                        .contentShape(.circle)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(isBoarding ? "\(name), bus \(leg.line ?? "")" : "\(name), bus stop")
+                .accessibilityHint(isBoarding ? "Shows live buses moving towards this stop" : "Shows live buses at this stop")
+            } else {
+                StopDot(color: leg.lineColor)
+            }
         }
     }
 }

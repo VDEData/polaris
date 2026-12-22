@@ -53,7 +53,14 @@ struct ResultsSheet: View {
         // The route that led this trip's last search a few minutes ago keeps the lead while it's
         // still about as good, so the top pick doesn't swap on a small change.
         return JourneyRanker.rank(journeys, arriveBy: query.time.isArriveBy, sort: settings.sortOrder, filter: settings.routeFilter,
-                                  keeping: SearchModel.lastLead(for: query, sort: settings.sortOrder))
+                                  keeping: SearchModel.lastLead(for: query, sort: settings.sortOrder), asOf: startsFrom)
+    }
+
+    /// The soonest you could set off on this list's routes: when it was found, or the later time asked for.
+    private var startsFrom: Date? {
+        guard let found = model.searchedAt else { return nil }
+        if case .departAt(let asked) = run.listed(query).time { return max(found, asked) }
+        return found
     }
 
     init(query: JourneyQuery) {
@@ -203,10 +210,10 @@ struct ResultsSheet: View {
             if model.alreadyThere { alreadyThereState }
             // The best route first, then what's reported on these lines folded into one row
             // (it opens on a tap), then the rest: the best way is always in the first screenful.
-            if let lead = cards.first, let option = ranked.top.first { routeCard(lead, of: option, isLead: true, now: now) }
+            if let lead = cards.first { routeCard(lead, isLead: true, now: now) }
             let notices = Notices.shown(for: ranked)
             if !notices.isEmpty { NoticeList(notices: notices) }
-            ForEach(Array(zip(cards, ranked.top).dropFirst()), id: \.1.id) { routeCard($0, of: $1, isLead: false, now: now) }
+            ForEach(Array(zip(cards, ranked.top).dropFirst()), id: \.1.id) { routeCard($0.0, isLead: false, now: now) }
             appleHintIfQuicker(reference)
             if !ranked.more.isEmpty { moreSection(ranked.more, now: now) }
             if ranked.hidden > 0 { hiddenNote(ranked.hidden, all: ranked.top.isEmpty && ranked.more.isEmpty) }
@@ -524,15 +531,27 @@ struct ResultsSheet: View {
     /// The best route only: one board as it is shown, kept a minute (`DepartureStore`).
     private var showsLeadBoard: Bool { router.foldY != nil && !router.inTablePose && router.detent == .large }
 
-    /// - Parameter rides: the first rides of all the card's departures. Once the clock moves the
-    ///   card on, the board loaded when it appeared is pointed at the new train
-    ///   (`StaleResults.boardState`): nothing more is fetched.
-    private func leadBoard(_ ride: Leg, rides: [Leg], reach: Reach, notRunningShown: Bool) -> some View {
-        DepartureStrip(leg: ride, state: StaleResults.boardState(for: ride, among: rides, lookup: departures.board),
-                       reach: reach, linksToBoard: false, notRunningShown: notRunningShown)
-            .padding(.horizontal, 16)
-            .padding(.bottom, 14)
-            .task { await departures.load(ride) }
+    /// The control its own page has: a tap takes another, and the card goes with it.
+    @ViewBuilder private func leadBoard(_ card: Card, of listed: JourneyQuery, now: Date) -> some View {
+        if let ride = card.planned.transitLegs.first, !card.planned.isBlocked {
+            let plan = planner.plan(card.planned, leaving: listed.time, at: now, comparing: true)
+            VStack(spacing: 0) {
+                if let board = plan.board(ride), !board.departures.isEmpty {
+                    DeparturePicker(board: board, ride: ride, ready: plan.ready[ride.id] ?? now, now: now,
+                                    differences: plan.differences[ride.id],
+                                    isShared: !(ride.alternativeLines ?? []).isEmpty) { departure in
+                        planner.take(departure, for: ride, of: card.planned, leaving: listed.time)
+                    } onAll: {
+                        router.path += [.journey(card.planned, listed), .board(ride, of: card.planned, leaving: listed.time)]
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 14)
+                } else if departures.board(ride)?.isLoading ?? true {
+                    DeparturePickerWaiting().padding(.horizontal, 16).padding(.bottom, 14)
+                }
+            }
+            .task(id: ride.id) { await departures.load(ride) }
+        }
     }
 
     /// The quickest on the list, which Apple's estimate has to beat to be worth a line.
@@ -577,23 +596,18 @@ struct ResultsSheet: View {
         }
     }
 
-    private func routeCard(_ card: Card, of option: RouteOption, isLead: Bool, now: Date) -> some View {
+    private func routeCard(_ card: Card, isLead: Bool, now: Date) -> some View {
         // The trip these routes were searched for, which the trip above can run ahead of while a
         // new search waits to start (`RouteSearchRun.listed`).
         let listed = run.listed(query)
-        let shown = card.option
-        return NavigationLink(value: Page.journey(card.planned, listed)) {
-            VStack(alignment: .leading, spacing: 0) {
-                RouteRow(option: shown, isLead: isLead, now: now)
-                if isLead, showsLeadBoard, let ride = shown.journey.transitLegs.first {
-                    leadBoard(ride, rides: StaleResults.folded(option, in: journeys).compactMap(\.transitLegs.first),
-                              reach: Reach.forRide(ride, of: shown.journey, leaving: listed.time),
-                              notRunningShown: shown.journey.notRunning != nil)
-                }
+        return VStack(alignment: .leading, spacing: 0) {
+            NavigationLink(value: Page.journey(card.planned, listed)) {
+                RouteRow(option: card.option, isLead: isLead, now: now, hasDepartures: isLead && showsLeadBoard)
             }
-            .surface()
+            .buttonStyle(.plain)
+            if isLead, showsLeadBoard { leadBoard(card, of: listed, now: now) }
         }
-        .buttonStyle(.plain)
+        .surface()
     }
 
     @ViewBuilder private func appleHintIfQuicker(_ reference: Date?) -> some View {
@@ -640,7 +654,7 @@ struct ResultsSheet: View {
             .buttonStyle(.borderless)
             .tint(Theme.tint)
             if showMore {
-                ForEach(more) { routeCard(card($0, now: now), of: $0, isLead: false, now: now) }
+                ForEach(more) { routeCard(card($0, now: now), isLead: false, now: now) }
             }
         }
     }
@@ -826,6 +840,8 @@ struct RouteRow: View {
     var isLead: Bool
     /// The clock the card is read against: what's gone and what "leave" says.
     var now: Date = .now
+    /// Its departures are under it, to take one of: no need to list them too.
+    var hasDepartures = false
     @Environment(\.dynamicTypeSize) private var typeSize
 
     private var journey: Journey { option.journey }
@@ -931,7 +947,7 @@ struct RouteRow: View {
                 }
             }
 
-            if !laterDepartures.isEmpty {
+            if !laterDepartures.isEmpty, !hasDepartures {
                 Text("Or leave at \(laterDepartures.prefix(3).map(\.clock).formatted(.list(type: .or)))")
                     .font(.footnote)
                     .foregroundStyle(.secondary)

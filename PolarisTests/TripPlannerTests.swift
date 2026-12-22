@@ -254,6 +254,23 @@ struct TripPlannerTests {
         #expect(planner.live(Plan.bus(leaves: 90), leaving: .leaveNow, at: clock.now) == nil)
     }
 
+    /// The one you chose stays yours on the list, whether or not anything is following it.
+    @Test func aCardGoesByTheTrainYouChose() async throws {
+        let clock = Clock()
+        let journey = Plan.bus()
+        let ride = journey.legs[1]
+        let trains = [Plan.departure("a", at: 10), Plan.departure("b", at: 16)]
+        let (planner, store) = planner(trains, clock: clock, planned: "a")
+        await store.load(ride)
+        #expect(planner.live(journey, leaving: .leaveNow, at: clock.now) == nil)
+        planner.take(trains[1], for: ride, of: journey, leaving: .leaveNow)
+        let card = try #require(planner.live(journey, leaving: .leaveNow, at: clock.now))
+        #expect(card.arrival == planner.plan(journey, leaving: .leaveNow, at: clock.now).journey.arrival)
+        #expect(card.legs[1].departure == trains[1].expected)
+        planner.take(trains[0], for: ride, of: journey, leaving: .leaveNow)
+        #expect(planner.live(journey, leaving: .leaveNow, at: clock.now) == nil, "its own again: the search's times")
+    }
+
     /// The best route follows every line you could take, the rest their own alone: each new line is
     /// two more requests.
     @Test func theListAsksForNoMoreThanItNeeds() {

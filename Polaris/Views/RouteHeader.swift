@@ -32,13 +32,13 @@ struct RouteHeader: View {
                 Text("Not running").font(.title2.weight(.bold)).foregroundStyle(Theme.warning)
                 Text(notRunning).font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             } else {
-                Text(plan.cancelled.map { "\($0.scheduled.clock) cancelled" } ?? JourneySheet.leaveText(plan.journey, now: now))
+                Text(title)
                     .font(.title2.weight(.bold))
                     .monospacedDigit()
                     .contentTransition(.numericText(countsDown: true))
-                    .foregroundStyle(plan.cancelled != nil ? AnyShapeStyle(Theme.warning) : plan.hasPassed ? AnyShapeStyle(.secondary) : AnyShapeStyle(Theme.ink))
+                    .foregroundStyle(plan.cancelled != nil ? AnyShapeStyle(Theme.warning) : plan.needsAnother ? AnyShapeStyle(.secondary) : AnyShapeStyle(Theme.ink))
                     .fixedSize(horizontal: false, vertical: true)
-                Text(facts)
+                facts
                     .font(.subheadline)
                     .monospacedDigit()
                     .contentTransition(.numericText())
@@ -50,14 +50,46 @@ struct RouteHeader: View {
         .accessibilityElement(children: .combine)
     }
 
-    /// "Arrive 08:47 · 27 min · £3.10". For one that has gone, what Go does about it.
-    private var facts: AttributedString {
-        if plan.hasPassed { return AttributedString("Go finds the next one") }
-        var arrive = AttributedString("Arrive \(plan.journey.arrival.clock)")
+    /// When to leave, or why this one can't be taken.
+    private var title: String {
+        if let off = plan.cancelled { return "\(off.scheduled.clock) cancelled" }
+        if let missed = plan.missed { return missed.hasGone(at: now) ? "The \(missed.expected.clock) has gone" : "Too late for the \(missed.expected.clock)" }
+        return JourneySheet.leaveText(plan.journey, now: now)
+    }
+
+    /// "Arrive 08:47 · 27 min · £3.10", with the changes and the walking where there's room. For one
+    /// that can't be taken, what Go does about it.
+    @ViewBuilder private var facts: some View {
+        if plan.needsAnother {
+            Text("Go finds another way")
+        } else if typeSize.isAccessibilitySize {
+            Text(line(with: []))
+        } else {
+            ViewThatFits(in: .horizontal) {
+                Text(line(with: [changes, walking])).lineLimit(1)
+                Text(line(with: [changes])).lineLimit(1)
+                Text(line(with: []))
+            }
+        }
+    }
+
+    private func line(with more: [String?]) -> AttributedString {
+        // Past what a later ride's departures cover, it's about then.
+        var arrive = AttributedString("Arrive \(plan.isGuess ? "about " : "")\(plan.journey.arrival.clock)")
         arrive.foregroundColor = Theme.ink
         arrive.font = .subheadline.weight(.semibold)
-        let rest = [plan.journey.duration.minutesText, plan.journey.fare].compactMap { $0 }.joined(separator: " · ")
+        let rest = ([plan.journey.duration.minutesText] + more + [plan.journey.fare]).compactMap { $0 }.joined(separator: " · ")
         return arrive + AttributedString(" · \(rest)")
+    }
+
+    private var changes: String? {
+        let count = plan.journey.transitLegs.count - 1
+        return count > 0 ? "\(count) change\(count == 1 ? "" : "s")" : nil
+    }
+
+    private var walking: String? {
+        let walk = plan.journey.legs.filter { !$0.mode.isTransit }.reduce(0) { $0 + $1.duration }
+        return walk >= 60 && !plan.journey.isWalkOnly ? "\(walk.minutesText) walk" : nil
     }
 
     private func go(fills: Bool) -> some View {

@@ -767,6 +767,7 @@ struct StopSheet: View {
                         approachRow(approach)
                     }
                     .buttonStyle(.plain)
+                    .accessibilityAddTraits(store.selectedVehicleID == approach.arrival.vehicleID ? .isSelected : [])
                     .accessibilityHint("Shows this bus moving on the map")
                 }
             }

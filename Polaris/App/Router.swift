@@ -494,12 +494,14 @@ final class MapScene {
         followAskedAt = .now
         followRetries = 0
         followUsesHeading = followsHeading
+        movedByYou = false
         applyFollow(near: near)
     }
 
     /// Unified trip-aware camera policy used across Go start, resume, sheet reappear, and step/phase
     /// transitions: walking follows heading, riding/waiting stays north-up (or frames your estimated
-    /// dot + alighting stop underground), and arriving frames the destination.
+    /// dot + alighting stop underground), waiting for a live bus keeps it in view, and arriving
+    /// frames the destination.
     func follow(trip: LiveTrip) {
         if trip.abandoned || trip.phase == .arrived {
             frame([trip.leg.end ?? trip.query.destination.coordinate], margin: 220)
@@ -515,11 +517,35 @@ final class MapScene {
             } else {
                 follow(near: trip.leg.start, followsHeading: false)
             }
-        case .waiting, .changing, .upcoming:
+        case .waiting:
+            if let comingBus, let stop = trip.leg.start {
+                frame([stop, comingBus], metres: 120)
+            } else {
+                follow(near: trip.leg.start, followsHeading: false)
+            }
+        case .changing, .upcoming:
             follow(near: trip.leg.start, followsHeading: false)
         case .walking:
             follow(near: trip.leg.start, followsHeading: true)
         }
+    }
+
+    /// Your bus on its way to the stop you're waiting at, where it was when last framed.
+    @ObservationIgnored private var comingBus: Coordinate?
+
+    /// Waiting at a stop, the map holds you and the bus you're waiting for, and closes in as it
+    /// comes; without one it goes back to you. Moved by you, it stays where you put it.
+    func keepInView(comingBus bus: Coordinate?, for trip: LiveTrip) {
+        guard bus != nil || comingBus != nil else { return }
+        comingBus = bus
+        if trip.phase == .waiting, !movedByYou { follow(trip: trip) }
+    }
+
+    /// How far off a bus is, in steps that halve: the map closes in once a step, not with every
+    /// move it makes. Nil too far off to be worth leaving your street for.
+    nonisolated static func step(away metres: Double) -> Int? {
+        guard metres <= 3_200 else { return nil }
+        return Int(log2(max(metres, 200) / 200).rounded(.up))
     }
 
     /// Re-follows when the map dropped it within moments of being asked, which
@@ -527,6 +553,7 @@ final class MapScene {
     func resumeFollowingIfJustAsked(near: Coordinate?) {
         guard let asked = followAskedAt, Date.now.timeIntervalSince(asked) < 3, followRetries < 4 else { return }
         followRetries += 1
+        movedByYou = false
         applyFollow(near: near)
     }
 

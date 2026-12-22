@@ -29,6 +29,7 @@ struct RouteSteps: View {
             ForEach(Array(journey.legs.enumerated()), id: \.element.id) { index, leg in
                 RouteStep(step: step(index, leg, timed: timed), now: now, inTrip: inTrip, notRunningShown: notRunningShown,
                           onSelect: { select(index, leg) },
+                          onShow: { scene.focus(leg) },
                           onPick: { pick($0, for: leg) },
                           onAll: { showAll(leg) })
             }
@@ -191,6 +192,8 @@ private struct RouteStep: View {
     var inTrip: Bool
     var notRunningShown: Bool
     var onSelect: () -> Void
+    /// On the map, the page left where it is.
+    var onShow: () -> Void
     var onPick: (Departure) -> Void
     var onAll: () -> Void
 
@@ -262,6 +265,7 @@ private struct RouteStep: View {
         if canGuide {
             Button {
                 withAnimation(.snappy) { showDirections.toggle() }
+                if showDirections { onShow() }
             } label: {
                 disclosure(Label(text, systemImage: "figure.walk"), open: showDirections)
             }
@@ -295,7 +299,7 @@ private struct RouteStep: View {
         .font(.subheadline)
         .foregroundStyle(.secondary)
         .frame(minHeight: 28)
-        .contentShape(.rect)
+        .tapRoom(vertical: 8)
     }
 
     // MARK: Rides
@@ -308,12 +312,16 @@ private struct RouteStep: View {
                     service
                 } else {
                     // The change before it has named the station: its line stands at the stop itself.
-                    HStack(alignment: .firstTextBaseline, spacing: 10) {
-                        service
-                        Spacer(minLength: 0)
-                        now(shown: step.state == .current)
-                        Text(step.departure.clock).font(.headline).monospacedDigit()
-                            .foregroundStyle(isLate ? Theme.warning : Theme.ink)
+                    let time = Text(step.departure.clock).font(.headline).monospacedDigit().foregroundStyle(isLate ? Theme.warning : Theme.ink)
+                    if typeSize.isAccessibilitySize {
+                        VStack(alignment: .leading, spacing: 2) { service; time }
+                    } else {
+                        HStack(alignment: .firstTextBaseline, spacing: 10) {
+                            service
+                            Spacer(minLength: 0)
+                            now(shown: step.state == .current)
+                            time
+                        }
                     }
                 }
             }
@@ -353,15 +361,17 @@ private struct RouteStep: View {
     }
 
     private var service: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            // Part of where you go, so it's read with the stop's name.
-            if let standing { Text(standing).fontWeight(.medium).foregroundStyle(Theme.ink) }
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 7) { pills; Text(direction ?? "").lineLimit(1).fixedSize() }
-                VStack(alignment: .leading, spacing: 4) {
-                    pills
-                    if let direction { Text(direction).fixedSize(horizontal: false, vertical: true) }
-                }
+        // Where to stand is part of where you go, so it's read first, straight after the stop's name.
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 7) { stand; pills(wrap: false); Text(direction ?? "").lineLimit(1).fixedSize() }
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 7) { stand; pills(wrap: false) }
+                if let direction { Text(direction).fixedSize(horizontal: false, vertical: true) }
+            }
+            VStack(alignment: .leading, spacing: 5) {
+                stand
+                pills(wrap: true)
+                if let direction { Text(direction).fixedSize(horizontal: false, vertical: true) }
             }
         }
         .font(.subheadline)
@@ -369,9 +379,15 @@ private struct RouteStep: View {
         .accessibilityElement(children: .combine)
     }
 
-    private var pills: some View {
+    @ViewBuilder private var stand: some View {
+        if let standing { Text(standing).fontWeight(.medium).foregroundStyle(Theme.ink) }
+    }
+
+    /// - Parameter wrap: onto more lines, where they don't fit on one.
+    private func pills(wrap: Bool) -> some View {
         let lines = lines
-        return HStack(spacing: 4) {
+        let layout = wrap ? AnyLayout(FlowLayout()) : AnyLayout(HStackLayout(spacing: 4))
+        return layout {
             if let first = lines.first {
                 LinePill(mode: leg.mode, line: first.name, color: first.color).fixedSize()
                 ForEach(lines.dropFirst(), id: \.name) { line in
@@ -388,15 +404,12 @@ private struct RouteStep: View {
     /// Earlier and later ones, and a line about yours.
     @ViewBuilder private var times: some View {
         if let board = step.board, !board.departures.isEmpty {
-            DeparturePicker(board: board, ride: leg, ready: step.ready, now: now, differences: step.differences, onPick: onPick, onAll: onAll)
+            DeparturePicker(board: board, ride: leg, ready: step.ready, now: now, differences: step.differences,
+                            isShared: lines.count > 1, onPick: onPick, onAll: onAll)
         } else {
             switch departures.board(leg) {
             case .loading, nil:
-                // The room the control will take, so nothing below jumps when it's in.
-                RoundedRectangle(cornerRadius: 13).fill(.fill.quaternary).frame(height: 52)
-                    .overlay { ProgressView().controlSize(.small) }
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel("Checking departures")
+                DeparturePickerWaiting()
             case .failed(let reason): quiet(reason)
             case .loaded: quiet("No departure times for this stop")
             }

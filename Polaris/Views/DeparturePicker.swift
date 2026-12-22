@@ -10,12 +10,15 @@ struct DeparturePicker: View {
     var now: Date
     /// What each would do to when you get there.
     var differences: [String: TimeInterval]?
+    /// More than one line serves the ride, so each time says whose it is, whichever are on show.
+    var isShared = false
     var onPick: (Departure) -> Void
     var onAll: () -> Void
 
     @Environment(\.dynamicTypeSize) private var typeSize
-    @ScaledMetric(relativeTo: .subheadline) private var segment = 58
+    @ScaledMetric(relativeTo: .subheadline) private var segment = 62
     @ScaledMetric(relativeTo: .subheadline) private var height = 46
+    @ScaledMetric(relativeTo: .subheadline) private var liveOffset = 9
     @State private var width: CGFloat = 320
     @Namespace private var namespace
 
@@ -26,7 +29,9 @@ struct DeparturePicker: View {
 
     static let inset: CGFloat = 3
     /// The button for them all.
-    static let more: CGFloat = 44
+    static let more: CGFloat = 52
+    /// One or two times don't stretch across the page.
+    private static let widest: CGFloat = 132
 
     var body: some View {
         if typeSize.isAccessibilitySize {
@@ -36,35 +41,44 @@ struct DeparturePicker: View {
         }
     }
 
-    /// Second to the times, and still read at a glance on the control's own grey.
-    private static let quiet = Theme.ink.opacity(0.7)
+    private static let quiet = Theme.quiet
+    /// One you can't take: further back, and still dark enough to read.
+    private static let faint = Theme.ink.opacity(0.62)
 
     // MARK: One control
 
     private var control: some View {
         let shown = DepartureChoices.make(board, for: ride, ready: ready, now: now, differences: differences, room: Self.room(width: width, segment: segment))
-        let mixed = shown.choices.contains { $0.line != nil }
+        let mixed = isShared || shown.choices.contains { $0.line != nil }
         return HStack(spacing: 0) {
             ForEach(shown.choices) { choice in
                 button(choice, mixed: mixed)
             }
+            if shown.choices.isEmpty {
+                Text("No more listed").font(.subheadline).foregroundStyle(Self.quiet).padding(.horizontal, 12)
+            }
             // A door, not another time.
             Capsule().fill(Theme.hairline).frame(width: 1, height: 22)
             Button(action: onAll) {
-                Image(systemName: "ellipsis")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Self.quiet)
-                    .frame(width: Self.more - 1)
-                    .frame(maxHeight: .infinity)
-                    .contentShape(.rect)
+                HStack(spacing: 3) {
+                    Text("All").font(.subheadline.weight(.medium))
+                    Image(systemName: "chevron.right").font(.caption2.weight(.bold))
+                }
+                .foregroundStyle(Self.quiet)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .frame(width: Self.more - 1)
+                .frame(maxHeight: .infinity)
+                .contentShape(.rect)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("All departures from \(StopName.short(board?.stopName ?? ride.fromName))")
+            .accessibilityLabel("All departures from \(board?.stopName ?? ride.fromName)")
         }
-        .frame(maxWidth: .infinity, minHeight: mixed ? height + 14 : height)
+        .frame(minHeight: mixed ? height + 14 : height)
         .fixedSize(horizontal: false, vertical: true)
         .padding(Self.inset)
         .background(.fill.tertiary, in: .rect(cornerRadius: 13))
+        .frame(maxWidth: .infinity, alignment: .leading)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .animation(.snappy(duration: 0.25), value: board?.plannedID)
         .sensoryFeedback(.selection, trigger: board?.plannedID)
@@ -78,31 +92,30 @@ struct DeparturePicker: View {
                 if mixed {
                     Text(choice.line ?? LinePill.shortName(ride.line ?? ""))
                         .font(.caption2.weight(.bold))
-                        .foregroundStyle(choice.isYours ? Theme.ink : Self.quiet)
+                        .foregroundStyle(words(choice))
                 }
                 Text(choice.departure.expected.clock)
-                    .font(.subheadline.weight(choice.isYours ? .bold : .medium))
+                    .font(.subheadline.weight(choice.isYours ? .bold : choice.isTooSoon ? .regular : .medium))
                     .monospacedDigit()
                     .strikethrough(choice.isOff)
-                    .foregroundStyle(choice.isOff || choice.departure.isLate ? Theme.warning : Theme.ink)
+                    .foregroundStyle(choice.isOff || choice.departure.isLate && !choice.isTooSoon ? Theme.warning : choice.isTooSoon ? Self.faint : Theme.ink)
                     // On the time it's true of, and hung off it so the times stay in line.
                     .overlay(alignment: .topTrailing) {
                         if choice.departure.isRealtime, !choice.isOff, !choice.isTooSoon {
-                            LiveDot().imageScale(.small).fixedSize().offset(x: 9, y: -2)
+                            LiveDot().imageScale(.small).fixedSize().offset(x: liveOffset, y: -2)
                         }
                     }
                 Text(choice.caption)
                     .font(.caption2.weight(choice.isYours ? .semibold : .medium))
                     .monospacedDigit()
-                    .foregroundStyle(choice.isYours ? Theme.ink : Self.quiet)
+                    .foregroundStyle(words(choice))
             }
             .lineLimit(1)
             .minimumScaleFactor(0.8)
             .padding(.vertical, 5)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .opacity(choice.isTooSoon || choice.isOff ? 0.5 : 1)
+            .frame(maxWidth: Self.widest, maxHeight: .infinity)
             .background {
-                if choice.isYours {
+                if choice.isYours, !choice.isOff {
                     RoundedRectangle(cornerRadius: 10)
                         .fill(Theme.raised)
                         .shadow(color: .black.opacity(0.12), radius: 2, y: 1)
@@ -116,6 +129,10 @@ struct DeparturePicker: View {
         .accessibilityLabel(DepartureChoices.spoken(choice, ride: ride, now: now))
         .accessibilityAddTraits(choice.isYours ? .isSelected : [])
         .accessibilityHint(choice.isYours || choice.isOff ? "" : "Takes this one")
+    }
+
+    private func words(_ choice: DepartureChoices.Choice) -> Color {
+        choice.isYours ? Theme.ink : choice.isTooSoon || choice.isOff ? Self.faint : Self.quiet
     }
 
     // MARK: The largest text
@@ -132,7 +149,7 @@ struct DeparturePicker: View {
                                 .font(.body.weight(choice.isYours ? .bold : .medium))
                                 .monospacedDigit()
                                 .strikethrough(choice.isOff)
-                                .foregroundStyle(choice.isOff || choice.departure.isLate ? Theme.warning : Theme.ink)
+                                .foregroundStyle(choice.isOff || choice.departure.isLate && !choice.isTooSoon ? Theme.warning : choice.isTooSoon ? Self.faint : Theme.ink)
                             Text(choice.caption).font(.subheadline).foregroundStyle(.secondary)
                         }
                         Spacer(minLength: 0)
@@ -140,7 +157,6 @@ struct DeparturePicker: View {
                     }
                     .padding(.vertical, 8)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .opacity(choice.isTooSoon || choice.isOff ? 0.5 : 1)
                     .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
@@ -148,8 +164,10 @@ struct DeparturePicker: View {
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(DepartureChoices.spoken(choice, ride: ride, now: now))
                 .accessibilityAddTraits(choice.isYours ? [.isButton, .isSelected] : .isButton)
+                .accessibilityHint(choice.isYours || choice.isOff ? "" : "Takes this one")
                 Divider()
             }
+            if shown.choices.isEmpty { Text("No more listed").font(.body).foregroundStyle(.secondary).padding(.vertical, 8) }
             Button(action: onAll) {
                 Text("All departures")
                     .font(.body)
@@ -159,5 +177,15 @@ struct DeparturePicker: View {
             }
             .buttonStyle(.plain)
         }
+    }
+}
+
+/// The room the control will take while its times are on the way, so nothing below jumps when they're in.
+struct DeparturePickerWaiting: View {
+    var body: some View {
+        RoundedRectangle(cornerRadius: 13).fill(.fill.quaternary).frame(height: 52)
+            .overlay { ProgressView().controlSize(.small) }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Checking departures")
     }
 }

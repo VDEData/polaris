@@ -128,7 +128,7 @@ struct JourneySheet: View {
             }
         }
         .onAppear {
-            if let trip { scene.follow(trip: trip) } else { scene.showJourney(journey, to: query.destination) }
+            showRoute()
             #if DEBUG
             if Demo.startsTrip || Demo.offline, !didDemo, router.trip == nil {
                 didDemo = true
@@ -146,11 +146,27 @@ struct JourneySheet: View {
             boardLeg = nil
             router.path.append(.board(leg, of: journey, leaving: query.time))
         }
+        // Opened out again, that page is the panel beside the route.
+        .onChange(of: router.isPane) { _, isPane in
+            guard isPane, case .board(let leg, let of, _)? = router.path.last, of.id == journey.id else { return }
+            router.path.removeLast()
+            boardLeg = leg
+        }
+        // The panel closed: the map goes back from that stop to the route.
+        .onChange(of: boardLeg == nil) { _, closed in if closed, trip == nil { showRoute() } }
         // Its own id: Home, still alive under the stack, has its own Settings sheet.
         .paneSheet(isPresented: $showSettings, id: "go-settings") { SettingsView() }
         .paneSheet(item: $alertDraft, id: "journey-alert") { draft in
             NavigationStack { AlertEditor(alert: draft, isNew: true) }
         }
+    }
+
+    private func showRoute() {
+        if let trip { return scene.follow(trip: trip) }
+        scene.showJourney(journey, to: query.destination)
+        // Back from a ride's departures, which put their own stop's buses on the map.
+        let watching = watching(planner.plan(journey, leaving: query.time, at: .now), at: .now)
+        scene.watch(watching.watch, yours: watching.yours)
     }
 
     /// During Go on the Duo's cover, below full height: the column beside the sheet is free.

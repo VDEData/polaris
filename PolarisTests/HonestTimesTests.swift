@@ -271,28 +271,6 @@ struct HonestTimesTests {
         #expect(StaleResults.leading(option, in: closed, now: thu(14, 3)).journey.departure == thu(14, 20))
     }
 
-    @Test func aCardMovedOnBorrowsTheBoardAlreadyLoaded() {
-        let (option, journeys) = foldedCard()
-        let rides = StaleResults.folded(option, in: journeys).compactMap { $0.transitLegs.first }
-        #expect(rides.map(\.departure) == [option.journey.legs[1].departure, journeys[3].legs[1].departure, journeys[2].legs[1].departure])
-        func departure(_ id: String, at time: Date) -> Departure {
-            Departure(id: id, line: "Jubilee", mode: .tube, headsign: "Stratford", stopName: "Station",
-                      stopCoordinate: .init(latitude: 51.5, longitude: -0.1), scheduled: time, expected: time,
-                      isRealtime: true, isCancelled: false)
-        }
-        let board = DepartureBoard(stopName: "Station", departures: rides.enumerated().map { departure("d\($0.offset)", at: $0.element.departure) },
-                                   plannedID: "d1")
-        // Loaded for the 14:12 when the card appeared; the clock then moves it on to the 14:20.
-        let loaded: (Leg) -> Loadable<DepartureBoard>? = { $0.id == rides[1].id ? .loaded(board) : nil }
-        #expect(StaleResults.boardState(for: rides[2], among: rides, lookup: loaded)?.value?.plannedID == "d2")
-        #expect(StaleResults.boardState(for: rides[1], among: rides, lookup: loaded)?.value?.plannedID == "d1", "its own")
-        // One that is still loading or failed gives way to a loaded one; with none, it says so.
-        let loading: (Leg) -> Loadable<DepartureBoard>? = { $0.id == rides[2].id ? .failed("No board") : loaded($0) }
-        #expect(StaleResults.boardState(for: rides[2], among: rides, lookup: loading)?.value?.plannedID == "d2")
-        let none: (Leg) -> Loadable<DepartureBoard>? = { $0.id == rides[2].id ? .loading : nil }
-        if case .loading? = StaleResults.boardState(for: rides[2], among: rides, lookup: none) {} else { Issue.record("not loading") }
-    }
-
     @Test func theBarFollowsTheLeadCardsDepartures() {
         let (option, journeys) = foldedCard()
         let reason = { (now: Date) in
@@ -301,24 +279,6 @@ struct HonestTimesTests {
         }
         #expect(reason(thu(14, 3)) == nil, "the 14:12 can still be caught")
         #expect(reason(thu(14, 25)) == .leadGone(at: thu(14, 20)))
-    }
-
-    @Test func aPromotedCardsBoardIsTheOneLoadedPointedAtItsTrain() {
-        let (option, journeys) = foldedCard()
-        let ride = option.journey.legs[1]
-        func departure(_ id: String, at time: Date) -> Departure {
-            Departure(id: id, line: "Jubilee", mode: .tube, headsign: "Stratford", stopName: "Station",
-                      stopCoordinate: .init(latitude: 51.5, longitude: -0.1), scheduled: time, expected: time,
-                      isRealtime: true, isCancelled: false)
-        }
-        let loaded = DepartureBoard(stopName: "Station", departures: [departure("a", at: ride.departure),
-                                                                     departure("b", at: ride.departure.addingTimeInterval(12 * 60))],
-                                    plannedID: "a")
-        let promoted = StaleResults.leading(option, in: journeys, now: thu(14, 3)).journey.legs[1]
-        #expect(StaleResults.board(loaded, pointedAt: promoted).plannedID == "b")
-        #expect(StaleResults.board(loaded, pointedAt: ride).plannedID == "a")
-        let beyond = journeys[2].legs[1]   // the 14:20's train, past what the board holds
-        #expect(StaleResults.board(loaded, pointedAt: beyond).plannedID == nil)
     }
 
     @Test func theBarShowsOnceTheBestRouteHasLeftSinceTheSearch() {

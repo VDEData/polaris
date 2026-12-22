@@ -247,7 +247,7 @@ struct LiveGuide: View {
             VStack(alignment: .leading, spacing: 1) {
                 switch banner.headline {
                 case .text(let text):
-                    Text(text).font(.subheadline.weight(.semibold)).lineLimit(1)
+                    Text(text).font(.subheadline.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
                 case .countdown(let to):
                     if to > trip.now {
                         Text(timerInterval: trip.now...to, countsDown: true)
@@ -274,7 +274,7 @@ struct LiveGuide: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
             Spacer(minLength: 4)
-            Button("Undo") { trip.undo() }
+            Button { trip.undo() } label: { Text("Undo").tapRoom(horizontal: 12, vertical: 14) }
                 .font(.footnote.weight(.semibold))
                 .buttonStyle(.bordered)
                 .buttonBorderShape(.capsule)
@@ -359,7 +359,7 @@ struct LiveGuide: View {
                 }
                 Spacer(minLength: 4)
                 if trip.canFindFaster {
-                    Button("Try again") { trip.findFaster() }
+                    Button { trip.findFaster() } label: { Text("Try again").tapRoom(horizontal: 12, vertical: 14) }
                         .font(.footnote.weight(.semibold))
                         .buttonStyle(.bordered)
                         .buttonBorderShape(.capsule)
@@ -390,6 +390,8 @@ struct LiveGuide: View {
             Button { trip.take(step) } label: {
                 Label(trip.title(of: step), systemImage: symbol(step))
                     .font(.subheadline.weight(.semibold))
+                    // The tint on its own wash is under 3:1 in daylight.
+                    .foregroundStyle(Theme.ink)
                     .frame(maxWidth: .infinity, minHeight: 32)
             }
             .buttonStyle(.bordered)

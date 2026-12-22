@@ -134,4 +134,10 @@ struct RouterTests {
         #expect(router.goRest == .height(267))
         #expect(router.restHeight == 267)
     }
+
+    /// Waiting, the map closes in on your bus a step at a time, and lets go of one miles off.
+    @Test func theMapClosesInAsYourBusComes() {
+        #expect([3_000, 1_500, 700, 350, 150, 0].map { MapScene.step(away: $0) } == [4, 3, 2, 1, 0, 0])
+        #expect(MapScene.step(away: 5_000) == nil)
+    }
 }
