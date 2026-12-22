@@ -131,7 +131,7 @@ class GoWords(private val r: Resources) {
                     left <= 0 -> r.getString(R.string.go_now)
                     // The last two minutes count down in seconds; before that in minutes, as the boards say it.
                     left < 120 -> "%d:%02d".format(Locale.ROOT, left / 60, left % 60)
-                    left < TripAlerts.FOLLOW_LEAD -> r.getString(R.string.go_minutes, Strip.shownMinutes(now, trip.rideDeparture).toString())
+                    left < TripAlerts.FOLLOW_LEAD -> r.getString(R.string.go_minutes, Strip.minutesLeft(now, trip.rideDeparture).toString())
                     else -> dayAndTime(trip.rideDeparture, now)
                 }
             }

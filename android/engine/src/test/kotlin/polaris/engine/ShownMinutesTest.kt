@@ -35,6 +35,14 @@ class ShownMinutesTest {
         assertEquals(7, message.minutes)
     }
 
+    /** Beside no clock time it's whole minutes left, as the stop's own board has it: the sign, the control and the bus on the map alike. */
+    @Test fun minutesLeftAreWholeOnes() {
+        assertEquals(6, Strip.minutesLeft(iso("12:31:50"), iso("12:38:10")))
+        assertEquals(1, Strip.minutesLeft(iso("12:31:50"), iso("12:33:49")))
+        assertEquals(0, Strip.minutesLeft(iso("12:31:50"), iso("12:32:49")))
+        assertEquals(-1, Strip.minutesLeft(iso("12:31:50"), iso("12:31:49")))
+    }
+
     /** Counts beside a time: "27 min to go" with Arrive 12:54 at 12:26 is 28; "in 3 min, at 12:34" at 12:30 is 4. */
     @Test fun countsBesideAClockTimeUseTheShownMinutes() {
         assertEquals(28, Strip.shownMinutes(iso("12:26:40"), iso("12:54:10")))

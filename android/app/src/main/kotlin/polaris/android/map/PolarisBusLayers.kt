@@ -37,6 +37,7 @@ import polaris.engine.BusStopVisibility
 import polaris.engine.Coordinate
 import polaris.engine.LiveBusStore
 import polaris.engine.distance
+import polaris.engine.Strip
 import java.time.Instant
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -378,7 +379,7 @@ internal object PolarisBusLayers {
             val coord = positions[bus.id] ?: bus.coordinate
             val heading = headingShown(bus)
             val tier = etaTier(coord, heading, stop, degreesPerDp)
-            val etaLabel = if (bus.isDot || !bus.saysDue || minutesCoverYours(bus, shown, positions, degreesPerDp, stop)) "" else formatEtaLabel(context, bus.etaSeconds(now))
+            val etaLabel = if (bus.isDot || !bus.saysDue || minutesCoverYours(bus, shown, positions, degreesPerDp, stop)) "" else formatEtaLabel(context, bus.dueAtBoarding?.let { Strip.minutesLeft(now, it) })
             cache.ensure(style, key) {
                 if (bus.isDot) liveBusDotBitmap(context, colors, bus.isStale)
                 else liveBusPillBitmap(
@@ -610,9 +611,8 @@ internal object PolarisBusLayers {
     }
 
     /** Whole minutes left, as the page and its list count them. */
-    private fun formatEtaLabel(context: Context, seconds: Double?): String {
-        seconds ?: return ""
-        val mins = Math.floorDiv(seconds.toLong(), 60L).toInt()
+    private fun formatEtaLabel(context: Context, mins: Int?): String {
+        mins ?: return ""
         return when {
             mins <= 0 -> context.getString(R.string.bus_stop_due)
             mins <= 59 -> context.getString(R.string.bus_stop_minutes, mins.toString())

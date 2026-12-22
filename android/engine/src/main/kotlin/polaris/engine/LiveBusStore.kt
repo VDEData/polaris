@@ -159,9 +159,7 @@ class LiveBusStore(
         val isDot: Boolean = false,
         /** Says when it's due under its name: on a route's map, only the one you're going for and one you've tapped. */
         val saysDue: Boolean = true,
-    ) {
-        fun etaSeconds(at: Instant): Double? = dueAtBoarding?.let { it since at }
-    }
+    )
 
     /** Which of a ride's buses matter to whoever is showing them, where they know better than the plan's own time. */
     data class Marks(

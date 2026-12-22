@@ -99,7 +99,7 @@ data class DepartureChoices(
 
         /** In whole minutes; null past an hour, when the time itself says enough. */
         private fun minutesUntil(date: Instant, now: Instant): Int? {
-            val minutes = Math.floorDiv((date since now).toLong(), 60L).toInt()
+            val minutes = Strip.minutesLeft(now, date)
             return if (minutes < 60) maxOf(0, minutes) else null
         }
 

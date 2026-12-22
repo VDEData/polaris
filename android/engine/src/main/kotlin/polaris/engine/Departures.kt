@@ -762,4 +762,10 @@ object Strip {
      */
     fun shownMinutes(earlier: java.time.Instant, later: java.time.Instant): Int =
         (Math.floorDiv(later.epochSecond, 60L) - Math.floorDiv(earlier.epochSecond, 60L)).toInt()
+
+    /**
+     * Whole minutes left until something goes, as the boards at the stop count them. The control, the
+     * list, the bus on the map and Go's sign all say this one, so they never differ over the same bus.
+     */
+    fun minutesLeft(now: java.time.Instant, at: java.time.Instant): Int = Math.floorDiv(at.epochSecond - now.epochSecond, 60L).toInt()
 }

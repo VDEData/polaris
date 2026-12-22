@@ -193,7 +193,7 @@ internal fun waitText(departure: Departure, now: Instant): String = when {
     // In its last minute it can still be caught, so it says "Now" and can be taken.
     departure.hasGone(now) -> stringResource(R.string.board_gone)
     else -> {
-        val minutes = ((departure.expected.epochSecond - now.epochSecond) / 60).toInt()
+        val minutes = Strip.minutesLeft(now, departure.expected)
         if (minutes < 1) stringResource(R.string.board_now) else if (minutes < 60) stringResource(R.string.board_minutes, minutes) else Clock.of(departure.expected)
     }
 }
