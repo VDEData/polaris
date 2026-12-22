@@ -147,9 +147,10 @@ struct RouteSteps: View {
         }
     }
 
-    /// Every departure: a page on a phone, a panel on the map half wide open.
+    /// Every departure: a page on a phone, a panel on the map half wide open. During Go that half has
+    /// the way to go, so it's a page there too.
     private func showAll(_ leg: Leg) {
-        if router.isPane { boardLeg = leg } else { router.path.append(.board(leg, of: journey, leaving: query.time)) }
+        if router.isPane, trip == nil { boardLeg = leg } else { router.path.append(.board(leg, of: journey, leaving: query.time)) }
     }
 }
 
@@ -213,13 +214,14 @@ private struct RouteStep: View {
         HStack(alignment: .top, spacing: RouteRail.gap) {
             RouteRail(above: step.previous, below: leg, isOrigin: step.previous == nil, isCurrent: step.state == .current,
                       hasStop: step.place != nil || leg.mode.isTransit)
-            VStack(alignment: .leading, spacing: leg.mode.isTransit ? 9 : 3) {
+            VStack(alignment: .leading, spacing: leg.mode.isTransit ? 8 : 3) {
                 if leg.mode.isTransit { ride } else { walk }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.bottom, 18)
+            // The walk's own row has room under its words already.
+            .padding(.bottom, leg.mode.isTransit ? 18 : 11)
         }
-        .opacity(step.state == .done ? 0.45 : 1)
+        .opacity(step.state == .done ? 0.6 : 1)
         .fixedSize(horizontal: false, vertical: true)
     }
 
@@ -231,6 +233,7 @@ private struct RouteStep: View {
             .monospacedDigit()
             .foregroundStyle(isLate ? Theme.warning : Theme.ink)
             .contentTransition(.numericText())
+            .fixedSize()
         let title = Text(name).font(.headline).fixedSize(horizontal: false, vertical: true)
         if typeSize.isAccessibilitySize {
             VStack(alignment: .leading, spacing: 2) { title; time }
@@ -245,7 +248,7 @@ private struct RouteStep: View {
     }
 
     @ViewBuilder private func now(shown: Bool) -> some View {
-        if shown { Text("Now").font(.subheadline.weight(.bold)).foregroundStyle(Theme.tint) }
+        if shown { Text("Now").font(.subheadline.weight(.bold)).foregroundStyle(Theme.tint).fixedSize() }
     }
 
     private var isLate: Bool { step.service.map { $0.isLate && !$0.isTracked } ?? false }
@@ -256,7 +259,7 @@ private struct RouteStep: View {
 
     @ViewBuilder private var walk: some View {
         if let place = step.place {
-            Button(action: onSelect) { heading(place).contentShape(.rect) }
+            Button(action: onSelect) { heading(place).tapRoom(above: 9, below: 2) }
                 .buttonStyle(.plain)
                 .accessibilityHint(inTrip ? "Moves Go to this step" : "Shows this walk on the map")
         }
@@ -299,7 +302,7 @@ private struct RouteStep: View {
         .font(.subheadline)
         .foregroundStyle(.secondary)
         .frame(minHeight: 28)
-        .tapRoom(vertical: 8)
+        .tapRoom(above: 1, below: 11)
     }
 
     // MARK: Rides
@@ -312,7 +315,7 @@ private struct RouteStep: View {
                     service
                 } else {
                     // The change before it has named the station: its line stands at the stop itself.
-                    let time = Text(step.departure.clock).font(.headline).monospacedDigit().foregroundStyle(isLate ? Theme.warning : Theme.ink)
+                    let time = Text(step.departure.clock).font(.headline).monospacedDigit().foregroundStyle(isLate ? Theme.warning : Theme.ink).fixedSize()
                     if typeSize.isAccessibilitySize {
                         VStack(alignment: .leading, spacing: 2) { service; time }
                     } else {
@@ -363,13 +366,13 @@ private struct RouteStep: View {
     private var service: some View {
         // Where to stand is part of where you go, so it's read first, straight after the stop's name.
         ViewThatFits(in: .horizontal) {
-            HStack(spacing: 7) { stand; pills(wrap: false); Text(direction ?? "").lineLimit(1).fixedSize() }
+            HStack(spacing: 7) { stand.fixedSize(); pills(wrap: false); Text(direction ?? "").lineLimit(1).fixedSize() }
             VStack(alignment: .leading, spacing: 5) {
-                HStack(spacing: 7) { stand; pills(wrap: false) }
+                HStack(spacing: 7) { stand.fixedSize(); pills(wrap: false) }
                 if let direction { Text(direction).fixedSize(horizontal: false, vertical: true) }
             }
             VStack(alignment: .leading, spacing: 5) {
-                stand
+                stand.fixedSize(horizontal: false, vertical: true)
                 pills(wrap: true)
                 if let direction { Text(direction).fixedSize(horizontal: false, vertical: true) }
             }
@@ -515,7 +518,7 @@ private struct RouteEnd: View {
             layout {
                 Text(name).font(.headline).fixedSize(horizontal: false, vertical: true)
                 if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
-                Text(arrival.clock).font(.headline).monospacedDigit().contentTransition(.numericText())
+                Text(arrival.clock).font(.headline).monospacedDigit().contentTransition(.numericText()).fixedSize()
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }

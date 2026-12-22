@@ -65,7 +65,7 @@ struct JourneySheet: View {
             } else if let plan, !typeSize.isAccessibilitySize {
                 RouteHeader(plan: plan, notRunning: notRunning, now: now, onGo: start)
                     .padding(.horizontal, 16)
-                    .padding(.bottom, 8)
+                    .padding(.bottom, 7)
                 Divider()
             }
             ScrollView {
@@ -77,7 +77,6 @@ struct JourneySheet: View {
                     }
                     RouteSteps(query: query, journey: trip?.journey ?? journey, plan: plan, trip: trip, now: now, boardLeg: $boardLeg,
                                notRunningShown: notRunning != nil)
-                        .padding(.top, trip == nil && !typeSize.isAccessibilitySize ? 2 : 0)
                     if trip == nil { RouteFoot(journey: journey, query: query) }
                 }
                 .padding(.horizontal, 16)
@@ -140,7 +139,7 @@ struct JourneySheet: View {
         }
         .sensoryFeedback(.start, trigger: trip != nil) { _, live in live }
         // A pushed page on a phone; wide open, the picked leg's departures sit under its
-        // map, beside the legs.
+        // map, beside the legs, until Go needs that half.
         .mapPanel(item: $boardLeg, id: "board", height: 340, sheetWhenFolded: false) { BoardPanel(leg: $0, journey: journey, time: query.time) }
         // Folded or turned tall the board is a page, as on a phone: keep it in view as one.
         .onChange(of: router.foldX == nil) { _, notWide in
@@ -281,7 +280,8 @@ struct JourneySheet: View {
         #endif
         // Go follows you on the map half; a board left open from planning would sit over it.
         boardLeg = nil
-        router.settle(router.goRest)
+        // At the largest text sizes Go's own rest holds no more than when you'll arrive.
+        router.settle(typeSize.isAccessibilitySize ? .medium : router.goRest)
         // After the sheet has shrunk and the banner is in: MapKit drops a follow
         // that starts while the map's insets are still moving.
         Task {

@@ -156,6 +156,8 @@ final class TripPlanner {
         while !Task.isCancelled {
             await sleeper(15)
             guard !Task.isCancelled else { return }
+            // Any that didn't come: when you'd get there rests on every one of them.
+            for ride in journey.transitLegs where departures.board(ride)?.value == nil { await departures.load(ride) }
             // Only the next ride's, and only once it's near: the store asks at most once a minute.
             let journey = plan(journey, leaving: time, at: clock()).journey
             guard let next = ride ?? journey.transitLegs.first,

@@ -21,6 +21,8 @@ enum Theme {
     static let quiet = ink.opacity(0.7)
     /// Tint for controls and links.
     static let tint = Color(uiColor: .systemBlue)
+    /// The tint as words on a button's own wash of it, where the system's blue is under 3:1 by day.
+    static let tintInk = adaptive(light: rgb(0.0, 0.35, 0.78), dark: rgb(0.0, 0.569, 1.0))
     /// Gold that draws the star on the sheet or the map: darker by day, brighter by night.
     static let goldInk = adaptive(light: rgb(0.604, 0.416, 0.0), dark: rgb(0.949, 0.757, 0.306))
     static let hairline = Color(uiColor: .separator)

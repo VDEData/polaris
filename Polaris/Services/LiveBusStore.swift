@@ -189,13 +189,35 @@ final class BusRenderState {
         return buses.filter { next.contains($0.id) || $0.id == yours || $0.id == selected }
     }
 
+    /// How much a bus on a route's map says: when it's due, which line it is, or only that it's there.
+    enum Mark: Equatable, Sendable { case due, line, dot }
+
+    /// What each bus on a route's map is drawn as. With one you're going for, only that one and one
+    /// you've tapped say when they're due: the page has the rest's times, and on a street with a bus a
+    /// minute the minutes ran into each other. The others are their line's name, or a dot where a name
+    /// would sit on another; with the whole route in view (`isWholeRoute`), dots. One that would
+    /// cover yours isn't drawn.
+    static func marks(_ buses: [Bus], yours: String?, selected: String?, isWholeRoute: Bool, degreesPerPoint: Double) -> [String: Mark] {
+        let named = buses.filter { $0.id == yours || $0.id == selected }
+        var marks = Dictionary(named.map { ($0.id, Mark.due) }, uniquingKeysWith: { a, _ in a })
+        var words = named
+        let others = buses.filter { marks[$0.id] == nil }.sorted { ($0.dueAtStop ?? .distantFuture, $0.id) < ($1.dueAtStop ?? .distantFuture, $1.id) }
+        let own: Mark = named.contains { $0.id == yours } ? (isWholeRoute ? .dot : .line) : .due
+        for bus in others where !named.contains(where: { isUnder($0.coordinate, bus.coordinate, degreesPerPoint: degreesPerPoint) }) {
+            let isClear = !words.contains { isUnder($0.coordinate, bus.coordinate, across: 58, degreesPerPoint: degreesPerPoint) }
+            marks[bus.id] = isClear ? own : .dot
+            if isClear, own != .dot { words.append(bus) }
+        }
+        return marks
+    }
+
     /// Whether this bus's dot would land on the pill and minutes of a named one. MapKit draws
     /// whatever is further south in front, so the bus behind yours would cover when yours is due.
-    static func isUnder(_ named: Coordinate, _ dot: Coordinate, degreesPerPoint: Double) -> Bool {
+    static func isUnder(_ named: Coordinate, _ dot: Coordinate, across reach: Double = 32, degreesPerPoint: Double) -> Bool {
         guard degreesPerPoint > 0 else { return false }
         let across = (dot.longitude - named.longitude) * cos(named.latitude * .pi / 180) / degreesPerPoint
         let down = (named.latitude - dot.latitude) / degreesPerPoint
-        return abs(across) < 32 && down > -20 && down < 40
+        return abs(across) < reach && down > -max(20, reach / 2) && down < 40
     }
 
     func clear() {

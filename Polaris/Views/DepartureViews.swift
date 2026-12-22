@@ -63,9 +63,10 @@ struct BoardSheet: View {
         }
         // During Go the map is following you.
         .onAppear { if trip == nil { scene.showBoarding(leg) } }
-        // Opened out wide, this page is the panel beside its route.
+        // Opened out wide, this page is the panel beside its route. During Go it stays a page: the map
+        // half has the way to go.
         .onChange(of: router.isPane) { _, isPane in
-            guard isPane, paneClose == nil, case .board? = router.path.last else { return }
+            guard isPane, trip == nil, paneClose == nil, case .board? = router.path.last else { return }
             router.boardForPanel = leg
             router.path.removeLast()
         }
@@ -119,7 +120,7 @@ struct BoardSheet: View {
                         switch departures.board(leg) {
                         case .loading, nil: ProgressView().frame(maxWidth: .infinity, minHeight: 120)
                         case .failed(let reason): note(reason)
-                        case .loaded: note("Nothing stops at \(leg.toName) from here around \(leg.departure.clock).")
+                        case .loaded: note("Nothing stops at \(StopName.short(leg.toName)) from here around \(leg.departure.clock).")
                         }
                     }
                 }
@@ -145,7 +146,7 @@ struct BoardSheet: View {
         let common = Shared(open)
         return VStack(spacing: 0) {
             ForEach(Array(open.enumerated()), id: \.element.id) { index, departure in
-                let isYours = departure.id == board.plannedID && departure.notRunning == nil
+                let isYours = departure.id == board.plannedID && departure.notRunning == nil && !departure.isCancelled
                 if index > 0 { RowDivider() }
                 Button { take(departure, isYours: isYours) } label: {
                     BoardRow(departure: departure, isPlanned: isYours, now: now,
@@ -157,7 +158,7 @@ struct BoardSheet: View {
                              destination: StopName.short(leg.toName), shared: common, arrival: arrival(on: departure, isYours: isYours, shown),
                              platform: common.isOnePlatform ? nil : departure.platform.map { leg.standing(at: $0) })
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(SteadyButtonStyle())
                 .disabled(departure.isCancelled || departure.notRunning != nil || departure.hasGone(at: now))
                 .accessibilityAddTraits(isYours ? .isSelected : [])
                 .accessibilityHint(isYours || departure.hasGone(at: now) ? "" : "Takes this one")
@@ -255,7 +256,7 @@ private struct BoardRow: View {
     /// Under 400 pt for its row: the window is narrow, or the board is in a panel.
     private var isNarrow: Bool { router.isNarrow || boardIsNarrow }
 
-    private var isGone: Bool { departure.expected < now }
+    private var isGone: Bool { departure.hasGone(at: now) }
 
     var body: some View {
         Group {
@@ -279,9 +280,9 @@ private struct BoardRow: View {
         VStack(alignment: .leading, spacing: 4) {
             ViewThatFits(in: .horizontal) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    clock
+                    clock.fixedSize()
                     Spacer(minLength: 8)
-                    wait(alignment: .trailing)
+                    wait(alignment: .trailing).fixedSize()
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     clock
@@ -290,10 +291,13 @@ private struct BoardRow: View {
             }
             if !(shared.heading != nil && shared.isOneLine) { pill }
             if shared.heading == nil { headsign.fixedSize(horizontal: false, vertical: true) }
-            Text(detail(naming: false))
-                .font(.caption)
-                .foregroundStyle(Theme.quiet)
-                .fixedSize(horizontal: false, vertical: true)
+            let detail = detail(naming: false)
+            if !detail.isEmpty {
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(Theme.quiet)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.vertical, 8)
@@ -329,6 +333,7 @@ private struct BoardRow: View {
                 Text("Too soon").font(.caption).foregroundStyle(Theme.quiet)
             } else if let difference, !departure.isCancelled {
                 Text(DepartureChoices.change(difference)).font(.caption).foregroundStyle(Theme.quiet)
+                    .accessibilityLabel(DepartureChoices.spokenChange(DepartureChoices.change(difference)))
             }
         }
     }

@@ -87,21 +87,23 @@ struct DepartureChoices: Equatable, Sendable {
         abs(seconds) < 30 ? "same" : seconds.signedMinutesText
     }
 
-    /// A choice in words, for VoiceOver.
-    static func spoken(_ choice: Choice, ride: Leg, now: Date) -> String {
+    /// `change` in words, for VoiceOver.
+    static func spokenChange(_ change: String) -> String {
+        guard change != "same" else { return "gets you there at the same time" }
+        return "gets you there \(change.drop { $0 == "+" || $0 == "−" }) \(change.hasPrefix("−") ? "sooner" : "later")"
+    }
+
+    /// A choice in words, for VoiceOver. Where more than one line serves the ride, each says whose it is.
+    static func spoken(_ choice: Choice, ride: Leg, now: Date, isShared: Bool = false) -> String {
         var parts = [choice.departure.expected.clock]
-        if let line = choice.line { parts.append(line) }
+        if let line = choice.line ?? (isShared ? ride.line.map(LinePill.shortName) : nil) { parts.append(line) }
         if choice.isOff || choice.departure.reportedClosed != nil || choice.isTooSoon {
             parts.append(choice.isTooSoon ? "leaves before you can get there" : choice.caption)
         } else if choice.isWait {
             let wait = wait(until: choice.departure.expected, now: now)
             if let wait { parts.append(wait == "now" ? "leaving now" : "leaves \(wait)") } else if choice.isYours { parts.append("yours") }
-        } else if choice.caption == "same" {
-            parts.append("gets you there at the same time")
         } else {
-            let later = !choice.caption.hasPrefix("−")
-            let amount = choice.caption.drop { $0 == "+" || $0 == "−" }
-            parts.append("gets you there \(amount) \(later ? "later" : "sooner")")
+            parts.append(spokenChange(choice.caption))
         }
         if choice.departure.isRealtime, !choice.isOff { parts.append("live") }
         return parts.joined(separator: ", ")

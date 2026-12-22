@@ -79,6 +79,7 @@ struct MapCanvas: View {
                     selected: buses.selectedVehicleID,
                     allowAmbientPulse: router.trip == nil && busStopWatch != nil,
                     onlyComing: router.trip == nil && scene.isJourney,
+                    isRoute: router.trip != nil || scene.isJourney,
                     isWholeRoute: router.trip == nil && scene.isJourney && !scene.isAtStop,
                     degreesPerPoint: visibleRegion.map { $0.latDelta / max($0.heightPoints, 1) } ?? 0,
                     scene: scene,
@@ -177,6 +178,10 @@ struct MapCanvas: View {
         .onChange(of: visibleArea) {
             scene.windowChangedShape()
             if let raw = rawMapRegion { visibleRegion = uncoveredRegion(using: proxy, fallback: raw) }
+        }
+        .onChange(of: (mapSize.height - bottomInset).rounded(), initial: true) { _, height in
+            // MapKit's logo and Legal link, along the bottom of what's showing.
+            scene.setCreditLane(height > 120 ? 24 / height : 0)
         }
         .onChange(of: ButtonLane(width: mapWidth, isPane: router.isPane), initial: true) { _, lane in
             // On a phone, and on the cover, the map's buttons run down the trailing side, about
@@ -618,6 +623,7 @@ struct TripBusMarkersLayer: MapContent {
     var selected: String?
     var allowAmbientPulse: Bool
     var onlyComing: Bool
+    var isRoute: Bool
     var isWholeRoute: Bool
     var degreesPerPoint: Double
     var scene: MapScene
@@ -625,7 +631,7 @@ struct TripBusMarkersLayer: MapContent {
 
     var body: some MapContent {
         LiveBusMarkersLayer(render: render, yours: trip.map(\.markedBusID) ?? scene.yourBus, selected: selected,
-                            allowAmbientPulse: allowAmbientPulse, onlyComing: onlyComing, isWholeRoute: isWholeRoute,
+                            allowAmbientPulse: allowAmbientPulse, onlyComing: onlyComing, isRoute: isRoute, isWholeRoute: isWholeRoute,
                             degreesPerPoint: degreesPerPoint, scene: scene, onSelectBus: onSelectBus)
     }
 }
@@ -842,12 +848,14 @@ struct MapButtons: View {
         VStack(spacing: 0) {
             MapUserLocationButton(scope: scope)
             divider
-            if isTurned {
-                MapCompass(scope: scope)
-            } else {
-                MapPitchToggle(scope: scope)
+            if fitsAll {
+                if isTurned {
+                    MapCompass(scope: scope)
+                } else {
+                    MapPitchToggle(scope: scope)
+                }
+                divider
             }
-            divider
             mapStyleMenu
             if showsWholeMap {
                 divider
@@ -955,12 +963,15 @@ struct MapButtons: View {
     }
 
     /// The stack needs map above the sheet, wherever the stack starts (under Go's banner it starts
-    /// lower, much lower at the largest text sizes). When the sheet rises past even the 3-button
-    /// base (at full height there is no map), the buttons go; on the cover Settings keeps its place
-    /// in the column.
-    private var fits: Bool {
+    /// lower, much lower at the largest text sizes). When the sheet rises past the 3-button base 3D
+    /// goes first, then all of them (at full height there is no map); on the cover Settings keeps its
+    /// place in the column.
+    private var fitsAll: Bool { fits(baseStackHeight) }
+    private var fits: Bool { fits(2 * 44 + 0.75) }
+
+    private func fits(_ height: CGFloat) -> Bool {
         guard router.foldX == nil, let sheetTop = router.sheetTop, let stackTop else { return true }
-        return stackTop + baseStackHeight + 12 <= sheetTop
+        return stackTop + height + 12 <= sheetTop
     }
 
     /// On the cover, near the top of the map just left of the column. The column's status has no

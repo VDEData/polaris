@@ -279,6 +279,7 @@ struct ResultsSheet: View {
             Button { refresh(reason) } label: {
                 Text(reason == .timePassed ? "Leave now" : "Refresh")
                     .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Theme.tintInk)
                     .frame(minHeight: 30)
             }
             .buttonStyle(.bordered)
@@ -346,16 +347,18 @@ struct ResultsSheet: View {
     }
 
     private var swapButton: some View {
-        Button {
+        let isSame = query.destination.isCurrentLocation && query.origin.isCurrentLocation
+        return Button {
             withAnimation(.snappy) { (query.origin, query.destination) = (query.destination, query.origin) }
         } label: {
             Image(systemName: "arrow.up.arrow.down").font(.subheadline.weight(.semibold))
+                .foregroundStyle(isSame ? AnyShapeStyle(.tertiary) : AnyShapeStyle(Theme.tintInk))
                 .frame(width: 30, height: 30)
         }
         .buttonStyle(.bordered)
         .buttonBorderShape(.circle)
         .tint(Theme.tint)
-        .disabled(query.destination.isCurrentLocation && query.origin.isCurrentLocation)
+        .disabled(isSame)
         .accessibilityLabel("Swap start and destination")
     }
 
@@ -505,6 +508,7 @@ struct ResultsSheet: View {
         Button { openOptions() } label: {
             Label("Options", systemImage: "slider.horizontal.3")
                 .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Theme.tintInk)
                 .frame(minHeight: 30)
                 .contentShape(.capsule)
         }
@@ -964,7 +968,7 @@ struct RouteRow: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 14)
         // Gone: greyed as Go greys a step done, still there to open.
-        .opacity(isGone ? 0.45 : 1)
+        .opacity(isGone ? 0.6 : 1)
         .contentShape(.rect)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(spoken)

@@ -54,6 +54,7 @@ struct TripPlannerTests {
         let clock = { Plan.at($0).clock }
         #expect(DepartureChoices.spoken(shown.choices[0], ride: ride, now: Plan.t0) == "\(clock(9)), leaves in 9 min, live")
         #expect(DepartureChoices.spoken(shown.choices[1], ride: ride, now: Plan.t0) == "\(clock(12)), 380, gets you there 3 min later, live")
+        #expect(DepartureChoices.spoken(shown.choices[0], ride: ride, now: Plan.t0, isShared: true) == "\(clock(9)), 244, leaves in 9 min, live", "each says whose it is")
     }
 
     @Test func theControlShowsOnlyWhatFitsWhole() {
@@ -215,6 +216,52 @@ struct TripPlannerTests {
         #expect(!under(down: 60) && !under(down: -30) && !under(down: 10, across: 70))
         #expect(!BusRenderState.isUnder(yours, yours, degreesPerPoint: 0))
     }
+
+    @Test func onlyYoursSaysWhenItsDueAndNoneIsDrawnOverAnother() {
+        let scale = 0.0001
+        func bus(_ id: String, across: Double, due: Double) -> BusRenderState.Bus {
+            BusRenderState.Bus(id: id, lineID: "244", lineName: "244", coordinate: Coordinate(latitude: 51.53, longitude: -0.12 + across * scale / cos(51.53 * .pi / 180)),
+                               destination: "", dueAtStop: Plan.at(due), waiting: false)
+        }
+        let all = [bus("yours", across: 0, due: 3), bus("under", across: 10, due: 4), bus("next", across: 120, due: 6), bus("beside", across: 160, due: 7),
+                   bus("far", across: 400, due: 9)]
+        func marks(yours: String?, selected: String? = nil, whole: Bool = false, at degrees: Double = scale) -> [String: BusRenderState.Mark] {
+            BusRenderState.marks(all, yours: yours, selected: selected, isWholeRoute: whole, degreesPerPoint: degrees)
+        }
+        #expect(marks(yours: "yours") == ["yours": .due, "next": .line, "beside": .dot, "far": .line])
+        #expect(marks(yours: "yours", selected: "far")["far"] == .due, "one you tapped says too")
+        #expect(marks(yours: "yours", whole: true) == ["yours": .due, "next": .dot, "beside": .dot, "far": .dot])
+        // None is yours: the soonest say when, as far as there's room.
+        #expect(marks(yours: nil) == ["yours": .due, "under": .dot, "next": .due, "beside": .dot, "far": .due])
+        #expect(marks(yours: "yours", at: 0).count == 5, "the map's scale isn't known yet")
+    }
+
+    @Test func aBoardThatDidntComeIsAskedForAgainByItself() async throws {
+        let clock = Clock()
+        let journey = Plan.change()
+        let train = journey.legs[2]
+        var asked: [TimeInterval] = []
+        let store = DepartureStore(clock: { clock.now }) { leg in
+            if leg.id == train.id {
+                asked.append(clock.now.timeIntervalSince(Plan.t0))
+                if asked.count < 3 { throw URLError(.timedOut) }
+            }
+            return Plan.board([Plan.departure("a", at: 6)], planned: "a")
+        }
+        let planner = TripPlanner(departures: store, buses: LiveBusStore(transport: { _ in throw URLError(.notConnectedToInternet) }), clock: { clock.now },
+                                  sleeper: { seconds in
+                                      // The boards' wait is the one that moves the clock on.
+                                      guard seconds == 15 else { return await Self.pause() }
+                                      await MainActor.run { clock.now += seconds }
+                                      await Task.yield()
+                                  })
+        let following = Task { await planner.follow(journey, leaving: .leaveNow) { nil } }
+        for _ in 0..<400 where store.board(train)?.value == nil { try await Task.sleep(for: .milliseconds(5)) }
+        following.cancel()
+        #expect(asked.count >= 3 && Array(asked.prefix(3)) == [0, 60, 120], "once a minute until it answers, though it isn't the next ride")
+    }
+
+    private nonisolated static func pause() async { try? await Task.sleep(for: .seconds(3600)) }
 
     @Test func busesStopWhenTfLStopsAnswering() {
         let render = BusRenderState()

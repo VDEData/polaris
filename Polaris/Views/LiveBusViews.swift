@@ -8,8 +8,8 @@ struct BusMarker: View {
     var label: String?
     var isYours: Bool
     var isSelected: Bool
-    /// A dot in the line's colour, where its pill would cover the bus you're going for.
-    var isDot = false
+    /// How much it says: when it's due, its line, or a dot in the line's colour.
+    var mark = BusRenderState.Mark.due
     /// Limits continuous pulse animations to stop browsing (or the rider's/selected bus) so Go
     /// mode and long bus lines don't animate 20–40 markers simultaneously.
     var allowAmbientPulse: Bool = false
@@ -39,7 +39,7 @@ struct BusMarker: View {
         let rx = badgeWidth / 2 + 6
         let ry = badgeHeight / 2 + 6
 
-        if isDot {
+        if mark == .dot {
             Button(action: onTap) {
                 Circle()
                     .fill(fill)
@@ -101,7 +101,7 @@ struct BusMarker: View {
                             .padding(.horizontal, 6)
                             .padding(.vertical, 1.5)
                             .hidden()
-                        if let label {
+                        if let label, mark == .due {
                             Text(label)
                                 .font(.caption2.weight(.bold))
                                 .monospacedDigit()
@@ -182,9 +182,10 @@ struct LiveBusMarkersLayer: MapContent {
     var allowAmbientPulse: Bool = false
     /// Planning a route: only the buses still coming to its stop.
     var onlyComing = false
-    /// The whole route is in view, where buses a stop apart sit on top of each other: yours (and
-    /// one you've tapped) is named with when it's due, the others are dots. The page's times say
-    /// the rest.
+    /// A route's map, where a street can have a bus a minute: each says no more than there's room for
+    /// (`BusRenderState.marks`). A stop's own map says when each is due.
+    var isRoute = false
+    /// The whole route is in view.
     var isWholeRoute = false
     /// The map's scale, north to south.
     var degreesPerPoint = 0.0
@@ -193,12 +194,8 @@ struct LiveBusMarkersLayer: MapContent {
 
     var body: some MapContent {
         let coming = onlyComing ? BusRenderState.coming(render.buses, yours: yours, selected: selected) : render.buses
-        let named = isWholeRoute && yours != nil ? coming.filter { $0.id == yours || $0.id == selected } : []
-        let buses = named.isEmpty ? coming : coming.filter { bus in
-            named.contains { $0.id == bus.id } || !named.contains {
-                BusRenderState.isUnder($0.coordinate, bus.coordinate, degreesPerPoint: degreesPerPoint)
-            }
-        }
+        let marks = isRoute ? BusRenderState.marks(coming, yours: yours, selected: selected, isWholeRoute: isWholeRoute, degreesPerPoint: degreesPerPoint) : nil
+        let buses = marks.map { marks in coming.filter { marks[$0.id] != nil } } ?? coming
         let pulseBuses = allowAmbientPulse && !render.isStale && buses.count <= 6
         ForEach(buses) { bus in
             Annotation("", coordinate: bus.coordinate.clLocation, anchor: .center) {
@@ -207,7 +204,7 @@ struct LiveBusMarkersLayer: MapContent {
                     label: bus.dueAtStop.map { Self.label(due: $0, now: render.labelNow) },
                     isYours: bus.id == yours,
                     isSelected: bus.id == selected,
-                    isDot: isWholeRoute && yours != nil && bus.id != yours && bus.id != selected,
+                    mark: marks?[bus.id] ?? .due,
                     allowAmbientPulse: pulseBuses,
                     scene: scene,
                     onTap: { onSelectBus(bus) }
