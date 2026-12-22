@@ -305,6 +305,16 @@ class LiveTrip(
 
     val board: DepartureBoard? get() = nextRide?.let(::board)
 
+    data class Ahead(val ride: Leg, val board: DepartureBoard)
+
+    /** The bus ride you're walking to or waiting for, with departures to choose from: the thing to decide on the way there. */
+    val departuresAhead: Ahead?
+        get() {
+            val ride = (nextRide ?: leg.takeIf { isWaiting })?.takeIf { BusWatch.fromLeg(it) != null } ?: return null
+            if (isUpcoming || arrived) return null
+            return board(ride)?.asOf(now)?.takeIf { it.departures.isNotEmpty() }?.let { Ahead(ride, it) }
+        }
+
     /** A ride's departures, with the one the timeline has you on (or catching) as its planned one. */
     fun board(ride: Leg): DepartureBoard? {
         val board = knownBoard(ride) ?: return null
@@ -340,18 +350,45 @@ class LiveTrip(
         val planned = Reach.forRide(index, timeline.journey, query.time, underWay = true).earliest(now)
         // On the walk there: by the walking that's left, as you may have set off before the plan did.
         if (index != legIndex + 1 || leg.mode.isTransit) return planned
-        return minOf(planned, now.plusSeconds(walkLeftTimed ?: leg.duration))
+        val ready = minOf(planned, now.plusSeconds(walkLeftTimed ?: leg.duration))
+        return straightThere?.let { maxOf(ready, now.plusSeconds(it / pace)) } ?: ready
     }
 
-    /** When the soonest bus you could catch is due, while you're on the way to one; null once you're on it. */
-    val busesFrom: Instant?
+    /**
+     * With no path drawn for this walk to measure along, how far off its end is in a straight line:
+     * the least there is left to do.
+     */
+    private val straightThere: Double?
+        get() = if (walkProgress != null) null else trustedPosition?.let { here -> leg.end?.let(here::distance) }
+
+    /** How many seconds sooner than [ready] a run would have you at the stop you're walking to. Less when you're going at more than a walk already. */
+    fun run(ride: Leg): Double {
+        if (leg.mode.isTransit || journey.legs.indexOfFirst { it.id == ride.id } != legIndex + 1) return 0.0
+        val remaining = walkProgress?.remaining ?: straightThere ?: return PlannedTrip.run(leg.duration)
+        val left = walkLeftTimed.takeIf { walkProgress != null } ?: (remaining / pace)
+        return min(max(0.0, left - remaining / (2 * Connection.walkingSpeed)), PlannedTrip.LONGEST_RUN_SECONDS)
+    }
+
+    /** Which buses you could still catch, while you're on the way to one; null once you're on it. */
+    val busReach: BusReach?
         get() {
             val ride = (if (leg.mode == LegMode.bus) leg else nextRide)?.takeIf { it.mode == LegMode.bus }
-            return ride?.let(::busesFrom)
+            return ride?.let(::busReach)
         }
 
     /** The same for any ride still ahead, for its stop's own view. */
-    fun busesFrom(ride: Leg): Instant? = if (ride.id == leg.id && boarded) null else ready(ride)?.let(LiveBusStore::from)
+    fun busReach(ride: Leg): BusReach? = if (ride.id == leg.id && boarded) null else ready(ride)?.let { BusReach.of(it, run(ride), now) }
+
+    /** You'd miss the next ride at this pace but not at a run: it's still offered, and marked as a run, above and on the map. */
+    val isARun: Boolean
+        get() {
+            val ride = nextRide ?: return false
+            val departure = nextRideDeparture ?: return false
+            return connection?.verdict == Connection.Verdict.missing && busReach(ride)?.canCatch(departure) == true
+        }
+
+    /** Aboard a bus: the others on its road are no use to you now. */
+    val isOnBus: Boolean get() = leg.mode == LegMode.bus && boarded
 
     /** What [differences] was worked out from. */
     private data class Compared(val timeline: TripTimeline, val boards: List<DepartureBoard?>, val leg: Int, val minute: Long)
@@ -372,9 +409,8 @@ class LiveTrip(
         val from = Compared(timeline, boards, legIndex, Math.floorDiv(now.epochSecond, 60L))
         compared[ride.id]?.let { (known, differences) -> if (known == from) return differences }
         val ready = ready(ride) ?: now
-        val open = boards[index]?.departures.orEmpty().filter {
-            !it.isCancelled && it.id != yours && it.expected >= ready.plusSeconds(it.extraWalk(ride) - PlannedTrip.HURRY_SECONDS)
-        }
+        val run = run(ride)
+        val open = boards[index]?.departures.orEmpty().filter { !it.isCancelled && it.id != yours && !it.isTooSoon(ride, ready, run) }
         // A later ride's departures are still to come in: what an earlier one could meet there isn't known.
         val isWaiting = journey.legs.indices.drop(index + 1).any { journey.legs[it].mode.isTransit && boards[it] == null }
         val differences = open.take(PlannedTrip.COMPARED).mapNotNull { departure ->
@@ -431,6 +467,22 @@ class LiveTrip(
     fun otherLine(departure: Departure): String? {
         val heading = Replan.ride(activeLeg(if (nextRide == null) legIndex else legIndex + 1))
         return departure.line.takeIf { it.isNotEmpty() && Journey.normalise(it) != Journey.normalise(heading) }
+    }
+
+    /** One leaving before yours that you could still be there for, and how many minutes sooner it gets there. */
+    data class Earlier(val departure: Departure, val minutes: Int, val isRun: Boolean)
+
+    /** On the walk to a ride, an earlier one that gets there sooner: one you'd make at a walk, or [Earlier.isRun] only at a run. */
+    fun earlier(connection: Connection): Earlier? {
+        val ride = nextRide ?: return null
+        val board = board ?: return null
+        val ready = ready(ride) ?: connection.ready
+        val run = run(ride)
+        fun after(time: Instant, isRun: Boolean): Earlier? {
+            val departure = board.earlierThanPlanned(time) { !it.isTooSoon(ride, ready, run) } ?: return null
+            return board.arrivalMinutes(departure)?.takeIf { it < 0 }?.let { Earlier(departure, -it, isRun) }
+        }
+        return after(connection.ready, isRun = false) ?: after(now, isRun = true)
     }
 
     /** A bus to take before yours, and how many minutes sooner it gets there. */
@@ -1768,7 +1820,7 @@ class LiveTrip(
                 card = card.copy(
                     step = TripCard.Step.Waiting(leg.fromName, leg.headsign, platform(leg), leg.mode == LegMode.bus || leg.mode == LegMode.coach,
                         gone = left.takeIf { asking != null }, missed = left.takeIf { missedRide },
-                        leftLine = waited?.takeIf(::namesLine)?.let(::lineOf)),
+                        leftLine = waited?.takeIf(::namesLine)?.let(::lineOf), sooner = soonerBus?.let(::carded)),
                     miss = miss(ifMissed, leg),
                 )
                 // Past what the boards know, nobody knows when it leaves: the arrival is the time to count to.
@@ -1809,6 +1861,15 @@ class LiveTrip(
             if (status is Replan.Status.LongWait && status.leg == upcomingRide) card = card.copy(replan = replanStatus)
         }
         return card
+    }
+
+    private fun carded(sooner: Sooner): TripCard.Sooner {
+        val bus = sooner.bus
+        val isElsewhere = bus.otherStop(leg) != null
+        return TripCard.Sooner(
+            bus.line, isEarlier = otherLine(bus) == null, at = Instant.ofEpochSecond(Math.floorDiv(bus.expected.epochSecond, 60L) * 60), sooner.minutes,
+            platform = bus.platform?.takeIf { isElsewhere }, stop = bus.stopName.takeIf { isElsewhere },
+        )
     }
 
     private fun miss(ifMissed: IfMissed?, ride: Leg): TripCard.Miss? {

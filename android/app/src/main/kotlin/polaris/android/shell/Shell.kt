@@ -50,6 +50,7 @@ import androidx.compose.material3.Text
 import polaris.android.ui.QuietButton
 import androidx.compose.material3.adaptive.currentWindowAdaptiveInfo
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.CompositionLocalProvider
@@ -58,11 +59,15 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.calculateEndPadding
@@ -571,19 +576,23 @@ private fun MapAndSheet(
     // Apart from the watch, so taking another bus marks it at once and asks TfL for nothing.
     LaunchedEffect(content.busMarks) { graph.liveBuses.mark(content.busMarks) }
     LaunchedEffect(content.frame, content.waiting != null) { shell.busFrames.framing(content.frame, isWaiting = content.waiting != null) }
+    // Asked for when a bus comes into view: it moves on every half minute.
+    val busReach by rememberUpdatedState(content.busMarks?.reach)
     LaunchedEffect(content.frame, content.holdsBus, content.busMarks?.yours) {
         val frame = content.frame ?: return@LaunchedEffect
         val yours = content.busMarks?.yours?.takeIf { content.holdsBus } ?: return@LaunchedEffect
         if (shell.busFrames.holds(frame, yours)) return@LaunchedEffect
-        val bus = graph.liveBuses.rendered.mapNotNull { state -> state.buses.firstOrNull { it.id == yours } }.first()
-        shell.busFrames.take(frame, yours, bus.coordinate)
+        val (bus, sooner) = graph.liveBuses.rendered.mapNotNull { state -> state.buses.firstOrNull { it.id == yours }?.let { it to state.sooner(it, busReach) } }.first()
+        shell.busFrames.take(frame, yours, bus.coordinate, sooner.map { it.coordinate })
     }
     LaunchedEffect(content.frame, content.waiting, content.busMarks?.yours) {
         val frame = content.frame ?: return@LaunchedEffect
         val waiting = content.waiting ?: return@LaunchedEffect
         val yours = content.busMarks?.yours
-        graph.liveBuses.rendered.map { state -> state.buses.firstOrNull { it.id == yours }?.coordinate }.distinctUntilChanged()
-            .collect { shell.busFrames.keep(frame, waiting, it) }
+        graph.liveBuses.rendered.map { state ->
+            val bus = state.buses.firstOrNull { it.id == yours }
+            (state.sooner(bus, busReach) + listOfNotNull(bus)).map { it.id to it.coordinate }
+        }.distinctUntilChanged().collect { shell.busFrames.keep(frame, waiting, it) }
     }
 
     val sheet = rememberSaveable(saver = SheetState.Saver) { SheetState(Rest.Half, Rest.Half) }
@@ -706,6 +715,8 @@ private fun MapAndSheet(
             PaddingValues(top = statusTop + bannerDp, end = 0.dp, bottom = with(density) { (heightPx - sheetTop).coerceAtLeast(0f).toDp() })
         }
 
+        // Where the controls and the docked card are over the map, for its buses to keep clear of.
+        val overMap = remember { mutableMapOf<String, Rect>() }
         // A bus has its minutes under it.
         val underBus = if (content.holdsBus || content.waiting != null) 16.dp else 0.dp
         PolarisMap(
@@ -716,6 +727,7 @@ private fun MapAndSheet(
             modifier = Modifier.fillMaxSize().semantics { isTraversalGroup = true; traversalIndex = 1f },
             contentPadding = covered,
             busStopPadding = busStopPadding,
+            overMap = { overMap.values },
             // Wide, routes are fitted above the docked card too (the credit stays at the foot).
             // Routes are framed above the credit too, so it never covers the start of a walk or your dot.
             fitPadding = if (wide && scene.dockOf(top) != null) PaddingValues(
@@ -755,13 +767,11 @@ private fun MapAndSheet(
                 if (snapshot != null) lastCameraSnapshot = snapshot
             },
             onTapBus = { vehicleID ->
-                if (top?.isGo != true) {
-                    graph.liveBuses.selectBus(vehicleID)
-                    // On BusStopPage, StopScreen focuses the selected bus cleanly once via LaunchedEffect.
-                    if (top !is BusStopPage) {
-                        graph.liveBuses.rendered.value.buses.firstOrNull { it.id == vehicleID }
-                            ?.let { focusCoordinate(it.coordinate) }
-                    }
+                graph.liveBuses.selectBus(vehicleID)
+                // During Go the map stays with you. On BusStopPage, StopScreen focuses the selected bus cleanly once via LaunchedEffect.
+                if (top?.isGo != true && top !is BusStopPage) {
+                    graph.liveBuses.rendered.value.buses.firstOrNull { it.id == vehicleID }
+                        ?.let { focusCoordinate(it.coordinate) }
                 }
             },
             onTapBusStop = { stopID ->
@@ -819,6 +829,7 @@ private fun MapAndSheet(
                 val controlsModifier = Modifier.align(Alignment.TopEnd)
                     .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.End))
                     .padding(top = 12.dp + bannerDp, end = 12.dp)
+                    .onGloballyPositioned { overMap["controls"] = it.boundsInRoot() }
                 val toggleBusStops: () -> Unit = {
                     val isZoomedOut = stopResult.isZoomedOut || ((visibleRegion?.metersPerDp ?: 0.0) > BusStopVisibility.MAX_AUTO_METERS_PER_DP)
                     when {
@@ -877,7 +888,8 @@ private fun MapAndSheet(
                                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.End))
                                 .padding(end = 16.dp, bottom = 64.dp, top = statusTop + 80.dp)
                                 .widthIn(max = 380.dp),
-                        ) { Box(Modifier.onSizeChanged { dockHeight = it.height }) { dock() } }
+                        ) { Box(Modifier.onSizeChanged { dockHeight = it.height }.onGloballyPositioned { overMap["dock"] = it.boundsInRoot() }) { dock() } }
+                        DisposableEffect(Unit) { onDispose { overMap.remove("dock") } }
                     }
                 }
             },

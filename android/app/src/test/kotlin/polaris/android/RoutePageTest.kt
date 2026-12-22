@@ -256,14 +256,17 @@ class RoutePageTest {
 
     /** A row says when the whole route gets there, not only when the bus reaches your stop. */
     @Test fun theListTimesTheWholeRoute() {
-        val plan = plan(departure("early", 3), departure("yours", 9), departure("next", 19), departure("off", 24, cancelled = true))
+        val plan = plan(departure("early", 2), departure("run", 3), departure("yours", 9), departure("next", 19), departure("off", 24, cancelled = true))
         val rows = RideDepartures.of(plan, bus.legs[1], at(0)).rows.associateBy { it.departure.id }
         assertEquals(at(23), rows.getValue("yours").arrives)
         assertTrue(rows.getValue("yours").isYours)
         assertNull(rows.getValue("yours").change)
         assertEquals(at(33) to 10, rows.getValue("next").let { it.arrives to it.change })
         assertNull(rows.getValue("next").stopOff)
-        assertTrue(rows.getValue("early").isTooSoon && rows.getValue("early").isOpen, "dimmed, and yours to run for")
+        assertTrue(rows.getValue("early").isTooSoon && rows.getValue("early").isOpen && !rows.getValue("early").needsRun, "dimmed, and yours to take all the same")
+        assertTrue(rows.getValue("run").needsRun && !rows.getValue("run").isTooSoon && rows.getValue("run").isOpen)
+        assertEquals(at(17) to -6, rows.getValue("run").let { it.arrives to it.change })
+        assertEquals(listOf("run"), rows.values.filter { it.needsRun }.map { it.departure.id })
         assertFalse(rows.getValue("off").isOpen)
         assertNull(rows.getValue("off").arrives)
     }
@@ -367,7 +370,7 @@ class RoutePageTest {
 
     private fun states(plan: PlannedTrip, now: Number = 0): Map<String, ChoiceState> {
         val ride = bus.legs[1]
-        val choices = DepartureChoices.make(plan.board(ride), ride, plan.ready.getValue(ride.id), at(now), plan.differences[ride.id], room = 6).choices
+        val choices = DepartureChoices.make(plan.board(ride), ride, plan.ready.getValue(ride.id), at(now), plan.differences[ride.id], room = 6, run = plan.runs[ride.id] ?: 0.0).choices
         return choices.associate { it.departure.id to it.state(at(now)) }
     }
 
@@ -375,8 +378,9 @@ class RoutePageTest {
     @Test fun oneThatIsOffOrGoneIsNeverTheRaisedOne() {
         assertEquals(
             mapOf("early" to ChoiceState.tooSoon, "yours" to ChoiceState.yours, "next" to ChoiceState.open, "off" to ChoiceState.off),
-            states(plan(departure("early", 3), departure("yours", 9), departure("next", 19), departure("off", 24, cancelled = true))),
+            states(plan(departure("early", 2), departure("yours", 9), departure("next", 19), departure("off", 24, cancelled = true))),
         )
+        assertEquals(mapOf("run" to ChoiceState.open, "yours" to ChoiceState.yours), states(plan(departure("run", 3), departure("yours", 9))), "there to be run for")
         assertEquals(mapOf("a" to ChoiceState.off), states(plan(departure("a", 9, cancelled = true), planned = "a")), "its own, cancelled")
         // Held on show after it left, as Go holds the one it's asking about.
         val left = DepartureChoices.make(DepartureBoard("Stop A", listOf(departure("a", 6)), "a"), bus.legs[1], at(6), at(8), emptyMap(), room = 4).choices.single()
@@ -392,7 +396,7 @@ class RoutePageTest {
     }
 
     @Test fun whatTheLineUnderThemSoundsLike() {
-        assertEquals(StatusTone.live, RideStatus.Coming(2, "British Library", isTight = false).tone)
+        assertEquals(StatusTone.live, RideStatus.Coming(2, "British Library").tone)
         assertEquals(StatusTone.good, RideStatus.OnTime.tone)
         assertEquals(StatusTone.quiet, RideStatus.TimetableOnly.tone)
         assertEquals(StatusTone.warning, RideStatus.Late(3).tone)

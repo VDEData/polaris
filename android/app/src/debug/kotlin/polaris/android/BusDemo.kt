@@ -24,12 +24,14 @@ import java.time.temporal.ChronoUnit
 import kotlin.math.roundToInt
 
 /**
- * `--es demo bus [--es demoBus live|two|none|down|lost|work|last|off|change|empty|boards|long]`: a canned bus
+ * `--es demo bus [--es demoBus live|two|busy|none|down|lost|work|last|off|change|empty|boards|long]`: a canned bus
  * trip, King's Cross to Newington Green, with buses that move (iOS's `BusDemo`). It opens on its routes; the first is the
  * bus. The route, stops and times are made up here and answered in TfL's and Transitous's own
  * shapes, so the real reading, matching and picking runs; nothing is fetched for it.
  * - `live`: one line, a bus every few minutes.
  * - `two`: a second line that would do, and a train to change to.
+ * - `busy`: six minutes from the stop, on a street with a bus a minute on two lines: ones you'd run
+ *   for, and one nobody could get.
  * - `none`: TfL answers with no buses, so the timetable stands.
  * - `down`: TfL's live times can't be reached.
  * - `lost`: TfL answers for twenty seconds, then no more: after two minutes the buses stop.
@@ -51,6 +53,13 @@ internal class BusDemo(private val scenario: String) : HttpTransport {
     /** Two lines from the stop, and a train to change to. */
     private val hasChange = scenario == "two" || scenario == "change" || scenario == "long"
 
+    /** The other line would do for the ride. */
+    private val hasOther = hasChange || scenario == "busy"
+
+    private val here = here(scenario)
+    /** Minutes to the stop on foot. */
+    private val walk = if (scenario == "busy") 6.0 else 3.0
+
     private fun at(minutes: Double): Instant = began.plusSeconds((minutes * 60).roundToInt().toLong())
 
     /** A stop along the way, with how long after the stop you get on at a bus is there. */
@@ -60,6 +69,7 @@ internal class BusDemo(private val scenario: String) : HttpTransport {
     private val buses: List<Triple<String, String, Double>> = when (scenario) {
         "none", "last", "off", "empty", "boards" -> emptyList()
         "long" -> listOf(Triple("73", "LTZ1701", 3.0), Triple("476", "LTZ2102", 6.0), Triple("N73", "LTZ1702", 9.0), Triple("73", "LTZ1703", 16.0), Triple("476", "LTZ2103", 21.0))
+        "busy" -> listOf(Triple("476", "LTZ2100", 1.2), Triple("73", "LTZ1701", 3.3), Triple("476", "LTZ2101", 5.6), Triple("73", "LTZ1702", 7.8), Triple("476", "LTZ2102", 8.4), Triple("73", "LTZ1703", 9.6), Triple("73", "LTZ1704", 12.0), Triple("476", "LTZ2103", 15.0))
         "two", "change" -> listOf(Triple("73", "LTZ1701", 3.0), Triple("476", "LTZ2102", 6.0), Triple("73", "LTZ1702", 9.0), Triple("73", "LTZ1703", 16.0), Triple("476", "LTZ2103", 21.0))
         else -> listOf(Triple("73", "LTZ1701", 2.5), Triple("73", "LTZ1702", 7.0), Triple("73", "LTZ1703", 13.0), Triple("73", "LTZ1704", 19.0), Triple("73", "LTZ1705", 26.0))
     }
@@ -102,11 +112,11 @@ internal class BusDemo(private val scenario: String) : HttpTransport {
     private val stopOn = if (scenario == "long") "King's Cross and St. Pancras International Station" else STOP_ON
 
     private val bus: List<Part> = buildList {
-        add(Part("walking", "King's Cross", stopOn, 3.0, 6.0, listOf(HERE, CALLS[ON].at), metres = 210.0))
+        add(Part("walking", "King's Cross", stopOn, 6.0 - walk, 6.0, listOf(here, CALLS[ON].at), metres = 70 * walk))
         add(
             Part(
                 "bus", stopOn, CALLS[OFF].name, 6.0, 24.0, CALLS.subList(ON, OFF + 1).map { it.at }, line = "73", lineId = "73", agency = "London Buses",
-                headsign = CALLS.last().name, others = if (scenario == "long") listOf("476" to "Northumberland Park", "N73" to "Walthamstow Central") else if (hasChange) listOf("476" to "Northumberland Park") else emptyList(), stand = CALLS[ON].letter,
+                headsign = CALLS.last().name, others = if (scenario == "long") listOf("476" to "Northumberland Park", "N73" to "Walthamstow Central") else if (hasOther) listOf("476" to "Northumberland Park") else emptyList(), stand = CALLS[ON].letter,
                 stops = CALLS.subList(ON + 1, OFF + 1).map { it.name },
             ),
         )
@@ -123,7 +133,7 @@ internal class BusDemo(private val scenario: String) : HttpTransport {
 
     /** Another way, for the list to have more than one: the Victoria line and a longer walk. */
     private val tube: List<Part> = listOf(
-        Part("walking", "King's Cross", "King's Cross St. Pancras Underground Station", 2.0, 6.0, listOf(HERE, KINGS_CROSS), metres = 260.0),
+        Part("walking", "King's Cross", "King's Cross St. Pancras Underground Station", 2.0, 6.0, listOf(here, KINGS_CROSS), metres = 260.0),
         Part(
             "tube", "King's Cross St. Pancras Underground Station", "Highbury & Islington Underground Station", 6.0, 10.0, listOf(KINGS_CROSS, HIGHBURY),
             line = "Victoria", lineId = "victoria", agency = "London Underground (TfL)", headsign = "Walthamstow Central", stand = "3",
@@ -240,7 +250,7 @@ internal class BusDemo(private val scenario: String) : HttpTransport {
         private const val ON = 4
         private const val OFF = 10
         private val STOP_ON = CALLS[ON].name
-        private val HERE = Coordinate(51.5312, -0.1245)
+        private fun here(scenario: String) = if (scenario == "busy") Coordinate(51.5272, -0.1197) else Coordinate(51.5312, -0.1245)
         private val THERE = Coordinate(51.5518, -0.0846)
         private val CANONBURY = Coordinate(51.5482, -0.0921)
         private val HACKNEY = Coordinate(51.5471, -0.0563)
@@ -251,7 +261,7 @@ internal class BusDemo(private val scenario: String) : HttpTransport {
         private val LONDON = ZoneId.of("Europe/London")
 
         fun query(scenario: String) = JourneyQuery(
-            Place(id = "demo-here", name = "King's Cross", coordinate = HERE),
+            Place(id = "demo-here", name = "King's Cross", coordinate = here(scenario)),
             if (scenario == "two" || scenario == "change") Place(id = "demo-hackney", name = "Hackney Central", coordinate = HACKNEY)
             else Place(id = "demo-there", name = "Newington Green", coordinate = THERE),
             TimeMode.LeaveNow,

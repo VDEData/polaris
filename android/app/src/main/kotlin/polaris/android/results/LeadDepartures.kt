@@ -69,7 +69,7 @@ internal fun LeadDepartures(graph: AppGraph, planned: Journey, leaving: TimeMode
         is LeadBoard.Departures -> DeparturePicker(
             lead.board, lead.ride, plan.ready[lead.ride.id] ?: now, graph.clock(), plan.differences[lead.ride.id],
             onPick = { planner.take(it, lead.ride, planned, leaving) }, onAll = { onAll(lead.ride) }, modifier,
-            isShared = RouteStep.isShared(lead.ride, lead.board),
+            isShared = RouteStep.isShared(lead.ride, lead.board), run = plan.runs[lead.ride.id] ?: 0.0,
         )
         is LeadBoard.Asking -> PickerPlaceholder(modifier, isShared = RouteStep.isShared(lead.ride, null))
         LeadBoard.None -> {}

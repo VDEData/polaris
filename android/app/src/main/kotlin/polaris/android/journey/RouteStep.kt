@@ -39,6 +39,8 @@ internal data class RouteStep(
     val board: DepartureBoard? = null,
     /** When you can be at the ride's stop at the soonest. */
     val ready: Instant = departure,
+    /** How many seconds sooner than [ready] a run would have you there. */
+    val run: Double = 0.0,
     /** What each other departure would do to when you get there, in minutes. */
     val differences: Map<String, Int>? = null,
     val platform: String? = null,
@@ -141,7 +143,7 @@ internal data class RouteStep(
                 val ready = (if (trip != null) trip.ready(leg) else plan?.ready?.get(leg.id)) ?: now
                 val bus = planner.bus(service, leg, now)
                 step.copy(
-                    board = board, ready = ready, bus = bus,
+                    board = board, ready = ready, run = (if (trip != null) trip.run(leg) else plan?.runs?.get(leg.id)) ?: 0.0, bus = bus,
                     differences = if (trip != null) trip.differences(leg) else plan?.differences?.get(leg.id),
                     platform = if (trip != null) trip.platform(leg) else service?.platform ?: leg.platform,
                     isAboard = trip != null && trip.legIndex == index && trip.boarded,

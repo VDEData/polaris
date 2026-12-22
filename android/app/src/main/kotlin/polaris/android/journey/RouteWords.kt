@@ -42,7 +42,7 @@ internal fun captionText(caption: DepartureChoices.Caption): String = when (capt
 internal fun choiceText(choice: DepartureChoices.Choice, state: ChoiceState): String =
     if (state == ChoiceState.gone) stringResource(R.string.strip_gone) else captionText(choice.caption)
 
-/** The same departure for TalkBack, with its [line] where the ride has more than one: "08:47, 476, gets you there 3 min later, live". */
+/** The same departure for TalkBack, with its [line] where the ride has more than one: "08:47, 476, gets you there 3 min later, live"; one to run for says so. */
 @Composable
 internal fun spokenChoice(choice: DepartureChoices.Choice, state: ChoiceState, line: String?): String {
     val caption = choice.caption
@@ -53,8 +53,9 @@ internal fun spokenChoice(choice: DepartureChoices.Choice, state: ChoiceState, l
         DepartureChoices.Caption.Same, is DepartureChoices.Caption.Change -> spokenChange(caption)
         else -> captionText(caption)
     }
+    val run = if (choice.isRun(state)) stringResource(R.string.picker_if_you_run) else null
     val live = if (choice.departure.isRealtime && state.canBeTaken) stringResource(R.string.picker_spoken_live) else null
-    return listOfNotNull(Clock.of(choice.departure.expected), line?.ifEmpty { null }, means, live).joinToString(", ")
+    return listOfNotNull(Clock.of(choice.departure.expected), line?.ifEmpty { null }, means, run, live).joinToString(", ")
 }
 
 /** What a departure does to when you get there, in words: "gets you there 10 minutes later". */
@@ -81,7 +82,11 @@ internal fun statusText(status: RideStatus): String = when (status) {
             status.stopsAway == 1 -> stringResource(R.string.ride_next)
             else -> pluralStringResource(R.plurals.ride_stops_away, status.stopsAway - 1, status.stopsAway - 1, status.nextStopName)
         }
-        if (status.isTight) stringResource(R.string.ride_tight_live, away) else away
+        when (status.short) {
+            RideStatus.Short.run -> stringResource(R.string.ride_run_live, away)
+            RideStatus.Short.hurry -> stringResource(R.string.ride_tight_live, away)
+            null -> away
+        }
     }
     RideStatus.OnTime -> stringResource(R.string.ride_on_time)
     is RideStatus.Late -> stringResource(R.string.ride_late, status.minutes)
@@ -100,7 +105,7 @@ internal fun statusText(status: RideStatus): String = when (status) {
         )
         status.next?.let { stringResource(R.string.ride_instead, went, Clock.of(it)) } ?: went
     }
-    RideStatus.Tight -> stringResource(R.string.ride_tight)
+    is RideStatus.Tight -> stringResource(if (status.short == RideStatus.Short.run) R.string.ride_run else R.string.ride_tight)
     RideStatus.Looking -> stringResource(R.string.ride_looking)
     RideStatus.Unavailable -> stringResource(R.string.ride_unavailable)
     RideStatus.TimetableOnly -> stringResource(R.string.ride_timetable_only)

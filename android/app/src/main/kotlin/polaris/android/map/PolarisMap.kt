@@ -7,10 +7,12 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import polaris.engine.BusMark
 import polaris.engine.BusStop
 import polaris.engine.BusStopVisibility
 import polaris.engine.Coordinate
 import polaris.engine.LiveBusStore
+import polaris.engine.ScreenRect
 import java.time.Instant
 import android.annotation.SuppressLint
 import android.content.ComponentCallbacks2
@@ -60,8 +62,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import polaris.android.R
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -138,8 +145,10 @@ fun PolarisMap(
     frame: JourneyMap.Bounds? = drawing?.bounds,
     /** What the camera fits routes inside, when more covers the map than its credit must clear (a docked card). */
     fitPadding: PaddingValues = contentPadding,
-    /** Uncovered viewport padding for bus stop discovery (excludes sheet/card and bars, not small corner buttons). */
+    /** What hides the map itself (a sheet or card and the bars, not small corner buttons): bus stops are looked for, and a route's buses kept whole, in the rest. */
     busStopPadding: PaddingValues = contentPadding,
+    /** Where the controls and cards laid over the map are, in the window's own pixels: no bus says anything under them. Asked for as the buses are drawn. */
+    overMap: () -> Collection<Rect> = { emptyList() },
     /**
      * A change here fits [frame] again inside the padding of that moment (a docked card measured
      * after the routes came). Not the padding itself: a sheet being dragged changes it every frame.
@@ -214,6 +223,10 @@ fun PolarisMap(
     val latestAllowJourneyStopTap by rememberUpdatedState(allowJourneyStopTap)
     val latestClock by rememberUpdatedState(clock)
     var mapSize by remember { mutableStateOf(IntSize.Zero) }
+    // What the credit covers, and where the map itself starts, in the window.
+    var creditRect by remember { mutableStateOf(Rect.Zero) }
+    var mapAt by remember { mutableStateOf(Offset.Zero) }
+    /** The map has come to rest somewhere else, or something over it has. */
     var cameraSettled by remember { mutableIntStateOf(0) }
 
     DisposableEffect(owner, mapView) {
@@ -293,36 +306,7 @@ fun PolarisMap(
         combine(store.polylines, store.rendered.map { it.showsRoad }.distinctUntilChanged()) { overlays, shows -> if (shows) overlays else emptyList() }
             .distinctUntilChanged().collect { PolarisBusLayers.showCorridors(s, it) }
     }
-    LaunchedEffect(map, style, imageCache, liveBuses, colors) {
-        val s = style ?: return@LaunchedEffect
-        val cache = imageCache ?: return@LaunchedEffect
-        val store = liveBuses ?: return@LaunchedEffect
-        val m = map ?: return@LaunchedEffect
-        var previousPositions = emptyMap<String, Coordinate>()
-        // Drawn again once a zoom settles too: how close two buses look decides whether both show.
-        combine(store.rendered, snapshotFlow { cameraSettled }) { state, _ -> state }.collectLatest { state ->
-            if (state.buses.isEmpty()) {
-                previousPositions = emptyMap()
-                PolarisBusLayers.showBuses(context, s, cache, colors, emptyList(), emptyMap(), latestClock())
-                return@collectLatest
-            }
-            val startPositions = previousPositions
-            val steps = if (startPositions.isEmpty()) 1 else 8
-            val stepMs = if (state.isGoMode) 180L else 95L
-            for (step in 1..steps) {
-                val fraction = step.toDouble() / steps.toDouble()
-                val interp = PolarisBusLayers.interpolatePositions(startPositions, state.buses, fraction)
-                PolarisBusLayers.showBuses(
-                    context, s, cache, colors, state.buses, interp, latestClock(),
-                    PolarisBusLayers.degreesPerDp(m, mapSize.width, mapSize.height, density.density), state.isRoute, state.stop,
-                )
-                previousPositions = interp
-                if (step < steps) delay(stepMs)
-            }
-        }
-    }
-
-    // Fit the camera to the journey, inside whatever covers the map.
+    // What shows of the map, for a route's buses to keep to. Read only as they're drawn: none of it draws the map again.
     val padding = with(density) {
         intArrayOf(
             // MapLibre takes left, top, right, bottom: in a right-to-left layout start is the right.
@@ -342,6 +326,45 @@ fun PolarisMap(
     // Only a journey not fitted before: after a rotation the saved camera stays where it was.
     val currentPadding by rememberUpdatedState(padding)
     val currentVisiblePadding by rememberUpdatedState(visiblePadding)
+    val latestOverMap by rememberUpdatedState(overMap)
+    val latestShowLocation by rememberUpdatedState(showLocation)
+    LaunchedEffect(map, style, imageCache, liveBuses, colors) {
+        val s = style ?: return@LaunchedEffect
+        val cache = imageCache ?: return@LaunchedEffect
+        val store = liveBuses ?: return@LaunchedEffect
+        val m = map ?: return@LaunchedEffect
+        var previousPositions = emptyMap<String, Coordinate>()
+        var marks: Map<String, BusMark>? = null
+        // Drawn again once a zoom settles too: how close two buses look decides what each says.
+        combine(store.rendered, snapshotFlow { cameraSettled }) { state, _ -> state }.collectLatest { state ->
+            // Worked out once for each place they move to and each view, not for the steps between.
+            marks = if (state.isRoute) PolarisBusLayers.marks(
+                m, density.density, state, before = marks.orEmpty(),
+                view = shownPart(mapSize, currentVisiblePadding, density.density),
+                covered = (latestOverMap() + creditRect).map { it.translate(-mapAt).inDp(density.density) },
+                you = if (latestShowLocation) LocationDot.where(m) else null,
+            ) else null
+            if (state.buses.isEmpty()) {
+                previousPositions = emptyMap()
+                PolarisBusLayers.showBuses(context, s, cache, colors, emptyList(), emptyMap(), latestClock())
+                return@collectLatest
+            }
+            val startPositions = previousPositions
+            val steps = if (startPositions.isEmpty()) 1 else 8
+            val stepMs = if (state.isGoMode) 180L else 95L
+            for (step in 1..steps) {
+                val fraction = step.toDouble() / steps.toDouble()
+                val interp = PolarisBusLayers.interpolatePositions(startPositions, state.buses, fraction)
+                PolarisBusLayers.showBuses(
+                    context, s, cache, colors, state.buses, interp, latestClock(), marks, state.isAboard,
+                )
+                previousPositions = interp
+                if (step < steps) delay(stepMs)
+            }
+        }
+    }
+
+    // Fit the camera to the journey, inside whatever covers the map.
     // Whether any of the map shows inside the padding (a sheet at full height covers it all): a
     // fit waits until it does, then happens once, so a page opened from a full sheet frames its
     // place when the sheet comes down rather than fitting into no room at all.
@@ -441,6 +464,7 @@ fun PolarisMap(
         val m = map ?: return@LaunchedEffect
         if (mapSize.width <= 0 || mapSize.height <= 0) return@LaunchedEffect
         delay(120)
+        cameraSettled++
         val pos = m.cameraPosition
         val snap = pos.target?.let { CameraSnapshot(Coordinate(it.latitude, it.longitude), pos.zoom) }
         latestOnRegionChanged(
@@ -483,12 +507,19 @@ fun PolarisMap(
         LocationDot.update(context, m, s, showLocation, colors)
     }
 
-    Box(modifier.onSizeChanged { mapSize = it }) {
+    Box(modifier.onSizeChanged { mapSize = it }.onGloballyPositioned { mapAt = it.positionInRoot() }) {
         key(mapView) { AndroidView(factory = { mapView }, modifier = Modifier.matchParentSize()) }
         overlay()
-        MapCredit(colors, contentPadding)
+        MapCredit(colors, contentPadding) { creditRect = it }
     }
 }
+
+/** The part of the map left showing by [padding] (left, top, right, bottom, in pixels), in dp; null where that's next to nothing. */
+private fun shownPart(size: IntSize, padding: IntArray, density: Float): ScreenRect? =
+    Rect(padding[0].toFloat(), padding[1].toFloat(), (size.width - padding[2]).toFloat(), (size.height - padding[3]).toFloat())
+        .takeIf { it.width > 80 * density && it.height > 80 * density }?.inDp(density)
+
+private fun Rect.inDp(density: Float) = ScreenRect((left / density).toDouble(), (top / density).toDouble(), (right / density).toDouble(), (bottom / density).toDouble())
 
 /**
  * OpenFreeMap's required credit. The rule, for every screen:
@@ -503,7 +534,7 @@ fun PolarisMap(
  * Screens keep that corner clear.
  */
 @Composable
-private fun BoxScope.MapCredit(colors: PolarisColors, contentPadding: PaddingValues) {
+private fun BoxScope.MapCredit(colors: PolarisColors, contentPadding: PaddingValues, onPlaced: (Rect) -> Unit) {
     val direction = LocalLayoutDirection.current
     val uri = LocalUriHandler.current
     var open by remember { mutableStateOf(false) }
@@ -528,6 +559,7 @@ private fun BoxScope.MapCredit(colors: PolarisColors, contentPadding: PaddingVal
             Text(
                 MapStyle.ATTRIBUTION,
                 modifier = Modifier
+                    .onGloballyPositioned { onPlaced(it.boundsInRoot()) }
                     // Opaque, so the map's own place labels don't show through the credit; it covers only its own words.
                     .background(colors.paper, RoundedCornerShape(6.dp))
                     .padding(horizontal = 6.dp, vertical = 2.dp),
@@ -725,6 +757,10 @@ private object JourneyLayers {
 
 /** The person's dot, from Android's own location provider; never started without permission. */
 private object LocationDot {
+    /** Where it's drawn, once it is. */
+    fun where(map: MapLibreMap): Coordinate? =
+        map.locationComponent.takeIf { it.isLocationComponentActivated && it.isLocationComponentEnabled }?.lastKnownLocation?.let { Coordinate(it.latitude, it.longitude) }
+
     @SuppressLint("MissingPermission")
     fun update(context: Context, map: MapLibreMap, style: Style, show: Boolean, colors: PolarisColors) {
         val component = map.locationComponent

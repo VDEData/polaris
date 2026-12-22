@@ -642,13 +642,16 @@ data class TripTimeline(
                 // The walk on to its stop, where it's another one.
                 val walkOn = further(planned)
                 val shift = at since plannedAt
+                // On the walk to it now, and that could be a run.
+                val there = if (index == current + 1) minOf(at, arrive ?: at) else at
+                val run = if (index == current + 1 && arrive != null) PlannedTrip.run(arrive since now) else 0.0
                 // As tight as the plan had it is fine; running early, it can go before you're there.
                 val leaves = minOf(from, leg.departure).plusSeconds(walkOn - 30)
                 step = when {
                     unlisted -> soonest(from) ?: if (asPlanned.departure >= leaves) unsure() else beyond(from)
                     abs(shift) < onPlan && !plannedCancelled && asPlanned.departure >= leaves -> asPlanned
-                    // The one you chose, even if you'd have to hurry.
-                    known?.isInsisted == true && !plannedCancelled && asPlanned.departure >= at.plusSeconds(walkOn - PlannedTrip.HURRY_SECONDS) -> asPlanned
+                    // The one you chose, even if you'd have to hurry for it.
+                    known?.isInsisted == true && !plannedCancelled && asPlanned.departure >= there.plusSeconds(walkOn - run - PlannedTrip.HURRY_SECONDS) -> asPlanned
                     // Early: whatever you can now make that gets there first.
                     shift < 0 -> soonest(from) ?: if (plannedCancelled || asPlanned.departure < leaves) beyond(from) else asPlanned
                     asPlanned.departure >= from.plusSeconds(walkOn) && !plannedCancelled -> asPlanned

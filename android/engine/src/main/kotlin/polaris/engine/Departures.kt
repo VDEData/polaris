@@ -113,10 +113,10 @@ data class DepartureBoard(
             return soonestThere(running.filter { it.expected > planned.expected })
         }
 
-    /** Something leaving before the planned one that gets there sooner, worth running for if it hasn't gone. */
-    fun earlierThanPlanned(after: Instant): Departure? {
+    /** Something leaving before the planned one that gets there sooner, worth running for if it hasn't gone; one of those [isOpen] to you. */
+    fun earlierThanPlanned(after: Instant, isOpen: (Departure) -> Boolean = { true }): Departure? {
         val planned = planned ?: return null
-        val best = soonestThere(running.filter { it.expected < planned.expected && it.expected > after }) ?: return null
+        val best = soonestThere(running.filter { it.expected < planned.expected && it.expected > after && isOpen(it) }) ?: return null
         val gain = arrivalDifference(best) ?: return null
         return if (gain < 0) best else null
     }

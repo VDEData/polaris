@@ -97,7 +97,8 @@ class DepartureChoicesTest {
     @Test fun theLineSaysWhereYourBusIsOrWhyItIsnt() {
         val service = departure("tfl-A", at = 9)
         assertNull(status(service), "nothing to add to the control")
-        assertEquals(RideStatus.Tight, status(service, ready = 10))
+        assertEquals(RideStatus.Tight(RideStatus.Short.hurry), status(service, ready = 10))
+        assertEquals(RideStatus.Tight(RideStatus.Short.run), status(service, ready = 10.5))
         val timetable = service.copy(id = "t", isRealtime = false)
         assertEquals(RideStatus.Looking, status(timetable, state = RideTimes.State.loading))
         assertEquals(RideStatus.Unavailable, status(timetable, state = RideTimes.State.unavailable))
@@ -109,8 +110,9 @@ class DepartureChoicesTest {
         assertNull(status(timetable, state = RideTimes.State.notTfL))
         val stop = TfLBuses.Route.Stop("s1", "Stop A", null, stop)
         val approach = BusSnapshot.Approach("A", "244", "244", "Abbey Wood", at(9), 2, "Euston Station", stop, null)
-        assertEquals(RideStatus.Coming(2, "Euston Station", isTight = false), status(service, approach))
-        assertEquals(RideStatus.Coming(2, "Euston Station", isTight = true), status(service, approach, ready = 10))
+        assertEquals(RideStatus.Coming(2, "Euston Station"), status(service, approach))
+        assertEquals(RideStatus.Coming(2, "Euston Station", RideStatus.Short.hurry), status(service, approach, ready = 10))
+        assertEquals(RideStatus.Coming(2, "Euston Station", RideStatus.Short.run), status(service, approach, ready = 12))
     }
 
     @Test fun theLineSaysWhatBecameOfTheOneYouTapped() {

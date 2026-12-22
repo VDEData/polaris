@@ -103,6 +103,10 @@ class GoBusTest {
             val drive = Drive(this, bus25, at(302), mapOf(leg.id to DepartureBoard("B", listOf(first, yours), "tfl-X")), place, picks = mapOf(leg.id to DeparturePick(yours, byYou)))
             drive.refresh()
             assertEquals(at(780), drive.trip.timeline.steps[1].departure)
+            // Off the screen it's said just the same.
+            val said = (drive.trip.card().step as? TripCard.Step.Waiting)?.sooner
+            assertEquals(drive.trip.soonerBus?.let { listOf(it.bus.line, it.bus.expected, it.minutes) }, said?.let { listOf(it.line, it.at, it.minutes) })
+            assertEquals(drive.trip.soonerBus?.let { it.bus.line == "25" }, said?.isEarlier)
             return drive.trip.soonerBus
         }
         assertEquals("tfl-Z" to 7, sooner(bus("tfl-Z", "205", 360))?.let { it.bus.id to it.minutes })
@@ -196,7 +200,7 @@ class GoBusTest {
 
     // The buses on the map
 
-    /** On the way to the stop only the buses you could be there for; at it every one still to come; on the bus the map is left as it is. */
+    /** On the way to the stop only the buses you could be there for, a run included; at it every one still to come; on the bus only yours. */
     @Test fun theMapShowsOnlyBusesYouCouldCatch() = runTest {
         val road = Road(this)
         road.buses = bus("X", "244", 1 to 400, 3 to 1120) + bus("Y", "244", 1 to 960, 3 to 1680)
@@ -205,17 +209,83 @@ class GoBusTest {
         val trip = road.trip(journey)
         trip.refresh()
         assertEquals(0, trip.legIndex)
-        val from = assertNotNull(trip.busesFrom)
-        assertTrue(from > after(60) && from <= after(300), "$from")
+        val reach = assertNotNull(trip.busReach)
+        val onFoot = assertNotNull(trip.ready(ride))
+        assertTrue(reach.canCatch(onFoot.plusSeconds(-90)) && reach.needsRun(onFoot.plusSeconds(-90)), "at a run")
+        assertTrue(!reach.canCatch(after(60)), "nobody covers it in a minute")
+        assertTrue(!reach.needsRun(onFoot.plusSeconds(60)))
         road.now = after(300)
+        road.hear(ride)
         road.see(stop)
         trip.refresh()
-        assertTrue(trip.isWaiting)
-        assertTrue(assertNotNull(trip.busesFrom) <= after(240))
+        assertTrue(trip.isWaiting && !trip.isOnBus)
+        assertEquals(ride.id, trip.departuresAhead?.ride?.id, "still the thing to decide")
+        val waiting = assertNotNull(trip.busReach)
+        assertTrue(waiting.canCatch(after(300)) && !waiting.needsRun(after(300)), "nothing to run for at the stop")
         road.now = after(410)
         trip.take(LiveTrip.Step.Boarded(ride))
         assertTrue(trip.isRiding)
-        assertNull(trip.busesFrom)
+        assertTrue(trip.busReach == null && trip.isOnBus)
+        assertNull(trip.departuresAhead)
+    }
+
+    /** One you'd have to run for is offered as that, taken it's yours, and one gone before you could run there isn't mentioned. */
+    @Test fun anEarlierBusYoudRunForIsOfferedAsARun() = runTest {
+        val planned = Go.busJourney()
+        val leg = planned.legs[1]
+        fun at(seconds: Int) = Go.t0.plusSeconds(seconds.toLong())
+        fun bus(id: String, seconds: Int) = Departure(
+            id = id, line = "25", mode = LegMode.bus, lineColor = null, headsign = "Ilford", stopName = "B", stopCoordinate = Go.b,
+            scheduled = at(seconds), expected = at(seconds), isRealtime = true, isCancelled = false, arrivalThere = at(seconds + 600),
+        )
+        val buses = listOf(bus("tfl-W", 60), bus("tfl-Z", 200), bus("tfl-X", 450))
+        val drive = Drive(this, planned, at(0), mapOf(leg.id to DepartureBoard("B", buses, "tfl-X")), Go.a, picks = mapOf(leg.id to DeparturePick(buses[2])))
+        drive.see(at(0), Go.a)
+        drive.refresh()
+        val trip = drive.trip
+        val earlier = trip.earlier(assertNotNull(trip.connection))
+        assertEquals(Triple("tfl-Z", 4, true), earlier?.let { Triple(it.departure.id, it.minutes, it.isRun) })
+        assertEquals(mapOf("tfl-Z" to -4), trip.differences(leg))
+        // They're at the top of the page while you walk, not after you've scrolled for them.
+        val ahead = assertNotNull(trip.departuresAhead)
+        assertEquals(leg.id to 3, ahead.ride.id to ahead.board.departures.size)
+        assertTrue(!trip.isARun)
+        trip.pick(buses[1], leg)
+        assertEquals(at(200), trip.nextRideDeparture)
+        assertNull(trip.connection?.let(trip::earlier))
+        // You know a walk won't do: it says run, until a run wouldn't do either.
+        assertEquals(Connection.Verdict.missing, trip.connection?.verdict)
+        assertTrue(trip.isARun)
+        drive.see(at(150), Go.a)
+        drive.refresh()
+        assertEquals(Connection.Verdict.missing to at(200), trip.connection?.verdict to trip.nextRideDeparture)
+        assertTrue(!trip.isARun)
+    }
+
+    /** A walk with no path drawn is measured straight to its end: 280 m is no three-minute walk, nor a run of a minute and a half. */
+    @Test fun aWalkWithNoPathDrawnIsMeasuredStraight() = runTest {
+        fun at(seconds: Int) = Go.t0.plusSeconds(seconds.toLong())
+        val planned = Go.busJourney().let { plan -> plan.copy(legs = plan.legs.mapIndexed { i, leg -> if (i == 0) leg.copy(path = listOf(Go.b)) else leg }) }
+        val leg = planned.legs[1]
+        fun bus(id: String, seconds: Int) = Departure(
+            id = id, line = "25", mode = LegMode.bus, lineColor = null, headsign = "Ilford", stopName = "B", stopCoordinate = Go.b,
+            scheduled = at(seconds), expected = at(seconds), isRealtime = true, isCancelled = false, arrivalThere = at(seconds + 600),
+        )
+        val drive = Drive(this, planned, at(200), mapOf(leg.id to DepartureBoard("B", listOf(bus("tfl-X", 330), bus("tfl-Y", 900)), "tfl-X")), Go.a,
+            picks = mapOf(leg.id to DeparturePick(bus("tfl-X", 330))))
+        drive.see(at(200), Go.a)
+        drive.refresh()
+        val trip = drive.trip
+        assertEquals(0, trip.legIndex)
+        assertNull(trip.walkProgress)
+        val reach = assertNotNull(trip.busReach(leg))
+        assertEquals(at(390), reach.walking, "207 seconds off, to the half minute, though the walk was to end at 300")
+        assertEquals(at(300), reach.from, "half of that at a run")
+        assertTrue(trip.isARun, "the one at 330")
+        drive.see(at(270), Go.a)
+        drive.refresh()
+        assertEquals(Connection.Verdict.missing to at(330), trip.connection?.verdict to trip.nextRideDeparture)
+        assertTrue(!trip.isARun)
     }
 
     // The bus you're going for

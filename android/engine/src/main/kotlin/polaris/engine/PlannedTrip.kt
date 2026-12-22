@@ -2,6 +2,8 @@ package polaris.engine
 
 import java.time.Instant
 import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
 
 /**
  * A route before you press Go, as it stands this minute: each ride with the departure you'd take,
@@ -20,6 +22,8 @@ data class PlannedTrip(
     val lost: Map<String, Lost> = emptyMap(),
     /** When you can be at each ride's stop at the soonest. */
     val ready: Map<String, Instant> = emptyMap(),
+    /** How much sooner than that a run would have you there, in seconds. Not for a change: the ride before has to get in first. */
+    val runs: Map<String, Double> = emptyMap(),
     /**
      * What each of a ride's other departures would do to when you get there, in minutes as the clock
      * times show them: the whole route's arrival, so a later bus that still meets the same train
@@ -69,6 +73,9 @@ data class PlannedTrip(
 
     fun board(ride: Leg): DepartureBoard? = boards[ride.id]
 
+    /** Which of a ride's departures you could still catch; null until it's known when you'd be there. */
+    fun reach(ride: Leg, now: Instant): BusReach? = ready[ride.id]?.let { BusReach.of(it, runs[ride.id] ?: 0.0, now) }
+
     /** The departure a ride is going for. */
     fun service(ride: Leg): Departure? = boards[ride.id]?.planned
 
@@ -78,6 +85,12 @@ data class PlannedTrip(
 
         /** Late by no more than this and you may still make it. */
         const val HURRY_SECONDS = 60.0
+
+        /** Nobody runs for a bus for longer than this. */
+        const val LONGEST_RUN_SECONDS = 5 * 60.0
+
+        /** What running a walk of these seconds saves, at twice a walking pace. */
+        fun run(walk: Double): Double = min(max(0.0, walk) / 2, LONGEST_RUN_SECONDS)
 
         /**
          * Another bus has to get you there this much sooner to take the place of the one you've been
@@ -127,9 +140,10 @@ data class PlannedTrip(
                     DeparturePick.Standing.Unseen -> pick.also { kept = kept.keeping(it, now) ?: kept }
                     is DeparturePick.Standing.Lost -> null.also { lost[leg.id] = Lost(pick, standing.reason) }
                 } ?: continue
-                // Running wouldn't do it: at twice a walking pace it has gone before you're there.
+                // Running wouldn't do it: it has gone before you're there. Kept a minute longer than it's
+                // offered (BusReach), so one you've just taken isn't dropped as its time shifts.
                 val extra = yours.departure.extraWalk(ride)
-                if (leg.id == ride.id && yours.time < ready.plusSeconds(extra - (reach.leadIn + extra) / 2 - HURRY_SECONDS)) {
+                if (leg.id == ride.id && yours.time < ready.plusSeconds(extra - run(reach.leadIn + extra) - HURRY_SECONDS)) {
                     lost[leg.id] = Lost(pick, Lost.Reason.tooFar)
                     continue
                 }
@@ -197,7 +211,8 @@ data class PlannedTrip(
                 val index = plan.legs.indexOfFirst { it.id == leg.id }
                 // A later ride's departures are still to come in: what an earlier one could meet there isn't known.
                 val isWaiting = plan.legs.drop(index + 1).any { it.mode.isTransit && it.id !in boards }
-                val open = known.departures.filter { !it.isCancelled && it.id != known.plannedId && !it.isTooSoon(leg, from) }
+                val run = if (index == first) run(reach.leadIn) else 0.0
+                val open = known.departures.filter { !it.isCancelled && it.id != known.plannedId && !it.isTooSoon(leg, from, run) }
                 leg.id to open.take(COMPARED).mapNotNull { departure ->
                     val other = timed(asked, if (leg.id == ride.id) departure else chosen, leg.id to departure)
                     // Past what a later ride's departures cover it would be a guess.
@@ -205,7 +220,7 @@ data class PlannedTrip(
                     else departure.id to Strip.shownMinutes(timeline.arrival, other.arrival)
                 }.toMap()
             }.toMap()
-            return PlannedTrip(timeline, boards, picks, lost, atStop, differences, passed, cancelled, missed)
+            return PlannedTrip(timeline, boards, picks, lost, atStop, mapOf(ride.id to run(reach.leadIn)), differences, passed, cancelled, missed)
         }
 
         /**

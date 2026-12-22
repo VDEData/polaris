@@ -302,7 +302,7 @@ private fun Times(step: RouteStep, loading: Loadable<DepartureBoard>?, now: Inst
     val board = step.board
     when {
         board != null && board.departures.isNotEmpty() ->
-            DeparturePicker(board, leg, step.ready, now, step.differences, onPick = { actions.pick(it, leg) }, onAll = { actions.all(leg) }, Modifier.words(), step.isShared)
+            DeparturePicker(board, leg, step.ready, now, step.differences, onPick = { actions.pick(it, leg) }, onAll = { actions.all(leg) }, Modifier.words(), step.isShared, step.run)
         loading is Loadable.Failed -> Text(reasonText(loading.reason), Modifier.words(), style = MaterialTheme.typography.bodyMedium, color = c.inkSoft)
         loading is Loadable.Loaded -> Text(stringResource(R.string.strip_none), Modifier.words(), style = MaterialTheme.typography.bodyMedium, color = c.inkSoft)
         else -> PickerPlaceholder(Modifier.words(), step.isShared)
@@ -319,7 +319,7 @@ private fun Times(step: RouteStep, loading: Loadable<DepartureBoard>?, now: Inst
 internal fun StatusLine(status: RideStatus, modifier: Modifier = Modifier, show: (() -> Unit)? = null) {
     val c = polaris
     val tone = status.tone
-    val isWarning = tone == StatusTone.warning || (status as? RideStatus.Coming)?.isTight == true
+    val isWarning = tone == StatusTone.warning || (status as? RideStatus.Coming)?.short != null
     Row(
         Modifier.fillMaxWidth()
             .then(if (show != null) Modifier.clickable(role = Role.Button, onClickLabel = stringResource(R.string.bus_stop_focus_bus), onClick = show).heightIn(min = Dimens.control) else Modifier.heightIn(min = 32.dp))

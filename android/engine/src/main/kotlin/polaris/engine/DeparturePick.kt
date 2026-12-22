@@ -81,8 +81,16 @@ val Departure.isTracked: Boolean get() = isLive
 /** Gone, with a minute's grace for doors closing and a board a little behind. */
 fun Departure.hasGone(now: Instant): Boolean = expected.plusSeconds(TripTimeline.catchGrace) < now
 
-/** It leaves before you could be at its stop, even hurrying. [ready] is when you can be at [ride]'s own. */
-fun Departure.isTooSoon(ride: Leg, ready: Instant): Boolean = expected < ready.plusSeconds(extraWalk(ride) - PlannedTrip.HURRY_SECONDS)
+/**
+ * It leaves before you could be at its stop, even running there. [ready] is when you can be at
+ * [ride]'s own at a walk, and [run] how many seconds sooner a run would have you there.
+ */
+fun Departure.isTooSoon(ride: Leg, ready: Instant, run: Double = 0.0): Boolean =
+    !BusReach.of(ready, run, now = ready).canCatch(expected, extraWalk(ride))
+
+/** Walking, you'd be there after it has left. */
+fun Departure.needsRun(ride: Leg, ready: Instant, now: Instant): Boolean =
+    BusReach.of(ready, now = now).needsRun(expected, extraWalk(ride))
 
 /**
  * Metres from [ride]'s own stop to the one this leaves from, where it's another stop. The letters
@@ -97,7 +105,7 @@ private fun Departure.otherStop(start: Coordinate, letter: String?): Double? {
     val own = letter?.let(::flag)
     val other = platform?.let(::flag)
     if (own != null && other != null) return if (own == other) null else metres
-    return metres.takeIf { it > 60 }
+    return metres.takeIf { it > SAME_STOP_METRES }
 }
 
 /** The walk on to that stop, in seconds at a walking pace along streets. */
@@ -106,7 +114,13 @@ fun Departure.extraWalk(ride: Leg): Double = otherStop(ride)?.let(::streetWalk) 
 /** The walk from the stop another one leaves from. */
 fun Departure.extraWalk(other: Departure): Double = otherStop(other.stopCoordinate, other.platform)?.let(::streetWalk) ?: 0.0
 
+/** The same where all that's known is how far off a stop is: one stop, by two sources, can be 60 m from itself. */
+internal fun extraWalk(metres: Double): Double = if (metres > SAME_STOP_METRES) streetWalk(metres) else 0.0
+
 private fun streetWalk(metres: Double): Double = metres * 1.3 / Connection.walkingSpeed
+
+/** Two sources can put one stop this far apart. */
+private const val SAME_STOP_METRES = 60.0
 
 /** The letter on a bus stop's flag: "e" from "E", "Stop E" or "stop e". */
 private fun flag(platform: String): String? =

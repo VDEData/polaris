@@ -47,12 +47,15 @@ object JourneyMap {
         private val span: Double get() = maxOf(metres(Coordinate(south, west), Coordinate(north, west)), metres(centre.copy(longitude = west), centre.copy(longitude = east)))
 
         /**
-         * The same view with [bus] in it, unless it's so far off that what was shown would shrink to
+         * The same view with [buses] in it, but for any so far off that what was shown would shrink to
          * nothing much. A lone stop has no size of its own: a bus within a mile or so is worth the zoom.
          */
-        fun takingIn(bus: Coordinate): Bounds {
-            val both = Bounds(minOf(south, bus.latitude), minOf(west, bus.longitude), maxOf(north, bus.latitude), maxOf(east, bus.longitude))
-            return if (both.span <= maxOf(span * 1.6, 2_000.0)) both else this
+        fun takingIn(vararg buses: Coordinate): Bounds {
+            val limit = maxOf(span * 1.6, 2_000.0)
+            return buses.fold(this) { shown, bus ->
+                val both = Bounds(minOf(shown.south, bus.latitude), minOf(shown.west, bus.longitude), maxOf(shown.north, bus.latitude), maxOf(shown.east, bus.longitude))
+                if (both.span <= limit) both else shown
+            }
         }
     }
 
@@ -62,6 +65,10 @@ object JourneyMap {
         val lon = lat / cos(Math.toRadians(stop.latitude))
         return Bounds(stop.latitude - lat, stop.longitude - lon, stop.latitude + lat, stop.longitude + lon)
     }
+
+    /** All of [places], with this much round each. */
+    fun around(places: List<Coordinate>, metres: Double): Bounds = places.map { around(it, metres) }
+        .reduce { a, b -> Bounds(minOf(a.south, b.south), minOf(a.west, b.west), maxOf(a.north, b.north), maxOf(a.east, b.east)) }
 
     data class Drawing(val lines: List<Line>, val stops: List<Stop>, val bounds: Bounds?, val rings: List<Ring> = emptyList())
 

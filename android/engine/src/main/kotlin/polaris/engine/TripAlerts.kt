@@ -172,10 +172,11 @@ data class TripCard(
          * "[line] from [from]", "towards [headsign] · platform 2". [platform] is as the source gives it
          * ("2", "C"); [bus] says it's a stop. [gone]: that one left and Go is asking whether you got on
          * it; [missed]: it left without you. [leftLine]: that one's line, raw, where its time alone wouldn't say which.
+         * [sooner]: a bus to take before this one.
          */
         data class Waiting(
             val from: String, val headsign: String?, val platform: String?, val bus: Boolean = false,
-            val gone: Instant? = null, val missed: Instant? = null, val leftLine: String? = null,
+            val gone: Instant? = null, val missed: Instant? = null, val leftLine: String? = null, val sooner: Sooner? = null,
         ) : Step
         /**
          * "[line] to [to]", "On the 06:30, get off at [to]" or "[stops] stops, get off at [to]". [stops] is
@@ -193,6 +194,18 @@ data class TripCard(
         /** "You've arrived" at [destination]. */
         data class There(val destination: String) : Step
     }
+
+    /** A bus that comes before yours and gets there [minutes] sooner. [at] is to the minute, so a second either way isn't a new card. */
+    data class Sooner(
+        val line: String,
+        /** One of your own line's, sooner than the one you were going for. */
+        val isEarlier: Boolean,
+        val at: Instant,
+        val minutes: Int,
+        /** The other stop it leaves from, by its letter where it has one; both null at the one you're at. */
+        val platform: String? = null,
+        val stop: String? = null,
+    )
 
     /** [next] counts to the one after a ride that left without you, or that you may be on. */
     @Suppress("EnumEntryName")
