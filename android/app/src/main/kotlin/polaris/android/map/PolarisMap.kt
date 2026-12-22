@@ -143,6 +143,8 @@ fun PolarisMap(
      * after the routes came). Not the padding itself: a sheet being dragged changes it every frame.
      */
     refitOn: Any? = null,
+    /** The sheet is still moving: what's to be framed or centred waits for the room it will really have. */
+    holdFit: Boolean = false,
     /** A request to centre on the person; a new [Recentre.token] is a new request. */
     recentre: Recentre? = null,
     /**
@@ -344,7 +346,7 @@ fun PolarisMap(
     // place when the sheet comes down rather than fitting into no room at all.
     val currentMapSize by rememberUpdatedState(mapSize)
     val mapHeight = mapSize.height
-    val room = mapHeight > 0 && mapHeight - padding[1] - padding[3] >= with(density) { 120.dp.roundToPx() }
+    val room = !holdFit && mapHeight > 0 && mapHeight - padding[1] - padding[3] >= with(density) { 120.dp.roundToPx() }
     var fitted by rememberSaveable { mutableStateOf<List<Any?>?>(null) }
     // Also refitted when [refitOn] changes within this composition, but not after a rotation,
     // where the saved camera stands.
@@ -448,9 +450,10 @@ fun PolarisMap(
 
     // One-shot camera ease to a tapped bus, street zoom, or restored browsing position.
     var lastFocusToken by rememberSaveable { mutableStateOf<Long?>(null) }
-    LaunchedEffect(map, cameraFocus) {
+    LaunchedEffect(map, cameraFocus, holdFit) {
         val m = map ?: return@LaunchedEffect
         val f = cameraFocus ?: return@LaunchedEffect
+        if (holdFit) return@LaunchedEffect
         if (f.token == lastFocusToken) return@LaunchedEffect
         lastFocusToken = f.token
         val p = currentPadding

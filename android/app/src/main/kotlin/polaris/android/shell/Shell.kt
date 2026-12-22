@@ -698,6 +698,7 @@ private fun MapAndSheet(
             // the next point stay above the credit when the sheet rises (an offer raises it). Once it has
             // stopped there: on the way, the room left is still the old rest's.
             refitOn = listOf(if (wide) dockHeight else null, if (banner != null) bannerHeight else null, if (banner != null && !wide) sheet.settled else null),
+            holdFit = !wide && !sheet.isStill,
             showLocation = showsLocation,
             recentre = recentre,
             estimate = content.estimate,

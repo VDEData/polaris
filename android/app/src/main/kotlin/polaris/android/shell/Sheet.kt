@@ -24,6 +24,7 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.listSaver
@@ -92,6 +93,9 @@ class SheetState(initial: Rest, remembered: Rest, private val animator: SheetAni
 
     /** The sheet's top edge, for the map's padding and its credit. */
     val top: Float get() = offset
+
+    /** Stopped on its rest: not under a finger, nor on its way to another. */
+    val isStill: Boolean get() = rest == settled && (offset.isNaN() || anchors[rest]?.let { abs(it - offset) < 1 } ?: true)
 
     val rests: List<Rest> get() = Rest.entries.filter { it in anchors }
 
@@ -294,6 +298,8 @@ fun BottomSheet(
     val scope = rememberCoroutineScope()
     val c = polaris
     val drag = rememberDraggableState { delta -> state.dragBy(delta) }
+    // Kept for the whole of a gesture: it knows whether that gesture has moved the sheet, and every frame of one draws this anew.
+    val nested = remember(state, scope) { sheetNestedScroll(state, scope) }
     val density = androidx.compose.ui.platform.LocalDensity.current
     val statusTop = androidx.compose.foundation.layout.WindowInsets.statusBars.getTop(density)
     val corner = (28f * ((if (state.top.isNaN()) 1f else state.top / statusTop.coerceAtLeast(1)).coerceIn(0f, 1f))).dp
@@ -306,7 +312,7 @@ fun BottomSheet(
             // Square at full height, where the top edge meets the screen's.
             .background(c.paper, RoundedCornerShape(topStart = corner, topEnd = corner))
             .draggable(drag, Orientation.Vertical, onDragStopped = { v -> state.settle(scope, v) })
-            .nestedScroll(sheetNestedScroll(state, scope))
+            .nestedScroll(nested)
             // Under the status bar at full height, the content starts below it.
             .padding(top = with(density) { (statusTop - (if (state.top.isNaN()) statusTop.toFloat() else state.top)).coerceAtLeast(0f).toDp() }),
     ) {
