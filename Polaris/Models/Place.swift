@@ -83,6 +83,11 @@ enum TimeMode: Codable, Hashable, Sendable {
         }
     }
 
+    /// The time to be there by, where that's what was asked.
+    var deadline: Date? {
+        if case .arriveBy(let date) = self { date } else { nil }
+    }
+
     var isArriveBy: Bool {
         if case .arriveBy = self { true } else { false }
     }

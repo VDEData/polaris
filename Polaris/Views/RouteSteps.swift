@@ -81,6 +81,8 @@ struct RouteSteps: View {
             step.lost = planner.lost[leg.id]
         }
         step.service = step.board?.planned
+        // Leaving from the next stop along, the walk there counts too.
+        if let service = step.service { step.standBy = step.ready.addingTimeInterval(service.extraWalk(from: leg)) }
         if trip == nil { step.platform = step.service?.platform ?? leg.platform }
         step.bus = planner.bus(step.service, for: leg, at: now)
         step.liveState = trip == nil ? planner.liveState(leg, at: now) : nil
@@ -165,13 +167,15 @@ private struct RouteStep: View {
         var board: DepartureBoard?
         /// The departure it's going for.
         var service: Departure?
+        /// When you can be at the ride's stop at the soonest, and at the one yours leaves from.
         var ready = Date.distantPast
+        var standBy = Date.distantPast
         /// What each other departure would do to when you get there.
         var differences: [String: TimeInterval] = [:]
         var platform: String?
         /// During Go, on this ride now: its departures would only say your own has gone.
         var isAboard = false
-        var lost: DeparturePick?
+        var lost: PlannedTrip.Lost?
         var bus: BusSnapshot.Approach?
         var liveState: RideTimes.State?
     }
@@ -388,7 +392,7 @@ private struct RouteStep: View {
             case .loaded: quiet("No departure times for this stop")
             }
         }
-        if let status = RideStatus.make(step.service, bus: step.bus, lost: step.lost, state: step.liveState, ready: step.ready, now: now,
+        if let status = RideStatus.make(step.service, bus: step.bus, lost: step.lost, state: step.liveState, ready: step.standBy, now: now,
                                         notRunningShown: notRunningShown) {
             line(status)
         }

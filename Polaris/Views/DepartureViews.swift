@@ -403,8 +403,8 @@ struct BoardSheet: View {
                 if index > 0 { RowDivider() }
                 Button { take(departure, isYours: isYours) } label: {
                     BoardRow(departure: departure, isPlanned: isYours, now: now,
-                             difference: isYours ? nil : shown.differences[departure.id] ?? board.arrivalDifference(departure),
-                             isTooSoon: shown.ready.map { departure.expected < $0.addingTimeInterval(-PlannedTrip.hurry) } ?? false,
+                             difference: isYours ? nil : shown.differences[departure.id] ?? board.shownDifference(departure),
+                             isTooSoon: shown.ready.map { departure.isTooSoon(for: leg, ready: $0) } ?? false,
                              destination: StopName.short(leg.toName), shared: common,
                              platform: common.isOnePlatform ? nil : departure.platform.map { leg.standing(at: $0) })
                 }

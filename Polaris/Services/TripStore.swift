@@ -28,6 +28,8 @@ struct SavedTrip: Codable, Equatable, Sendable {
     var missedSeenFor: LiveTrip.Waited? = nil
     /// Rides TfL shut on the way.
     var shut: Set<UUID>? = nil
+    /// The departure each ride is going for, so a relaunch goes for the same ones.
+    var picks: [UUID: DeparturePick]? = nil
 
     /// Past the arrival by more than this, the trip is over: closed and never ended.
     static let staleAfter: TimeInterval = 30 * 60
@@ -44,8 +46,13 @@ struct SavedTrip: Codable, Equatable, Sendable {
         journey == other.journey && query == other.query && legIndex == other.legIndex && log == other.log
             && replanWatch == other.replanWatch && checkedWaits == other.checkedWaits && offerKey == other.offerKey
             && gone == other.gone && missedSaid == other.missedSaid && missedSeenFor == other.missedSeenFor
-            && shut == other.shut
+            && shut == other.shut && sameChoices(other)
             && abs(arrival.timeIntervalSince(other.arrival)) < 5 * 60
+    }
+
+    /// Going for the same departures. A live bus's time shifts with every answer, which isn't a new choice.
+    private func sameChoices(_ other: SavedTrip) -> Bool {
+        (picks ?? [:]).mapValues { [$0.id, String($0.byYou)] } == (other.picks ?? [:]).mapValues { [$0.id, String($0.byYou)] }
     }
 }
 

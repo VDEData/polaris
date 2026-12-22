@@ -485,8 +485,21 @@ struct GoBusTests {
             #expect(walking.trip.activeLeg(at: 1).fromName == name)
             #expect(walking.trip.banner.headline == .text("Walk to \(name)"))
             #expect(walking.trip.activityState().title == "Walk to \(name)")
-            let (waiting, _) = Self.drive(Self.board([bus], planned: "tfl-Z"), others: ["205"])
+            let (waiting, _) = Self.drive(at: stop.1, Self.board([bus], planned: "tfl-Z"), others: ["205"])
             #expect(waiting.trip.activityState().title == "205 from \(name)")
         }
+    }
+
+    /// The bus you're taking leaves from across the road: the plan's own stop isn't the end of the
+    /// walk, and the directions go on to the right one.
+    @Test func theWalkGoesToTheStopYourBusLeavesFrom() async throws {
+        let across = Coordinate(latitude: T.b.latitude + 0.0013, longitude: T.b.longitude)
+        let bus = Self.bus("tfl-Z", "205", at: 480, from: ("Station Road", across))
+        let (drive, _) = Self.drive(from: 0, at: T.b, Self.board([bus], planned: "tfl-Z"), others: ["205"])
+        #expect(drive.trip.legIndex == 0, "at the plan's stop, with a road still to cross")
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(drive.walks.last?.distance(to: across) ?? .infinity < 1)
+        Self.tick(drive, 60, at: across)
+        #expect(drive.trip.legIndex == 1)
     }
 }

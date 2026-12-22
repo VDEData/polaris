@@ -854,7 +854,8 @@ struct TripTimeline: Equatable, Sendable {
         let asPlanned = planned.map(timed) ?? Step(departure: leg.departure, arrival: leg.arrival)
         // Whatever leaves from `from` and gets there first (consistently comparing arrivals).
         let soonest = { (from: Date) -> Step? in
-            running.filter { $0.expected >= from }
+            // At a change, one from the next stop along is a longer walk away.
+            running.filter { $0.expected >= (index > current + 1 ? from.addingTimeInterval($0.extraWalk(from: leg)) : from) }
                 .min {
                     let a = $0.arrivalThere ?? $0.expected.addingTimeInterval(leg.duration)
                     let b = $1.arrivalThere ?? $1.expected.addingTimeInterval(leg.duration)
@@ -903,9 +904,12 @@ struct TripTimeline: Equatable, Sendable {
             let margin = min(changeMargin, max(0, leg.departure.timeIntervalSince(plannedAt)))
             let from = at.addingTimeInterval(margin)
             let shift = at.timeIntervalSince(plannedAt)
-            if abs(shift) < onPlan, !plannedCancelled {
+            // As tight as the plan had it is fine; running early, it can go before you're there.
+            let leaves = min(from, leg.departure).addingTimeInterval(-30)
+            if abs(shift) < onPlan, !plannedCancelled, asPlanned.departure >= leaves {
                 step = asPlanned
-            } else if insisted, !plannedCancelled, asPlanned.departure >= from {
+            } else if insisted, !plannedCancelled, asPlanned.departure >= at.addingTimeInterval(-PlannedTrip.hurry) {
+                // The one you chose, even if you'd have to hurry.
                 step = asPlanned
             } else if shift < 0 {
                 // Early: whatever you can now make that gets there first (never falling back to a cancelled train).

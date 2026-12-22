@@ -141,7 +141,7 @@ struct PlannedTripTests {
         // Gone: the next, and the page can say which one went.
         let after = Self.make(journey, [Self.departure("tfl-C", at: 32)], held: mine, now: 22)
         #expect(after.service(journey.legs[1])?.id == "tfl-C")
-        #expect(after.lost[ride]?.time == Self.at(20))
+        #expect(after.lost[ride]?.pick.time == Self.at(20))
         #expect(after.picks[ride]?.byYou == false)
     }
 
@@ -176,6 +176,188 @@ struct PlannedTripTests {
         #expect(mine.service(train)?.id == "t2")
         #expect(Self.minutes(mine.journey.arrival) == 47)
         #expect(mine.picks[train.id]?.byYou == true)
+    }
+
+    /// A bus you tapped is yours while running could still get you there, and no longer.
+    @Test func oneYouTappedIsLetGoOnceYouCantReachIt() {
+        let journey = Self.bus()
+        let ride = journey.legs[1].id
+        let buses = [Self.departure("tfl-A", at: 20), Self.departure("tfl-B", at: 29)]
+        let mine = [ride: DeparturePick(buses[0], byYou: true)]
+        #expect(Self.make(journey, buses, held: mine, now: 17).service(journey.legs[1])?.id == "tfl-A")
+        let late = Self.make(journey, buses, held: mine, now: 19)
+        #expect(late.service(journey.legs[1])?.id == "tfl-B")
+        #expect(late.lost[ride] == .init(pick: mine[ride]!, reason: .tooFar))
+        #expect(Self.minutes(late.journey.arrival) == 43, "timed by the one you'll catch")
+        // Most of the walk behind you, there's still time.
+        #expect(Self.make(journey, buses, held: mine, now: 19, walkLeft: 90).service(journey.legs[1])?.id == "tfl-A")
+    }
+
+    /// TfL stops listing it: not swapped without a word, and not on one answer alone.
+    @Test func oneYouTappedThatTfLNoLongerListsIsSaidToBeGone() {
+        let journey = Self.bus()
+        let ride = journey.legs[1].id
+        let mine = [ride: DeparturePick(Self.departure("tfl-A", at: 12), byYou: true, seen: Self.at(2))]
+        func make(_ now: Double, followed: Set<String>) -> PlannedTrip {
+            PlannedTrip.make(journey, leaving: .leaveNow, held: mine, now: Self.at(now)) {
+                guard $0.id == ride else { return nil }
+                var board = Self.board([Self.departure("tfl-B", at: 24)])
+                board.followed = followed
+                return board
+            }
+        }
+        #expect(make(2.5, followed: ["244"]).service(journey.legs[1])?.id == "tfl-A")
+        let gone = make(3, followed: ["244"])
+        #expect(gone.service(journey.legs[1])?.id == "tfl-B")
+        #expect(gone.lost[ride]?.reason == .notComing)
+        // Nobody to say so: it stays yours by the last time it had, and isn't called live.
+        let cut = make(5, followed: [])
+        #expect(cut.service(journey.legs[1])?.id == "tfl-A")
+        #expect(cut.service(journey.legs[1])?.isRealtime == false)
+        #expect(cut.lost.isEmpty)
+        // Its time past, it has gone whoever says so.
+        #expect(make(14, followed: []).lost[ride]?.reason == .gone)
+    }
+
+    @Test func oneYouTappedOutlastsABoardThatCantBeLoaded() {
+        let journey = Self.bus()
+        let ride = journey.legs[1].id
+        let mine = [ride: DeparturePick(Self.departure("tfl-A", at: 20), byYou: true, seen: Self.t0)]
+        let trip = PlannedTrip.make(journey, leaving: .leaveNow, held: mine, now: Self.at(1)) { _ in nil }
+        #expect(trip.service(journey.legs[1])?.id == "tfl-A")
+        #expect(Self.minutes(trip.journey.arrival) == 34)
+    }
+
+    /// Nothing runs instead: no arrival is promised, and it says why.
+    @MainActor @Test func aCancelledOneWithNothingAfterItPromisesNothing() {
+        let journey = Self.bus()
+        let trip = Self.make(journey, [Self.departure("off", at: 6, mode: .rail, cancelled: true)], planned: "off")
+        #expect(trip.cancelled?.id == "off")
+        #expect(trip.hasPassed)
+        #expect(trip.service(journey.legs[1])?.isCancelled == true)
+        #expect(!JourneySheet.shareText(journey, live: trip.shared, destination: "Work", now: Self.t0).contains("Arriving"))
+        // With one after it, that's yours.
+        let next = Self.make(journey, [Self.departure("off", at: 6, mode: .rail, cancelled: true), Self.departure("on", at: 16, mode: .rail)], planned: "off")
+        #expect(next.cancelled == nil && next.service(journey.legs[1])?.id == "on")
+    }
+
+    /// The stop round the corner is further to walk: you leave sooner for it, and Share names its line.
+    @MainActor @Test func aBusFromTheNextStopCountsTheWalkThere() throws {
+        let journey = Self.bus()
+        var other = Self.departure("tfl-B", "380", at: 9)
+        other.stopCoordinate = Coordinate(latitude: 51.4930, longitude: 0.0650) // 222 m on
+        let trip = Self.make(journey, [other])
+        #expect(trip.service(journey.legs[1])?.id == "tfl-B")
+        let extra = other.extraWalk(from: journey.legs[1])
+        #expect(extra > 180 && extra < 260)
+        #expect(abs(trip.journey.legs[0].duration - (5 * 60 + extra)) < 1)
+        #expect(trip.journey.legs[0].arrival <= Self.at(9))
+        #expect(JourneySheet.shareText(journey, live: trip.shared, destination: "Work", now: Self.t0).contains("taking the 380"))
+        #expect(!other.isTooSoon(for: journey.legs[1], ready: Self.at(5)))
+        #expect(other.isTooSoon(for: journey.legs[1], ready: Self.at(7)))
+    }
+
+    // MARK: Changes
+
+    /// Bus then train: a 5-minute walk, twelve minutes on the bus, then the train at 22.
+    static func change(trainAt: Double = 22) -> Journey {
+        var journey = bus()
+        journey.legs.removeLast()
+        journey.legs.append(Leg(mode: .rail, line: "Southeastern", fromName: "Abbey Wood", toName: "Dartford",
+                                departure: at(trainAt), arrival: at(trainAt + 10), path: [off, home]))
+        journey.arrival = at(trainAt + 10)
+        return journey
+    }
+
+    /// The train is running early and goes before the bus gets in: it isn't the one you'll be on.
+    @Test func aConnectionThatLeavesBeforeYouArriveIsntPromised() {
+        let journey = Self.change(trainAt: 20)
+        let train = journey.legs[2]
+        var early = Self.departure("t1", "Southeastern", at: 20, ride: 10, mode: .rail)
+        early.expected = Self.at(17.5)
+        early.arrivalThere = Self.at(27.5)
+        let trains = Self.board([early, Self.departure("t2", "Southeastern", at: 35, ride: 10, mode: .rail)], planned: "t1")
+        let make = { (board: DepartureBoard) in
+            PlannedTrip.make(journey, leaving: .leaveNow, now: Self.t0) { $0.id == train.id ? board : Self.board([Self.departure("tfl-A", at: 6)]) }
+        }
+        #expect(make(trains).service(train)?.id == "t2")
+        #expect(Self.minutes(make(trains).journey.arrival) == 45)
+        // As tight as the plan always had it is no reason to give it up.
+        #expect(make(Self.board([Self.departure("t1", "Southeastern", at: 20, ride: 10, mode: .rail)], planned: "t1")).service(train)?.id == "t1")
+    }
+
+    /// Two buses, one after the other: the second one you picked is held as itself, and let go of by name.
+    @Test func aLaterRidesPickIsItselfOrSaidToBeLost() {
+        let journey = Self.change()
+        let (bus, train) = (journey.legs[1].id, journey.legs[2])
+        let trains = [22.0, 37, 52].map { Self.departure("t\(Int($0))", "Southeastern", at: $0, ride: 10, mode: .rail) }
+        let mine = [train.id: DeparturePick(trains[1], byYou: true, seen: Self.t0)]
+        func make(bus leaves: Double, trains: [Departure]) -> PlannedTrip {
+            PlannedTrip.make(journey, leaving: .leaveNow, held: mine, now: Self.t0) {
+                $0.id == bus ? Self.board([Self.departure("tfl-A", at: leaves)]) : Self.board(trains, planned: "t22")
+            }
+        }
+        var moved = trains
+        moved[1].id = "t37-again"
+        moved[1].expected = Self.at(38)
+        #expect(make(bus: 6, trains: moved).picks[train.id]?.id == "t37-again", "kept as the one it was found to be")
+        let late = make(bus: 28, trains: trains)
+        #expect(late.service(train)?.id == "t52")
+        #expect(late.lost[train.id]?.reason == .tooFar)
+        #expect(late.picks[train.id] == nil)
+    }
+
+    /// The caption says what a tap would do, from the same boards the tap would start from.
+    @Test func whatALaterBusCostsIsWhatTappingItDoes() {
+        let journey = Self.change()
+        let (bus, train) = (journey.legs[1], journey.legs[2])
+        // Yours gets in late for the 22; one after it meets the 37 all the same.
+        let buses = [Self.departure("tfl-A", at: 11), Self.departure("tfl-B", at: 14)]
+        let trains = [22.0, 27, 37].map { Self.departure("t\(Int($0))", "Southeastern", at: $0, ride: 10, mode: .rail) }
+        let make = { (held: [UUID: DeparturePick]) in
+            PlannedTrip.make(journey, leaving: .leaveNow, held: held, now: Self.t0, comparing: true) {
+                $0.id == bus.id ? Self.board(buses) : Self.board(trains, planned: "t22")
+            }
+        }
+        let trip = make([:])
+        #expect(trip.service(bus)?.id == "tfl-A" && trip.service(train)?.id == "t27")
+        let taken = make([bus.id: DeparturePick(buses[1], byYou: true)])
+        #expect(trip.differences[bus.id]?["tfl-B"] == taken.journey.arrival.timeIntervalSince(trip.journey.arrival))
+    }
+
+    /// 10:20 to 10:23 is three minutes, whatever the seconds behind them.
+    @Test func aCaptionAgreesWithTheClocksBesideIt() {
+        let journey = Self.bus()
+        let trip = PlannedTrip.make(journey, leaving: .leaveNow, now: Self.t0, comparing: true) { _ in
+            Self.board([Self.departure("tfl-A", at: 8.9), Self.departure("tfl-B", at: 12.1)])
+        }
+        let (a, b) = (Self.at(8.9 + 14), Self.at(12.1 + 14))
+        #expect(trip.differences[journey.legs[1].id]?["tfl-B"] == TimeInterval(JourneyRanker.minute(b) - JourneyRanker.minute(a)) * 60)
+    }
+
+    // MARK: Being there by a time
+
+    @Test func arrivingByATimeIsNeverMissedForANearerBus() {
+        let journey = Self.bus(leaves: 26)
+        let ride = journey.legs[1]
+        // Nearest the plan's 26 is the 28, which gets there a minute late.
+        let buses = [Self.departure("tfl-A", at: 9), Self.departure("tfl-B", at: 21), Self.departure("tfl-C", at: 28)]
+        #expect(Self.make(journey, buses, leaving: .arriveBy(Self.at(41))).service(ride)?.id == "tfl-B")
+        #expect(Self.make(journey, buses, leaving: .arriveBy(Self.at(42))).service(ride)?.id == "tfl-C")
+    }
+
+    /// Too far off for TfL to be following it: the timetable's stays, and the buses on the road now
+    /// don't take its place.
+    @Test func aBusThatHasntSetOutKeepsItsPlace() {
+        let ride = Self.bus(leaves: 26).legs[1]
+        let timetable = Self.board([Self.departure("s1", at: 16), Self.departure("s2", at: 26), Self.departure("s3", at: 36)], planned: "s2")
+        let far = DepartureBoard.merging([Self.departure("tfl-A", at: 5)], for: ride, with: timetable, at: Self.t0)
+        #expect(far.departures.map(\.id) == ["tfl-A", "s2", "s3"])
+        #expect(far.plannedID == "s2")
+        // Followed at last, it's the live one.
+        let live = DepartureBoard.merging([Self.departure("tfl-A", at: 5), Self.departure("tfl-B", at: 28)], for: ride, with: timetable, at: Self.t0)
+        #expect(live.departures.map(\.id) == ["tfl-A", "tfl-B", "s3"])
+        #expect(live.plannedID == "tfl-B")
     }
 
     // MARK: Live and timetable together

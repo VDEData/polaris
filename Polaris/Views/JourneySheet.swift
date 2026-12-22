@@ -206,7 +206,10 @@ struct JourneySheet: View {
     /// guess (the planned train has gone and no board says what follows), it isn't sent.
     static func shareText(_ journey: Journey, live: TripTimeline?, destination: String, now: Date, calendar: Calendar = .current) -> String {
         let timed = live?.journey ?? journey
-        let lines = journey.transitLegs.compactMap { $0.line.map(LinePill.shortName) }
+        // The line you're taking, which may not be the one the plan had.
+        let lines = journey.legs.enumerated().filter(\.element.mode.isTransit).compactMap { index, leg in
+            (live?.steps[safe: index]?.service?.line).flatMap { $0.isEmpty ? nil : $0 } ?? leg.line
+        }.map(LinePill.shortName)
         let how = lines.isEmpty ? "walking" : "taking the \(lines.formatted(.list(type: .and)))"
         let leaves = timed.departure
         let soon = leaves.timeIntervalSince(now) < 60 * 60
@@ -229,7 +232,7 @@ struct JourneySheet: View {
 
     private func start() {
         // The same bus the page is going for, or the one you tapped.
-        let picks = planner.plan(journey, leaving: query.time, at: .now).picks
+        let plan = planner.plan(journey, leaving: query.time, at: .now)
         #if DEBUG
         // `-demoReplan`: canned boards and a canned planner answer, nothing fetched, early onto the Bakerloo.
         let trip = Demo.offline
@@ -238,11 +241,11 @@ struct JourneySheet: View {
                        search: ReplanDemo.search, isOnline: { true }, store: .shared)
             : LiveTrip(journey: journey, query: query, location: location, departures: departures, buses: buses,
                        busAppKey: { [settings] in settings.tflKey },
-                       search: ReplanSearch.live(settings: settings), store: .shared, picks: picks)
+                       search: ReplanSearch.live(settings: settings), store: .shared, picks: plan.picks, startingFrom: plan.journey)
         #else
         let trip = LiveTrip(journey: journey, query: query, location: location, departures: departures, buses: buses,
                             busAppKey: { [settings] in settings.tflKey },
-                            search: ReplanSearch.live(settings: settings), store: .shared, picks: picks)
+                            search: ReplanSearch.live(settings: settings), store: .shared, picks: plan.picks, startingFrom: plan.journey)
         #endif
         trip.lineStatus = ReplanSearch.lineStatus(settings: settings)
         router.trip = trip

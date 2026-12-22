@@ -9,7 +9,7 @@ final class TripPlanner {
     /// The departure each ride is going for: picked for you, or tapped.
     private(set) var picks: [UUID: DeparturePick] = [:]
     /// One you tapped that has gone or been cancelled since, until you tap another.
-    private(set) var lost: [UUID: DeparturePick] = [:]
+    private(set) var lost: [UUID: PlannedTrip.Lost] = [:]
     /// Walking still to do to a journey's first ride, once you're seen on the way to it.
     private(set) var walkLeft: [UUID: TimeInterval] = [:]
 
@@ -41,7 +41,9 @@ final class TripPlanner {
     func board(_ ride: Leg, at now: Date) -> DepartureBoard? {
         let timetable = departures.board(ride)?.value
         guard Self.isSoon(ride, at: now) else { return timetable }
-        return buses.board(for: ride, timetable: timetable, at: now) ?? timetable
+        var board = buses.board(for: ride, timetable: timetable, at: now) ?? timetable
+        board?.followed = buses.snapshot(for: ride, at: now)?.followed(at: now) ?? []
+        return board
     }
 
     /// The bus a ride is going for, on the road, where TfL is following it.
@@ -100,14 +102,14 @@ final class TripPlanner {
         picks[ride.id] = nil
         lost[ride.id] = nil
         let own = plan(journey, leaving: time, at: now).service(ride)
-        picks[ride.id] = DeparturePick(departure, byYou: own?.id != departure.id)
+        picks[ride.id] = DeparturePick(departure, byYou: own?.id != departure.id, seen: now)
     }
 
     /// Keeps what a plan picked, so the next one doesn't change its mind over a few seconds.
     func settle(_ plan: PlannedTrip) {
         for (ride, pick) in plan.picks where picks[ride]?.isSettled(as: pick) != true { picks[ride] = pick }
-        for (ride, pick) in plan.lost where lost[ride] != pick {
-            lost[ride] = pick
+        for (ride, gone) in plan.lost where lost[ride] != gone {
+            lost[ride] = gone
             if plan.picks[ride] == nil { picks[ride] = nil }
         }
     }
@@ -202,5 +204,6 @@ private extension DeparturePick {
     /// The same choice, its time not moved enough to write down again.
     func isSettled(as other: DeparturePick) -> Bool {
         id == other.id && byYou == other.byYou && abs(time.timeIntervalSince(other.time)) < 15
+            && abs((seen ?? .distantPast).timeIntervalSince(other.seen ?? .distantPast)) < 15
     }
 }

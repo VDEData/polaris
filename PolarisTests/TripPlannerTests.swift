@@ -107,7 +107,7 @@ struct TripPlannerTests {
 
     @Test func theLineSaysWhereYourBusIsOrWhyItIsnt() {
         let service = Plan.departure("tfl-A", at: 9)
-        func status(_ service: Departure?, lost: DeparturePick? = nil, state: RideTimes.State? = .live, ready: Double = 6, now: Double = 0) -> RideStatus? {
+        func status(_ service: Departure?, lost: PlannedTrip.Lost? = nil, state: RideTimes.State? = .live, ready: Double = 6, now: Double = 0) -> RideStatus? {
             RideStatus.make(service, bus: nil, lost: lost, state: state, ready: Plan.at(ready), now: Plan.at(now), notRunningShown: false)
         }
         #expect(status(service) == nil, "nothing to add to the control")
@@ -119,8 +119,10 @@ struct TripPlannerTests {
         #expect(status(timetable, state: .noBuses) == .quiet("Timetable only, no live bus yet"))
         // Outside London there's nothing live to miss, so nothing is said.
         #expect(status(timetable, state: .notTfL) == nil)
-        let lost = DeparturePick(Plan.departure("tfl-Z", at: -2), byYou: true)
-        #expect(status(service, lost: lost) == .warning("The \(Plan.at(-2).clock) has gone. This is the \(Plan.at(9).clock)."))
+        let lost = { PlannedTrip.Lost(pick: DeparturePick(Plan.departure("tfl-Z", at: $0), byYou: true), reason: $1) }
+        #expect(status(service, lost: lost(-2, .gone)) == .warning("The \(Plan.at(-2).clock) has gone. This is the \(Plan.at(9).clock)."))
+        #expect(status(service, lost: lost(5, .tooFar)) == .warning("You can't make the \(Plan.at(5).clock) now. This is the \(Plan.at(9).clock)."))
+        #expect(status(service, lost: lost(5, .notComing)) == .warning("The \(Plan.at(5).clock) isn't coming. This is the \(Plan.at(9).clock)."))
     }
 
     // MARK: Which stop
@@ -165,12 +167,12 @@ struct TripPlannerTests {
         planner.take(trains[1], for: ride, of: journey, leaving: .leaveNow)
         clock.now = Plan.at(14)
         let after = plan()
-        #expect(after.lost[ride.id]?.id == "b")
+        #expect(after.lost[ride.id]?.pick.id == "b")
         planner.settle(after)
-        #expect(planner.lost[ride.id]?.id == "b")
+        #expect(planner.lost[ride.id]?.pick.id == "b")
         #expect(plan().service(ride)?.id == "c")
         planner.settle(plan())
-        #expect(planner.lost[ride.id]?.id == "b", "still said, until you tap another")
+        #expect(planner.lost[ride.id]?.pick.id == "b", "still said, until you tap another")
         planner.take(trains[2], for: ride, of: journey, leaving: .leaveNow)
         #expect(planner.lost[ride.id] == nil)
     }
@@ -211,6 +213,48 @@ struct TripPlannerTests {
         #expect(render.buses.count == 1 && render.buses[0].dueAtStop == nil, "where it was, with no minutes")
         render.hold(for: 400)
         #expect(render.buses.isEmpty)
+    }
+
+    // MARK: The list of routes
+
+    /// A card's times are its page's, off the same live bus.
+    @Test func aCardGoesByTheSameBusAsItsPage() async throws {
+        let clock = Clock()
+        let journey = Plan.bus()
+        let ride = journey.legs[1]
+        let buses = LiveBusStore(transport: { request in
+            let path = request.url?.path ?? ""
+            if path.contains("/Arrivals") { return Self.arrivals([("LTZ244", "244", 8)]) }
+            guard path.contains("outbound") else { throw ProviderError.http(404) }
+            return Self.route("244")
+        }, budget: TfLRequestBudget(limit: 100), clock: { clock.now })
+        let planner = TripPlanner(departures: DepartureStore(clock: { clock.now }) { _ in throw URLError(.notConnectedToInternet) },
+                                  buses: buses, clock: { clock.now })
+        #expect(planner.live(journey, leaving: .leaveNow, at: clock.now) == nil, "nothing live yet: the search's times stand")
+        await buses.rides.refresh(planner.firstBuses([journey], at: clock.now), appKey: nil)
+        let card = try #require(planner.live(journey, leaving: .leaveNow, at: clock.now))
+        let page = planner.plan(journey, leaving: .leaveNow, at: clock.now).journey
+        #expect(card.departure == page.departure && card.arrival == page.arrival)
+        #expect(Plan.minutes(card.arrival) == 22)
+        #expect(card.legs[1].isRealtime == true)
+        // Tapped on the page, it's on the card too.
+        planner.take(Plan.departure("tfl-LTZ999", at: 19), for: ride, of: journey, leaving: .leaveNow)
+        #expect(planner.live(journey, leaving: .leaveNow, at: clock.now)?.arrival == planner.plan(journey, leaving: .leaveNow, at: clock.now).journey.arrival)
+        #expect(planner.live(Plan.bus(leaves: 90), leaving: .leaveNow, at: clock.now) == nil)
+    }
+
+    /// The best route follows every line you could take, the rest their own alone: each new line is
+    /// two more requests.
+    @Test func theListAsksForNoMoreThanItNeeds() {
+        let (planner, _) = planner([], clock: Clock())
+        func route(_ line: String, leaves: Double = 10) -> Journey {
+            var journey = Plan.bus(leaves: leaves)
+            journey.legs[1].line = line
+            journey.legs[1].alternativeLines = [Leg.AlternativeLine(line: "380", headsign: "", fromName: "Stop A", start: Plan.stop, end: Plan.off)]
+            return journey
+        }
+        let watches = planner.firstBuses([route("244"), route("53"), route("244"), route("99", leaves: 80)], at: Plan.t0)
+        #expect(watches.map { $0.allLines.map(\.lineID) } == [["244", "380"], ["53"]])
     }
 
     // MARK: The page and Go
@@ -269,6 +313,9 @@ struct TripPlannerTests {
         #expect(trip.board(for: ride)?.planned?.id == "tfl-LTZ244")
         #expect(trip.timeline.journey.arrival == plan.journey.arrival)
 
+        // Closed and opened again, it's still that one.
+        #expect(trip.saved.picks?[ride.id]?.id == "tfl-LTZ244")
+
         // Tapping the later one, before Go or during it, comes to the same thing.
         let later = try #require(plan.board(ride)?.departures.last)
         planner.take(later, for: ride, of: journey, leaving: .leaveNow)
@@ -276,5 +323,26 @@ struct TripPlannerTests {
         trip.pick(later, for: ride)
         #expect(trip.board(for: ride)?.planned?.id == "tfl-LTZ999")
         #expect(trip.timeline.journey.arrival == planner.plan(journey, leaving: .leaveNow, at: clock.now).journey.arrival)
+    }
+
+    /// The plan's bus has gone and the page has moved on to the next: Go starts you on the walk to
+    /// that one, not at the stop as if the first were still yours.
+    @Test func goStartsOnTheWalkToTheBusThePageHas() {
+        let clock = Clock()
+        clock.now = Plan.at(7)
+        let journey = Plan.bus()
+        let ride = journey.legs[1]
+        let board = Plan.board([Plan.departure("a", at: 6), Plan.departure("b", at: 16)], planned: "a")
+        let plan = PlannedTrip.make(journey, leaving: .leaveNow, now: clock.now) { $0.id == ride.id ? board : nil }
+        #expect(plan.service(ride)?.id == "b")
+        let query = JourneyQuery(origin: Place(name: "Home", coordinate: Plan.home), destination: Place(name: "Work", coordinate: Plan.home), time: .leaveNow)
+        func trip(from timed: Journey?) -> LiveTrip {
+            LiveTrip(journey: journey, query: query, location: LocationService(), departures: DepartureStore(clock: { clock.now }) { _ in board },
+                     clock: { clock.now }, fix: { nil }, boards: { $0.id == ride.id ? board : nil }, loadBoard: { _ in },
+                     routeWalk: { _, _ in nil }, alerts: SmartTripDetectionTests.RecordingAlerts(), isOnline: { true },
+                     picks: plan.picks, startingFrom: timed)
+        }
+        #expect(trip(from: plan.journey).legIndex == 0)
+        #expect(trip(from: nil).legIndex > 0)
     }
 }

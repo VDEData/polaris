@@ -138,6 +138,57 @@ struct LiveTimesTests {
         #expect(rides.state(watch, at: clock.now) == .notTfL)
     }
 
+    /// TfL down isn't asked again by each screen in turn: one try a half minute, as with an answer.
+    @Test func aFailureIsNotAskedForAgainStraightAway() async throws {
+        let feed = feed()
+        server.fail { _ in ProviderError.http(503) }
+        await #expect(throws: ProviderError.self) { try await feed.arrivals(["244"], appKey: nil) }
+        await #expect(throws: ProviderError.self) { try await feed.arrivals(["244"], appKey: nil) }
+        #expect(server.count("/Arrivals") == 1)
+        clock.now += 30
+        server.fail(nil)
+        #expect(try await feed.arrivals(["244"], appKey: nil).answered.keys.sorted() == ["244"])
+    }
+
+    /// TfL refuses a line it doesn't know: on its own that's an answer; among several, the others
+    /// can still be asked for.
+    @Test func aLineTfLDoesNotKnowHasNoBuses() async throws {
+        let feed = feed()
+        server.fail { $0.contains("n999") ? ProviderError.http(404) : nil }
+        #expect(try await feed.arrivals(["n999"], appKey: nil).predictions.isEmpty)
+        await #expect(throws: ProviderError.self) { try await feed.arrivals(["n998", "n9990"], appKey: nil) }
+        #expect(try await feed.arrivals(["244"], appKey: nil).predictions.isEmpty == false)
+    }
+
+    /// One line answered for and the other not: each goes by its own answer.
+    @Test func eachLineIsAsFreshAsItsOwnAnswer() async throws {
+        var ride = Plan.bus().legs[1]
+        ride.alternativeLines = [Leg.AlternativeLine(line: "380", headsign: "Abbey Wood", fromName: "Stop A", start: Plan.stop, end: Plan.off)]
+        let (feed, watch) = (feed(), try #require(BusWatch(leg: ride)))
+        let rides = rides(feed)
+        await rides.refresh([watch], appKey: nil)
+        var snapshot = try #require(rides.snapshot(watch))
+        #expect(snapshot.followed(at: clock.now) == ["244", "380"])
+        #expect(snapshot.approaching(at: clock.now).count == 2)
+        // Three minutes on, only the 244 has been answered for again: the 380's times are too old to say anything.
+        clock.now += 180
+        snapshot.answered["244"] = clock.now
+        #expect(snapshot.followed(at: clock.now) == ["244"])
+        #expect(snapshot.approaching(at: clock.now).map(\.lineID) == ["244"])
+    }
+
+    /// None coming, then TfL can't be asked: that's no longer known.
+    @Test func noneComingIsOnlySaidWhileTfLAnswers() async throws {
+        let (rides, watch) = (rides(feed()), try watch)
+        server.answer(Data("[]".utf8))
+        await rides.refresh([watch], appKey: nil)
+        #expect(rides.state(watch, at: clock.now) == .noBuses)
+        server.fail { _ in ProviderError.http(503) }
+        clock.now += 40
+        await rides.refresh([watch], appKey: nil)
+        #expect(rides.state(watch, at: clock.now) == .unavailable)
+    }
+
     /// A blip keeps the last answer on show, until it's too old to go by.
     @Test func aBlipKeepsTheLastAnswer() async throws {
         let (rides, watch) = (rides(feed()), try watch)

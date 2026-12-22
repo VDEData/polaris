@@ -29,8 +29,6 @@ final class RideTimes {
     }
 
     private(set) var snapshots: [BusSnapshot] = []
-    /// Rides TfL couldn't be asked about the last time.
-    private var failed: Set<Key> = []
     private var loading: Set<Key> = []
     /// Rides whose lines TfL answered it has no route for.
     private var elsewhere: Set<Key> = []
@@ -51,12 +49,15 @@ final class RideTimes {
 
     func state(_ watch: BusWatch, at now: Date) -> State {
         let key = Key(watch)
-        if let snapshot = snapshot(watch), snapshot.isFresh(at: now), !snapshot.lines.isEmpty {
-            return snapshot.approaching(at: now).isEmpty ? .noBuses : .live
+        let known = snapshot(watch)
+        if let known, known.lines.keys.contains(where: { known.isFresh($0, at: now) }) {
+            if !known.approaching(at: now).isEmpty { return .live }
+            // None is only true with an answer about every line, and none failed since.
+            if known.failed.isEmpty, known.lines.keys.allSatisfy({ known.isFresh($0, at: now) }) { return .noBuses }
         }
         if elsewhere.contains(key) { return .notTfL }
         // Nothing asked yet is on its way, not missing.
-        return failed.contains(key) ? .unavailable : loading.contains(key) || snapshot(watch) == nil ? .loading : .unavailable
+        return known.map { $0.failed.isEmpty } ?? true && (loading.contains(key) || known == nil) ? .loading : .unavailable
     }
 
     /// Keeps these rides' times fresh until cancelled.
@@ -127,27 +128,36 @@ final class RideTimes {
     }
 
     private func ask(_ lineIDs: [String], for watches: [BusWatch], appKey: String?, final: Bool = false) async {
-        guard !lineIDs.isEmpty else {
-            if final { failed.formUnion(watches.map(Key.init)) }
-            return
+        // The first look may be cut short by a line TfL doesn't know; the last says what's missing.
+        func couldNotAsk(_ ids: Set<String>) {
+            guard final else { return }
+            for watch in watches {
+                let mine = Set(watch.allLines.map(\.lineID))
+                // With no line's route known, nothing could be asked for the ride at all.
+                let missing = snapshot(watch)?.lines.isEmpty ?? true ? mine : mine.intersection(ids)
+                if !missing.isEmpty { update(watch) { $0.failed.formUnion(missing) } }
+            }
         }
+        guard !lineIDs.isEmpty else { return couldNotAsk([]) }
         do {
             let answer = try await feed.arrivals(lineIDs, appKey: appKey)
             for watch in watches {
-                let ids = Set(watch.allLines.map(\.lineID)).intersection(lineIDs)
+                let ids = Set(watch.allLines.map(\.lineID)).intersection(answer.answered.keys)
                 guard !ids.isEmpty else { continue }
-                failed.remove(Key(watch))
                 update(watch) { snapshot in
-                    guard snapshot.updatedAt.map({ answer.at >= $0 }) ?? true else { return }
-                    let mine = answer.predictions.filter { $0.lineID.isEmpty || ids.contains($0.lineID) }
-                    // Lines not asked for this time keep the times they had.
-                    let others = snapshot.predictions.filter { !ids.contains($0.lineID) && !$0.lineID.isEmpty }
+                    let newer = ids.filter { id in snapshot.answered[id].map { answer.answered[id]! >= $0 } ?? true }
+                    snapshot.failed.subtract(newer)
+                    guard !newer.isEmpty else { return }
+                    let mine = answer.predictions.filter { $0.lineID.isEmpty || newer.contains($0.lineID) }
+                    // Lines not answered for this time keep the times they had.
+                    let others = snapshot.predictions.filter { !newer.contains($0.lineID) && !$0.lineID.isEmpty }
                     snapshot.predictions = BusSnapshot.merged(mine + others, over: snapshot.predictions, at: answer.at)
-                    snapshot.updatedAt = answer.at
+                    for id in newer { snapshot.answered[id] = answer.answered[id] }
                 }
             }
+            couldNotAsk(Set(lineIDs).subtracting(answer.answered.keys))
         } catch {
-            if final { failed.formUnion(watches.map(Key.init)) }
+            couldNotAsk(Set(lineIDs))
         }
     }
 

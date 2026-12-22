@@ -251,7 +251,7 @@ final class LiveTrip {
     /// Location and the Live Activity are running (`follow`).
     private(set) var following = false
     private var routing: Task<Void, Never>?
-    private var lastRoute: (at: Date, legIndex: Int)?
+    private var lastRoute: (at: Date, legIndex: Int, end: Coordinate)?
 
     /// Off the route by more than this and it re-routes.
     static let offRouteDistance: Double = 40
@@ -276,8 +276,9 @@ final class LiveTrip {
          activity: (any TripActivityDriving)? = nil,
          store: TripStore? = nil,
          picks: [UUID: DeparturePick] = [:],
+         startingFrom timed: Journey? = nil,
          saved: SavedTrip? = nil) {
-        self.picks = picks
+        self.picks = saved?.picks ?? picks
         self.journey = saved?.journey ?? journey
         self.query = saved?.query ?? query
         self.location = location
@@ -325,7 +326,8 @@ final class LiveTrip {
         } else {
             isResumed = false
             log = TripLog(began: now)
-            legIndex = TripProgress.initialLeg(journey, now: now)
+            // By the times on the page: with a later bus to go for, you're still to set off.
+            legIndex = TripProgress.initialLeg(timed ?? journey, now: now)
         }
         timeline = .plan(saved?.journey ?? journey)
         startUnchecked = saved == nil && legIndex > 0
@@ -1406,7 +1408,7 @@ final class LiveTrip {
         watchDeparture()
         if missedSeen, let gone, gone.leg == legIndex { missedSeenFor = gone }
 
-        var advanced = TripProgress.advance(journey, from: legIndex, now: now, location: trustedPosition,
+        var advanced = TripProgress.advance(onFoot, from: legIndex, now: now, location: trustedPosition,
                                             rideArrival: leg.mode.isTransit ? rideArrival : nil,
                                             arrivals: timeline.steps.map(\.arrival), boarded: boarded,
                                             speed: trustedFix?.speed, accuracy: trustedFix?.accuracy)
@@ -1574,7 +1576,7 @@ final class LiveTrip {
         return SavedTrip(journey: journey, query: query, legIndex: legIndex, log: log, replanWatch: replanWatch,
                          checkedWaits: checkedWaits, arrival: eta, offerKey: key ?? savedOfferKey,
                          gone: gone, missedSaid: missedSaid, missedSeenFor: missedSeenFor,
-                         shut: shutOnTheWay.isEmpty ? nil : shutOnTheWay)
+                         shut: shutOnTheWay.isEmpty ? nil : shutOnTheWay, picks: picks.isEmpty ? nil : picks)
     }
 
     /// Keeps the trip for a relaunch, when something worth keeping has changed: a step, a
@@ -1682,9 +1684,20 @@ final class LiveTrip {
         return now.addingTimeInterval(-min(1, best.progress.distanceAlong / best.length) * ride.duration)
     }
 
+    /// The journey with the walk you're on ending where you're really going: the departure you're
+    /// taking may leave from the next stop along.
+    private var onFoot: Journey {
+        guard let ride = nextRide, let service = timeline.steps[safe: legIndex + 1]?.service, service.otherStop(from: ride) != nil else { return journey }
+        var journey = journey
+        journey.legs[legIndex].path.append(service.stopCoordinate)
+        return journey
+    }
+
     private var needsRoute: Bool {
-        guard routing == nil, leg.end != nil else { return false }
+        guard routing == nil, let end = onFoot.legs[legIndex].end else { return false }
         guard let last = lastRoute, last.legIndex == legIndex else { return true }
+        // A departure from another stop: that's where to walk.
+        if last.end.distance(to: end) > Self.otherStopDistance { return true }
         let since = now.timeIntervalSince(last.at)
         // Re-route once you've strayed.
         if since > 15, let progress = walkProgress, progress.distanceFromPath > Self.offRouteDistance { return true }
@@ -1695,10 +1708,10 @@ final class LiveTrip {
     }
 
     private func reroute() {
-        guard let end = leg.end else { return }
+        guard let end = onFoot.legs[legIndex].end else { return }
         let from = trustedPosition ?? leg.start ?? end
         let index = legIndex
-        lastRoute = (now, index)
+        lastRoute = (now, index, end)
         routing = Task { [weak self, routeWalk] in
             let route = await routeWalk(from, end)
             guard let self, !Task.isCancelled, self.legIndex == index else { return }

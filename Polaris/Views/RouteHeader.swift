@@ -32,11 +32,11 @@ struct RouteHeader: View {
                 Text("Not running").font(.title2.weight(.bold)).foregroundStyle(Theme.warning)
                 Text(notRunning).font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             } else {
-                Text(JourneySheet.leaveText(plan.journey, now: now))
+                Text(plan.cancelled.map { "\($0.scheduled.clock) cancelled" } ?? JourneySheet.leaveText(plan.journey, now: now))
                     .font(.title2.weight(.bold))
                     .monospacedDigit()
                     .contentTransition(.numericText(countsDown: true))
-                    .foregroundStyle(plan.hasPassed ? AnyShapeStyle(.secondary) : AnyShapeStyle(Theme.ink))
+                    .foregroundStyle(plan.cancelled != nil ? AnyShapeStyle(Theme.warning) : plan.hasPassed ? AnyShapeStyle(.secondary) : AnyShapeStyle(Theme.ink))
                     .fixedSize(horizontal: false, vertical: true)
                 Text(facts)
                     .font(.subheadline)

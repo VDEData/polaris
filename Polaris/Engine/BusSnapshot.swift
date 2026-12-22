@@ -37,8 +37,20 @@ struct BusSnapshot: Equatable, Sendable {
     var watch: BusWatch
     var lines: [String: Line] = [:]
     var predictions: [TfLBuses.Prediction] = []
-    /// When TfL gave these times.
-    var updatedAt: Date?
+    /// When TfL last answered about each line, by its id.
+    var answered: [String: Date] = [:]
+    /// Lines it couldn't be asked about since.
+    var failed: Set<String> = []
+    /// When TfL last gave any of these times.
+    var updatedAt: Date? { answered.values.max() }
+
+    /// - Parameter updatedAt: when TfL answered about all of them.
+    init(watch: BusWatch, lines: [String: Line] = [:], predictions: [TfLBuses.Prediction] = [], updatedAt: Date? = nil) {
+        self.watch = watch
+        self.lines = lines
+        self.predictions = predictions
+        if let updatedAt { answered = Dictionary(watch.allLines.map { ($0.lineID, updatedAt) }) { first, _ in first } }
+    }
 
     /// Older than this, the times are no longer worth more than the timetable.
     static let maxFreshness: TimeInterval = 120
@@ -50,9 +62,19 @@ struct BusSnapshot: Equatable, Sendable {
         updatedAt.map { now.timeIntervalSince($0) <= Self.maxFreshness } ?? false
     }
 
+    /// The same for one line: with several, TfL can answer about one and not another.
+    func isFresh(_ lineID: String, at now: Date) -> Bool {
+        answered[lineID].map { now.timeIntervalSince($0) <= Self.maxFreshness } ?? false
+    }
+
+    /// The lines TfL has just said which buses are coming for, by name: one it doesn't list isn't.
+    func followed(at now: Date) -> Set<String> {
+        Set(lines.values.map(\.line).filter { isFresh($0.lineID, at: now) }.map { Journey.normalise($0.lineName) })
+    }
+
     /// The buses on one of the lines, wherever they are.
     func buses(on line: Line, at now: Date) -> [TfLBuses.Bus] {
-        TfLBuses.buses(on: line.route, from: predictions, at: now, observedAt: updatedAt).map {
+        TfLBuses.buses(on: line.route, from: predictions, at: now, observedAt: answered[line.line.lineID]).map {
             var bus = $0
             bus.lineID = line.line.lineID
             bus.lineName = line.line.lineName
@@ -65,7 +87,8 @@ struct BusSnapshot: Equatable, Sendable {
         var seen = Set<String>()
         var result: [Approach] = []
         for watched in watch.allLines {
-            guard let line = lines[watched.lineID] else { continue }
+            // One line's times gone old while the others' were kept up say nothing now.
+            guard let line = lines[watched.lineID], isFresh(watched.lineID, at: min(now, updatedAt ?? now)) else { continue }
             let stop = line.stop
             func add(_ bus: TfLBuses.Bus, due: Date, nextStop: Int) {
                 guard !finishesShort(bus, on: line), seen.insert(bus.id).inserted else { return }
@@ -78,7 +101,7 @@ struct BusSnapshot: Equatable, Sendable {
             }
             // Due since TfL's last answer, by our clock alone: at the stop until TfL says it has left.
             // Held at lights, it hasn't gone until an answer leaves it out.
-            let placedAt = max(updatedAt ?? now, now.addingTimeInterval(-TripTimeline.catchGrace))
+            let placedAt = max(answered[watched.lineID] ?? now, now.addingTimeInterval(-TripTimeline.catchGrace))
             guard placedAt < now else { continue }
             for bus in buses(on: line, at: placedAt) where bus.nextStop <= line.stopIndex {
                 if let due = bus.due[stop.id], due <= now { add(bus, due: due, nextStop: line.stopIndex) }
@@ -90,11 +113,11 @@ struct BusSnapshot: Equatable, Sendable {
     /// A bus TfL has times for past your stop, but none where you get off, though it would be well
     /// inside the half hour TfL looks ahead: it turns or finishes before then.
     private func finishesShort(_ bus: TfLBuses.Bus, on line: Line) -> Bool {
-        guard let end = line.endIndex, let updatedAt else { return false }
+        guard let end = line.endIndex, let answered = answered[line.line.lineID] else { return false }
         let calls = line.route.stops.indices.filter { bus.due[line.route.stops[$0].id] != nil }
         guard let last = calls.last, last > line.stopIndex, last < end,
               let due = bus.due[line.route.stops[last].id] else { return false }
-        return due < updatedAt.addingTimeInterval(Self.forecastEdge)
+        return due < answered.addingTimeInterval(Self.forecastEdge)
     }
 
     /// Those buses as departures from the ride's stop, each with its own line and when it gets you off.
@@ -155,18 +178,22 @@ extension Departure {
 /// The departure a ride is going for: the one picked for you, or the one you tapped. Kept as more
 /// than an id because the same bus changes id when TfL starts (or stops) following it.
 struct DeparturePick: Codable, Hashable, Sendable {
-    var id: String
-    var line: String
-    var time: Date
+    /// As it last stood, to go by while nobody can say more.
+    var departure: Departure
     /// You tapped it, so it stays until it goes.
     var byYou = false
+    /// When it was last on a board.
+    var seen: Date?
 
-    init(_ departure: Departure, byYou: Bool = false) {
-        id = departure.id
-        line = departure.line
-        time = departure.expected
+    init(_ departure: Departure, byYou: Bool = false, seen: Date? = nil) {
+        self.departure = departure
         self.byYou = byYou
+        self.seen = seen
     }
+
+    var id: String { departure.id }
+    var line: String { departure.line }
+    var time: Date { departure.expected }
 
     /// Two times this close on one line are the same bus.
     static let sameBus: TimeInterval = 4 * 60
@@ -184,11 +211,40 @@ struct DeparturePick: Codable, Hashable, Sendable {
         // is the first of them from its time on.
         return line.first { $0.isTracked && $0.expected > time }
     }
+
+    /// Whether you can still go for it, by the board as it is now.
+    enum Standing: Equatable {
+        case on(Departure)
+        /// Not on the board, which can't say it isn't coming.
+        case unseen
+        case lost(PlannedTrip.Lost.Reason)
+    }
+
+    /// One of TfL's answers can miss a bus out: it takes two running to say it isn't coming.
+    static let missed: TimeInterval = 45
+
+    func standing(on board: DepartureBoard, at now: Date) -> Standing {
+        if let found = find(in: board) {
+            return found.isCancelled ? .lost(.cancelled) : found.hasGone(at: now) ? .lost(.gone) : .on(found)
+        }
+        if departure.hasGone(at: now) { return .lost(.gone) }
+        if departure.isTracked {
+            guard board.followed.contains(Journey.normalise(line)) else { return .unseen }
+            return seen.map { now.timeIntervalSince($0) < Self.missed } ?? false ? .unseen : .lost(.notComing)
+        }
+        // TfL may not have picked up a timetable's bus yet, and nothing says it won't run.
+        guard departure.mode != .bus, let last = board.departures.last else { return .unseen }
+        return last.expected >= time ? .lost(.notComing) : .unseen
+    }
 }
 
 extension DepartureBoard {
     /// How far ahead TfL lists a line's buses: half an hour, from the first stop of a route to the last.
     static let liveCover: TimeInterval = 28 * 60
+    /// Further off than this, a bus TfL isn't following may be one that hasn't started its run.
+    static let notOutYet: TimeInterval = 15 * 60
+    /// A live bus this much later than the timetable's is still that bus.
+    static let lateBus: TimeInterval = 6 * 60
 
     /// A ride's departures from TfL's live buses, with the timetable after them. As far ahead as TfL
     /// looks, the buses it follows are the ones really coming, so the timetable's for the same line
@@ -199,6 +255,10 @@ extension DepartureBoard {
         let last = Dictionary(live.map { (Journey.normalise($0.line), $0.expected) }, uniquingKeysWith: max)
         let after = (timetable?.departures ?? []).filter { departure in
             guard departure.mode == .bus, let last = last[Journey.normalise(departure.line)] else { return true }
+            // The plan's own, far enough off that it may not have set out yet, and none of the live ones is it.
+            if departure.id == timetable?.plannedID, departure.expected > now.addingTimeInterval(notOutYet),
+               nearest(to: departure.expected, line: departure.line, in: live)
+                .map({ $0.expected.timeIntervalSince(departure.expected) > lateBus }) ?? true { return true }
             return departure.expected > max(last.addingTimeInterval(5 * 60), now.addingTimeInterval(liveCover))
         }
         var board = DepartureBoard(stopName: live.first?.stopName ?? timetable?.stopName ?? ride.fromName,
@@ -217,7 +277,7 @@ extension DepartureBoard {
         let gap = { (departure: Departure) in abs(departure.expected.timeIntervalSince(target)) }
         let early = target.addingTimeInterval(-DeparturePick.sameBus)
         return departures.filter {
-            key != nil && Journey.normalise($0.line) == key && $0.expected >= early && $0.expected <= target.addingTimeInterval(6 * 60)
+            key != nil && Journey.normalise($0.line) == key && $0.expected >= early && $0.expected <= target.addingTimeInterval(lateBus)
         }.min { gap($0) < gap($1) }
             ?? departures.filter { $0.expected >= target }.min { $0.expected < $1.expected }
             ?? departures.filter { $0.expected >= early }.min { gap($0) < gap($1) }
