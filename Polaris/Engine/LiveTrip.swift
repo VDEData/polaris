@@ -244,6 +244,9 @@ final class LiveTrip {
     private var tick: Task<Void, Never>?
     /// `start` has run: Go is on screen for this trip, not only worked out (tests).
     private var started = false
+    /// End was tapped (`stop`): an answer still on its way (TfL's, Settings') changes nothing, so it
+    /// can't set Go following you again.
+    private var ended = false
     /// Location and the Live Activity are running (`follow`).
     private(set) var following = false
     private var routing: Task<Void, Never>?
@@ -385,7 +388,7 @@ final class LiveTrip {
     /// Looks at what Settings allow now: once alerts are handed over, and when you come back to
     /// Polaris. Turned on since, the alerts still to come are handed over again: they went nowhere.
     func checkPermissions() async {
-        guard let allowed = await alerts.allowed(), !arrived, !abandoned, allowed != !alertsBlocked else { return }
+        guard let allowed = await alerts.allowed(), !arrived, !abandoned, !ended, allowed != !alertsBlocked else { return }
         alertsBlocked = !allowed
         if allowed, let sentAlerts { alerts.schedule(sentAlerts) }
     }
@@ -889,6 +892,8 @@ final class LiveTrip {
         routing = nil
         replanTask?.cancel()
         replanTask = nil
+        lineTask?.cancel()
+        lineTask = nil
         replan = .idle
         overshotStop = false
         location.stopTracking()
@@ -914,6 +919,8 @@ final class LiveTrip {
         routing = nil
         replanTask?.cancel()
         replanTask = nil
+        lineTask?.cancel()
+        lineTask = nil
         replan = .idle
         overshotStop = false
         location.stopTracking()
@@ -1090,6 +1097,7 @@ final class LiveTrip {
         guard tick == nil else { return }
         Self.current = self
         started = true
+        ended = false
         now = clock()
         if isResumed { catchUp() }
         retime()
@@ -1171,6 +1179,10 @@ final class LiveTrip {
     #endif
 
     func stop() {
+        ended = true
+        started = false
+        lineTask?.cancel()
+        lineTask = nil
         tick?.cancel()
         tick = nil
         undoExpiryTask?.cancel()
@@ -1508,7 +1520,7 @@ final class LiveTrip {
 
     /// The Live Activity and the alerts follow the timeline, and Go looks for a reason to re-plan.
     private func publish() {
-        guard !catchingUp, !arrived, !abandoned else { return }
+        guard !catchingUp, !arrived, !abandoned, !ended else { return }
         checkLines()
         considerReplan()
         follow()
@@ -1843,7 +1855,7 @@ final class LiveTrip {
         lastLineCheck = event
         lineTask = Task { [weak self] in
             let status = await lineStatus()
-            guard let self else { return }
+            guard !Task.isCancelled, let self else { return }
             self.lineTask = nil
             if let status { self.heard(status) }
         }
@@ -1851,7 +1863,7 @@ final class LiveTrip {
 
     /// Puts TfL's word on the rides still ahead, and notes any it has shut on the way.
     private func heard(_ status: NetworkStatus) {
-        guard !arrived, !abandoned else { return }
+        guard !arrived, !abandoned, !ended else { return }
         now = clock()
         for index in journey.legs.indices.dropFirst(boarded ? legIndex + 1 : legIndex) where journey.legs[index].mode.isTransit {
             let ride = journey.legs[index].id

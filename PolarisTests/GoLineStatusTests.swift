@@ -179,6 +179,38 @@ struct GoLineStatusTests {
         #expect(drive.trip.journey.notices.count == 1)
     }
 
+    /// End tapped with TfL's answer, or Settings', still on its way: the trip stays ended. Nothing is
+    /// followed, alerted or kept for the next launch.
+    @Test func anAnswerAfterEndStartsNothingAgain() async {
+        let journey = GoFollowsYouTests.bakerloo
+        let query = JourneyQuery(origin: Place(name: "Start", coordinate: T.start), destination: Place(name: "End", coordinate: T.canaryWharf), time: .leaveNow)
+        let alerts = T.RecordedAlerts(), activity = TripRestoreTests.RecordedActivity()
+        let url = FileManager.default.temporaryDirectory.appending(path: "go-ended-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        var clock = Self.at("06:39:00")
+        let trip = LiveTrip(journey: journey, query: query, location: LocationService(), departures: DepartureStore(),
+                            clock: { clock }, fix: { nil }, boards: { _ in nil }, loadBoard: { _ in }, routeWalk: { _, _ in nil },
+                            alerts: alerts, isOnline: { true }, activity: activity, store: TripStore(url: url))
+        var answer: CheckedContinuation<NetworkStatus?, Never>?
+        trip.lineStatus = { await withCheckedContinuation { answer = $0 } }
+        trip.start()
+        clock = Self.at("06:41:10")
+        trip.take(.boarded(journey.legs[1]))
+        while answer == nil { await Task.yield() }
+        let task = trip.lineTask
+        #expect(trip.following && FileManager.default.fileExists(atPath: url.path))
+
+        trip.stop()
+        let started = activity.starts
+        answer?.resume(returning: Self.jubileeShut)
+        await task?.value
+        await trip.checkPermissions()
+        #expect(!trip.following && activity.starts == started)
+        #expect(alerts.pending.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: url.path))
+        #expect(trip.shutOnTheWay.isEmpty)
+    }
+
     // MARK: What it costs
 
     /// Two requests, within the budget for asking with no key; none where TfL is turned off.
