@@ -135,14 +135,14 @@ private fun dayInside(at: Instant, now: Instant): String? {
 @Composable
 internal fun RouteHeader(heading: RouteHeading, now: Instant, onGo: () -> Unit, modifier: Modifier = Modifier) {
     val c = polaris
-    val kind = heading.kind
+    val isStacked = LocalDensity.current.fontScale >= STACKED
     val words: @Composable (Modifier) -> Unit = { m ->
         Column(m.semantics(mergeDescendants = true) {}) {
             Text(
                 heading.title(now), style = MaterialTheme.typography.titleLarge.tabular, fontWeight = FontWeight.Bold,
                 color = if (heading.isUrgent) c.warning else if (heading.needsAnother) c.inkSoft else c.ink,
             )
-            Facts(heading)
+            if (isStacked) Arrival(heading) else Facts(heading)
         }
     }
     val hint = stringResource(R.string.go_hint)
@@ -152,10 +152,12 @@ internal fun RouteHeader(heading: RouteHeading, now: Instant, onGo: () -> Unit, 
             Text(stringResource(if (heading.isUnderWay) R.string.go_back_to_trip else R.string.go_start), maxLines = 1)
         }
     }
-    if (LocalDensity.current.fontScale >= STACKED) {
+    if (isStacked) {
+        // Go before the detail: when to leave, when you're there and the button are what the first screenful is for.
         Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             words(Modifier.fillMaxWidth())
             if (heading.hasGo) go(Modifier.fillMaxWidth())
+            if (insteadOfFacts(heading) == null) FilledText(facts(heading).first(), MaterialTheme.typography.bodyMedium.tabular, c.inkSoft, Modifier.fillMaxWidth())
         }
     } else {
         Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -163,6 +165,37 @@ internal fun RouteHeader(heading: RouteHeading, now: Instant, onGo: () -> Unit, 
             if (heading.hasGo) go(Modifier)
         }
     }
+}
+
+/** For a route that can't be taken: why, or what Go does about it. */
+@Composable
+private fun insteadOfFacts(heading: RouteHeading): String? = when {
+    heading.kind is RouteHeading.Kind.NotRunning -> heading.kind.reason
+    heading.needsAnother -> stringResource(R.string.journey_go_finds_another)
+    else -> null
+}
+
+/** "Arrive 08:47"; null on the way, where the heading says it. */
+@Composable
+private fun arriveText(heading: RouteHeading): String? = if (heading.kind == RouteHeading.Kind.Arrive) null
+else stringResource(if (heading.isGuess) R.string.journey_arrive_about else R.string.journey_arrive, Clock.of(heading.journey.arrival))
+
+/** What comes after the arrival, the fullest first ([headerFacts]). */
+@Composable
+private fun facts(heading: RouteHeading): List<List<String>> {
+    val (changes, walking) = headerCounts(heading.journey)
+    return headerFacts(
+        durationText(heading.journey.duration), if (changes > 0) pluralStringResource(R.plurals.journey_changes, changes, changes) else null,
+        if (walking > 0) stringResource(R.string.journey_walk_minutes, walking) else null, heading.journey.fare,
+    )
+}
+
+/** At the largest text, over Go: when you're there, or why it can't be taken. */
+@Composable
+private fun Arrival(heading: RouteHeading) {
+    val style = MaterialTheme.typography.bodyMedium.tabular
+    insteadOfFacts(heading)?.let { return Text(it, style = style, color = polaris.inkSoft) }
+    arriveText(heading)?.let { Text(it, style = style, fontWeight = FontWeight.SemiBold, color = polaris.ink) }
 }
 
 /**
@@ -173,27 +206,11 @@ internal fun RouteHeader(heading: RouteHeading, now: Instant, onGo: () -> Unit, 
 private fun Facts(heading: RouteHeading) {
     val c = polaris
     val style = MaterialTheme.typography.bodyMedium.tabular
-    val kind = heading.kind
-    val said = if (kind is RouteHeading.Kind.NotRunning) kind.reason else if (heading.needsAnother) stringResource(R.string.journey_go_finds_another) else null
-    if (said != null) return Text(said, style = style, color = c.inkSoft)
-    val journey = heading.journey
-    val (changes, walking) = headerCounts(journey)
-    val arrive = if (kind == RouteHeading.Kind.Arrive) null
-    else stringResource(if (heading.isGuess) R.string.journey_arrive_about else R.string.journey_arrive, Clock.of(journey.arrival))
-    val lines = headerFacts(
-        durationText(journey.duration), if (changes > 0) pluralStringResource(R.plurals.journey_changes, changes, changes) else null,
-        if (walking > 0) stringResource(R.string.journey_walk_minutes, walking) else null, journey.fare,
-    )
+    insteadOfFacts(heading)?.let { return Text(it, style = style, color = c.inkSoft) }
+    val arrive = arriveText(heading)
     val measurer = rememberTextMeasurer()
     fun width(text: AnnotatedString) = measurer.measure(text, style, maxLines = 1, softWrap = false).size.width
-    if (LocalDensity.current.fontScale >= STACKED) {
-        Column {
-            arrive?.let { Text(it, style = style, fontWeight = FontWeight.SemiBold, color = c.ink) }
-            FilledText(lines.first(), style, c.inkSoft)
-        }
-        return
-    }
-    val whole = lines.map { rest ->
+    val whole = facts(heading).map { rest ->
         buildAnnotatedString {
             if (arrive != null) {
                 withStyle(SpanStyle(color = c.ink, fontWeight = FontWeight.SemiBold)) { append(arrive) }

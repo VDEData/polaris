@@ -7,6 +7,7 @@ import polaris.engine.DepartureBoard
 import polaris.engine.Journey
 import polaris.engine.JourneyQuery
 import polaris.engine.Leg
+import polaris.engine.LegMode
 import polaris.engine.LiveTrip
 import polaris.engine.NetworkStatus
 import polaris.engine.PlannedTrip
@@ -17,6 +18,7 @@ import polaris.engine.StopName
 import polaris.engine.TripPlanner
 import polaris.engine.extraWalk
 import polaris.engine.isTracked
+import java.time.Duration
 import java.time.Instant
 
 /**
@@ -47,7 +49,15 @@ internal data class RouteStep(
     val isDone: Boolean = false,
     /** During Go, on this ride now: its departures would only say your own has gone. */
     val isAboard: Boolean = false,
+    /** For a walk, what's left of it. */
+    val walk: WalkLeft? = null,
 ) {
+    /**
+     * What a walk says it takes: the seconds and the metres left, no metres where no source has them
+     * or they'd make no sense beside the minutes. [isThere] at the stop, or the station, already.
+     */
+    data class WalkLeft(val seconds: Double, val metres: Double?, val isThere: Boolean = false, val toStop: Boolean = false)
+
     /** The departure it's going for. */
     val service: Departure? get() = board?.planned
 
@@ -86,6 +96,22 @@ internal data class RouteStep(
         }
 
         /**
+         * How a walk is worded: before you go, only [left] of the one to the first ride ([to]), like the
+         * times either side of it. All of it with no [left].
+         */
+        fun walkLeft(leg: Leg, left: Double? = null, to: LegMode? = null): WalkLeft {
+            var seconds = leg.duration
+            var metres = leg.distanceMeters?.takeIf { it > 0 }
+            if (left != null && left < leg.duration - 45) {
+                if (left < 30) return WalkLeft(0.0, null, isThere = true, toStop = to == LegMode.bus || to == LegMode.coach || to == LegMode.tram)
+                metres = metres?.let { it * left / leg.duration }
+                seconds = left
+            }
+            // TfL counts the way down to the platform in the minutes and not in the metres: "7 min, 80 m".
+            return WalkLeft(seconds, metres?.takeIf { it >= seconds * 0.5 })
+        }
+
+        /**
          * The steps of [journey] by [plan], or by [trip] while Go follows it.
          *
          * @param notRunningShown the page's heading already says why a ride has no service.
@@ -95,6 +121,7 @@ internal data class RouteStep(
         ): List<RouteStep> {
             val timed = trip?.timeline?.journey ?: plan?.journey ?: journey
             val lost = planner.state.value.lost
+            val firstRide = journey.legs.indexOfFirst { it.mode.isTransit }
             return journey.legs.mapIndexed { index, leg ->
                 val previous = journey.legs.getOrNull(index - 1)
                 val isDone = trip != null && !trip.isUpcoming && (trip.arrived || index < trip.legIndex)
@@ -104,7 +131,10 @@ internal data class RouteStep(
                     isChange = isInside(leg) && previous != null && index < journey.legs.lastIndex,
                     notices = journey.notices.filter { it.leg == leg.id }, isDone = isDone,
                 )
-                if (!leg.mode.isTransit) return@mapIndexed step
+                if (!leg.mode.isTransit) {
+                    val left = if (trip == null && index < firstRide) Duration.between(step.departure, step.arrival).toMillis() / 1000.0 else null
+                    return@mapIndexed step.copy(walk = walkLeft(leg, left, to = journey.legs.getOrNull(firstRide)?.mode))
+                }
                 val board = if (trip != null) trip.board(leg)?.asOf(now) else plan?.board(leg)
                 val service = board?.planned
                 val ready = (if (trip != null) trip.ready(leg) else plan?.ready?.get(leg.id)) ?: now

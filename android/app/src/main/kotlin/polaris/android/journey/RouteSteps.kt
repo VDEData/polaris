@@ -95,8 +95,8 @@ internal class RouteActions(
 /** A step behind you: further back than the ones to come, and still dark enough to read. */
 internal const val DONE_ALPHA = 0.6f
 
-/** The route's steps and where it ends. [boards] says how loading each ride's departures is going. */
-internal fun LazyListScope.routeSteps(steps: List<RouteStep>, journey: Journey, query: JourneyQuery, boards: Map<String, Loadable<DepartureBoard>>, now: Instant, actions: RouteActions) {
+/** The route's steps and where it ends, with what [timed], the route as its times are now, adds up to. [boards] says how loading each ride's departures is going. */
+internal fun LazyListScope.routeSteps(steps: List<RouteStep>, timed: Journey, query: JourneyQuery, boards: Map<String, Loadable<DepartureBoard>>, now: Instant, actions: RouteActions) {
     steps.forEach { step ->
         item(key = "step-${step.leg.id}", contentType = if (step.leg.mode.isTransit) "ride" else "walk") {
             Column(Modifier.fillMaxWidth().alpha(if (step.isDone) DONE_ALPHA else 1f).rail(step.previous, step.leg)) {
@@ -104,7 +104,7 @@ internal fun LazyListScope.routeSteps(steps: List<RouteStep>, journey: Journey, 
             }
         }
     }
-    item(key = "end") { RouteEnd(query.destination.name, steps.lastOrNull(), journey) }
+    item(key = "end") { RouteEnd(query.destination.name, steps.lastOrNull(), timed) }
 }
 
 // The rail
@@ -189,9 +189,11 @@ private fun Walk(step: RouteStep, actions: RouteActions) {
                 .heightIn(min = Dimens.control).words().padding(top = ABOVE, bottom = 4.dp),
         )
     }
-    val duration = durationText(leg.duration)
-    val distance = leg.distanceMeters?.takeIf { it > 0 }?.let { distanceText(it) }
+    val walk = step.walk ?: RouteStep.walkLeft(leg)
+    val duration = durationText(walk.seconds)
+    val distance = walk.metres?.let { distanceText(it) }
     val text = when {
+        walk.isThere -> stringResource(if (walk.toStop) R.string.journey_at_stop else R.string.journey_at_station)
         distance == null -> stringResource(if (step.isChange) R.string.journey_change else R.string.journey_walk, duration)
         else -> stringResource(if (step.isChange) R.string.journey_change_distance else R.string.journey_walk_distance, duration, distance)
     }
@@ -199,7 +201,7 @@ private fun Walk(step: RouteStep, actions: RouteActions) {
     val end = leg.end
     val context = LocalContext.current
     // Polaris has no walking router here, so the walk's turns are the maps app's to give.
-    val directions = if (start == null || end == null || leg.duration < 60) null
+    val directions = if (start == null || end == null || leg.duration < 60 || walk.isThere) null
     else "https://www.google.com/maps/dir/?api=1&travelmode=walking&origin=${start.pair}&destination=${end.pair}"
     val hint = stringResource(R.string.journey_directions_label)
     Row(
@@ -209,9 +211,12 @@ private fun Walk(step: RouteStep, actions: RouteActions) {
             .heightIn(min = Dimens.control).words().padding(top = 2.dp, bottom = 4.dp),
         verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Symbol(R.drawable.sym_directions_walk, null, Modifier.size(18.dp), tint = c.inkSoft)
-        Text(text, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.bodyMedium, color = c.inkSoft)
-        if (directions != null) Symbol(R.drawable.sym_open_in_new, null, Modifier.padding(top = 2.dp).size(16.dp), tint = c.inkSoft)
+        // Each sits by the first line, however large the text is.
+        val style = MaterialTheme.typography.bodyMedium
+        val line = with(LocalDensity.current) { style.lineHeight.toDp() }
+        Symbol(R.drawable.sym_directions_walk, null, Modifier.padding(top = ((line - 18.dp) / 2).coerceAtLeast(0.dp)).size(18.dp), tint = c.inkSoft)
+        Text(text, Modifier.weight(1f, fill = false), style = style, color = c.inkSoft)
+        if (directions != null) Symbol(R.drawable.sym_open_in_new, null, Modifier.padding(top = ((line - 16.dp) / 2).coerceAtLeast(0.dp)).size(16.dp), tint = c.inkSoft)
     }
 }
 

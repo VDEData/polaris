@@ -105,6 +105,21 @@ class RoutePageTest {
         assertEquals(at(18), RouteStep.starts(2, earlier), "the walk after the ride is as it was")
     }
 
+    /** Before you go, the walk to the first ride is worded for what's left of it, as its times are. */
+    @Test fun aWalkSaysWhatsLeftOfIt() {
+        val walk = walk("walk", "Home", "Stop A", 0, 3).copy(distanceMeters = 210.0)
+        val whole = RouteStep.WalkLeft(180.0, 210.0)
+        assertEquals(whole, RouteStep.walkLeft(walk))
+        assertEquals(whole, RouteStep.walkLeft(walk, left = 180.0, to = LegMode.bus))
+        assertEquals(RouteStep.WalkLeft(60.0, 70.0), RouteStep.walkLeft(walk, left = 60.0, to = LegMode.bus))
+        val there = RouteStep.walkLeft(walk, left = 0.0, to = LegMode.bus)
+        assertTrue(there.isThere && there.toStop && there.metres == null)
+        assertTrue(RouteStep.walkLeft(walk, left = 0.0, to = LegMode.tube).let { it.isThere && !it.toStop })
+        // No one takes seven minutes over 80 m.
+        assertEquals(RouteStep.WalkLeft(420.0, null), RouteStep.walkLeft(walk("down", "Oxford Circus", "Oxford Circus", 0, 7).copy(distanceMeters = 80.0)))
+        assertEquals(null, RouteStep.walkLeft(walk.copy(distanceMeters = 0.0)).metres)
+    }
+
     @Test fun theLineYouAreGoingForLeads() {
         val leg = bus.legs[1]
         fun step(board: DepartureBoard?) = RouteStep(leg, bus.legs[0], "Stop A", leg.departure, leg.arrival, board = board)
