@@ -81,30 +81,31 @@ val Departure.isTracked: Boolean get() = isLive
 /** Gone, with a minute's grace for doors closing and a board a little behind. */
 fun Departure.hasGone(now: Instant): Boolean = expected.plusSeconds(TripTimeline.catchGrace) < now
 
-/**
- * It leaves before you could be at its stop, even running there. [ready] is when you can be at
- * [ride]'s own at a walk, and [run] how many seconds sooner a run would have you there.
- */
-fun Departure.isTooSoon(ride: Leg, ready: Instant, run: Double = 0.0): Boolean =
-    !BusReach.of(ready, run, now = ready).canCatch(expected, extraWalk(ride))
+/** It leaves before you could be at its stop, even running there. */
+fun Departure.isTooSoon(reach: BusReach): Boolean = !reach.canCatch(expected, stop)
 
-/** Walking, you'd be there after it has left. */
-fun Departure.needsRun(ride: Leg, ready: Instant, now: Instant): Boolean =
-    BusReach.of(ready, now = now).needsRun(expected, extraWalk(ride))
+/** The same for [ride]'s own stop: [ready] is when you can be there at a walk, and [run] how many seconds sooner a run would have you there. */
+fun Departure.isTooSoon(ride: Leg, ready: Instant, run: Double = 0.0): Boolean = isTooSoon(BusReach.of(ready, run, now = ready, at = ride.stop))
+
+/** Walking, you'd be there after it has left; running, in time. Nobody's told to run for one that may not be coming. */
+fun Departure.needsRun(reach: BusReach): Boolean = reportedClosed == null && reach.needsRun(expected, stop)
+
+/** The stop a bus leaves from. */
+val Departure.stop: BusReach.Stop? get() = if (mode == LegMode.bus) BusReach.Stop.of(stopCoordinate, platform) else null
+
+/** The stop a bus ride leaves from. */
+val Leg.stop: BusReach.Stop? get() = if (mode == LegMode.bus) start?.let { BusReach.Stop.of(it, platform) } else null
 
 /**
  * Metres from [ride]'s own stop to the one this leaves from, where it's another stop. The letters
  * on their flags settle it; without them, sources put one stop up to 60 m apart.
  */
-fun Departure.otherStop(ride: Leg): Double? = ride.start?.let { otherStop(it, ride.platform) }
+fun Departure.otherStop(ride: Leg): Double? = stop?.let { stop -> ride.start?.let { otherStop(BusReach.Stop.of(it, ride.platform), stop) } }
 
-private fun Departure.otherStop(start: Coordinate, letter: String?): Double? {
-    if (mode != LegMode.bus) return null
-    val metres = start.distance(stopCoordinate)
+private fun otherStop(own: BusReach.Stop, other: BusReach.Stop): Double? {
+    val metres = own.at.distance(other.at)
     if (metres >= 1_000) return null
-    val own = letter?.let(::flag)
-    val other = platform?.let(::flag)
-    if (own != null && other != null) return if (own == other) null else metres
+    if (own.letter != null && other.letter != null) return if (own.letter == other.letter) null else metres
     return metres.takeIf { it > SAME_STOP_METRES }
 }
 
@@ -112,18 +113,21 @@ private fun Departure.otherStop(start: Coordinate, letter: String?): Double? {
 fun Departure.extraWalk(ride: Leg): Double = otherStop(ride)?.let(::streetWalk) ?: 0.0
 
 /** The walk from the stop another one leaves from. */
-fun Departure.extraWalk(other: Departure): Double = otherStop(other.stopCoordinate, other.platform)?.let(::streetWalk) ?: 0.0
+fun Departure.extraWalk(other: Departure): Double = stop?.let { extraWalk(BusReach.Stop.of(other.stopCoordinate, other.platform), it) } ?: 0.0
 
-/** The same where all that's known is how far off a stop is: one stop, by two sources, can be 60 m from itself. */
-internal fun extraWalk(metres: Double): Double = if (metres > SAME_STOP_METRES) streetWalk(metres) else 0.0
+/** The walk on from one bus stop to another: the same rule for the buses on the map. */
+internal fun extraWalk(own: BusReach.Stop, other: BusReach.Stop): Double = otherStop(own, other)?.let(::streetWalk) ?: 0.0
 
-private fun streetWalk(metres: Double): Double = metres * 1.3 / Connection.walkingSpeed
+private fun streetWalk(metres: Double): Double = metres * ALONG_STREETS / Connection.walkingSpeed
+
+/** How much further it is along the streets than in a straight line. */
+internal const val ALONG_STREETS = 1.3
 
 /** Two sources can put one stop this far apart. */
 private const val SAME_STOP_METRES = 60.0
 
 /** The letter on a bus stop's flag: "e" from "E", "Stop E" or "stop e". */
-private fun flag(platform: String): String? =
+internal fun flag(platform: String): String? =
     platform.lowercase().replace("stop", "").filter(::isLetterOrNumber).ifEmpty { null }
 
 /** How far ahead TfL lists a line's buses: half an hour, from the first stop of a route to the last. */

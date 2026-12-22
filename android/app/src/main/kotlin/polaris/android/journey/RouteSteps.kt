@@ -253,7 +253,7 @@ private fun Ride(step: RouteStep, loading: Loadable<DepartureBoard>?, now: Insta
     Stops(step)
 }
 
-/** Where to stand: the platform, or the stop's letter, and that it's the next stop along when it is. "Stop E" is never broken. */
+/** Where to stand: the platform, or the stop's letter, and how far that is from the ride's own when it's another. "Stop E" is never broken. */
 @Composable
 private fun Standing(step: RouteStep) {
     val leg = step.leg
@@ -263,7 +263,7 @@ private fun Standing(step: RouteStep) {
     val text = if (service == null || further == null) flag else {
         val name = StopName.short(service.stopName)
         val other = flag ?: if (NetworkStatus.stationKey(name) == NetworkStatus.stationKey(leg.fromName)) stringResource(R.string.journey_another_stop) else name
-        stringResource(R.string.journey_stop_further, other, distanceText(further))
+        stringResource(if (step.isNearer) R.string.journey_stop_nearer else R.string.journey_stop_further, other, distanceText(further))
     }
     text?.let { Text(it, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = polaris.ink, softWrap = further != null) }
 }
@@ -302,7 +302,7 @@ private fun Times(step: RouteStep, loading: Loadable<DepartureBoard>?, now: Inst
     val board = step.board
     when {
         board != null && board.departures.isNotEmpty() ->
-            DeparturePicker(board, leg, step.ready, now, step.differences, onPick = { actions.pick(it, leg) }, onAll = { actions.all(leg) }, Modifier.words(), step.isShared, step.run)
+            DeparturePicker(board, leg, step.reach, now, step.differences, onPick = { actions.pick(it, leg) }, onAll = { actions.all(leg) }, Modifier.words(), step.isShared)
         loading is Loadable.Failed -> Text(reasonText(loading.reason), Modifier.words(), style = MaterialTheme.typography.bodyMedium, color = c.inkSoft)
         loading is Loadable.Loaded -> Text(stringResource(R.string.strip_none), Modifier.words(), style = MaterialTheme.typography.bodyMedium, color = c.inkSoft)
         else -> PickerPlaceholder(Modifier.words(), step.isShared)

@@ -55,23 +55,22 @@ data class DepartureChoices(
 
     companion object {
         /**
-         * @param ready when you can be at the stop at the soonest.
-         * @param run how many seconds sooner than that a run would have you there.
+         * @param reach which of them you could be there for.
          * @param differences what each would do to when you get there, where the route has worked it
          *   out; one it leaves out is past what the later rides' departures cover.
          * @param room how many fit.
          */
         fun make(
-            board: DepartureBoard?, ride: Leg, ready: Instant, now: Instant, differences: Map<String, Int>? = null, room: Int, run: Double = 0.0,
+            board: DepartureBoard?, ride: Leg, reach: BusReach, now: Instant, differences: Map<String, Int>? = null, room: Int,
         ): DepartureChoices {
             // Gone ones are no choice; yours stays until the route moves on from it.
             val open = board?.departures.orEmpty().filter { !it.hasGone(now) || it.id == board?.plannedId }
             if (board == null || open.isEmpty() || room <= 0) return DepartureChoices()
-            // From the one before the first you can make, so there's one to run for. It doesn't move
-            // when you tap: what you tapped stays under your finger.
-            val first = open.indexOfFirst { !it.isCancelled && !it.isTooSoon(ride, ready) }
+            // From the first you'd run for; with none, from the one just before the first you can make.
+            // It doesn't move when you tap: what you tapped stays under your finger.
+            val first = open.indexOfFirst { !it.isCancelled && !it.isTooSoon(reach) }
                 .let { if (it < 0) open.lastIndex else it }
-            var start = maxOf(0, first - 1)
+            var start = if (open[first].needsRun(reach)) first else maxOf(0, first - 1)
             val yours = open.indexOfFirst { it.id == board.plannedId }
             if (yours >= 0) {
                 if (yours < start) start = yours
@@ -80,14 +79,14 @@ data class DepartureChoices(
             }
             start = maxOf(0, minOf(start, open.size - room))
             val shown = open.subList(start, minOf(open.size, start + room))
-            return DepartureChoices(shown.map { choice(it, board, ride, ready, run, now, differences?.get(it.id), isWholeRoute = differences != null) }, open.size - shown.size)
+            return DepartureChoices(shown.map { choice(it, board, ride, reach, now, differences?.get(it.id), isWholeRoute = differences != null) }, open.size - shown.size)
         }
 
         private fun choice(
-            departure: Departure, board: DepartureBoard, ride: Leg, ready: Instant, run: Double, now: Instant, difference: Int?, isWholeRoute: Boolean,
+            departure: Departure, board: DepartureBoard, ride: Leg, reach: BusReach, now: Instant, difference: Int?, isWholeRoute: Boolean,
         ): Choice {
             val yours = departure.id == board.plannedId
-            val tooSoon = !yours && departure.isTooSoon(ride, ready, run)
+            val tooSoon = !yours && departure.isTooSoon(reach)
             val isWait = yours || (isWholeRoute && difference == null)
             val caption = when {
                 departure.notRunning != null -> Caption.NotRunning
@@ -99,7 +98,7 @@ data class DepartureChoices(
                 else -> change(difference ?: board.arrivalMinutes(departure) ?: Strip.shownMinutes(ride.departure, departure.expected))
             }
             val isOtherLine = ride.line != null && Journey.normalise(ride.line) != Journey.normalise(departure.line)
-            return Choice(departure, yours, caption, isWait, departure.line.takeIf { isOtherLine }, needsRun = !tooSoon && departure.needsRun(ride, ready, now))
+            return Choice(departure, yours, caption, isWait, departure.line.takeIf { isOtherLine }, needsRun = !tooSoon && departure.needsRun(reach))
         }
 
         /** In whole minutes; null past an hour, when the time itself says enough. */

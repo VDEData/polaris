@@ -24,6 +24,8 @@ data class PlannedTrip(
     val ready: Map<String, Instant> = emptyMap(),
     /** How much sooner than that a run would have you there, in seconds. Not for a change: the ride before has to get in first. */
     val runs: Map<String, Double> = emptyMap(),
+    /** How long the walk to each ride is, to its own stop and to any other it passes that a departure leaves from. */
+    val ways: Map<String, TripTimeline.Ways> = emptyMap(),
     /**
      * What each of a ride's other departures would do to when you get there, in minutes as the clock
      * times show them: the whole route's arrival, so a later bus that still meets the same train
@@ -67,14 +69,24 @@ data class PlannedTrip(
             if (hasPassed || isGuess) return false
             val first = journey.legs.indexOfFirst { it.mode.isTransit }.takeIf { it >= 0 } ?: return true
             val ride = journey.legs[first]
-            val there = ready[ride.id]?.plusSeconds(service(ride)?.extraWalk(ride) ?: 0.0) ?: return true
+            val there = standBy(ride) ?: return true
             return timeline.steps[first].departure >= there
         }
 
     fun board(ride: Leg): DepartureBoard? = boards[ride.id]
 
     /** Which of a ride's departures you could still catch; null until it's known when you'd be there. */
-    fun reach(ride: Leg, now: Instant): BusReach? = ready[ride.id]?.let { BusReach.of(it, runs[ride.id] ?: 0.0, now) }
+    fun reach(ride: Leg, now: Instant): BusReach? {
+        val ready = ready[ride.id] ?: return null
+        val run = runs[ride.id]
+        val own = ride.stop
+        val ways = ways[ride.id]
+        if (own == null || ways == null) return BusReach.of(ready, run ?: 0.0, now, at = own)
+        return ways.to.map { (stop, left) -> BusReach.of(ready.plusSeconds(left - ways.left(own)), if (run == null) 0.0 else run(left), now, at = stop) }.reduce(BusReach::or)
+    }
+
+    /** When you can be at the soonest at the stop its departure leaves from, which may be the next one along. */
+    fun standBy(ride: Leg): Instant? = ready[ride.id]?.plusSeconds(service(ride)?.stop?.let { walkOn(ride, it, ways[ride.id]) } ?: 0.0)
 
     /** The departure a ride is going for. */
     fun service(ride: Leg): Departure? = boards[ride.id]?.planned
@@ -88,6 +100,12 @@ data class PlannedTrip(
 
         /** Nobody runs for a bus for longer than this. */
         const val LONGEST_RUN_SECONDS = 5 * 60.0
+
+        /** How much further it is to [stop] than to the ride's own, in seconds: less than nothing where the walk passes it first. */
+        private fun walkOn(ride: Leg, stop: BusReach.Stop, ways: TripTimeline.Ways?): Double {
+            val own = ride.stop ?: return 0.0
+            return if (ways == null) own.walk(stop) else ways.left(stop) - ways.left(own)
+        }
 
         /** What running a walk of these seconds saves, at twice a walking pace. */
         fun run(walk: Double): Double = min(max(0.0, walk) / 2, LONGEST_RUN_SECONDS)
@@ -126,12 +144,18 @@ data class PlannedTrip(
             // Never setting off before the time you asked to leave at, though a planner may have.
             val start = maxOf(now, reach.notBefore ?: now)
 
+            val ways = mutableMapOf<String, TripTimeline.Ways>()
+            /** The walk to the first ride is this much longer for [departure], or shorter. */
+            fun on(departure: Departure?): Double = departure?.stop?.let { walkOn(ride, it, ways[ride.id]) } ?: 0.0
+
             val boards = mutableMapOf<String, DepartureBoard>()
             val picks = mutableMapOf<String, DeparturePick>()
             val lost = mutableMapOf<String, Lost>()
-            for (leg in plan.transitLegs) {
+            for ((index, leg) in plan.legs.withIndex()) {
+                if (!leg.mode.isTransit) continue
                 val known = board(leg)?.asOf(now)
                 if (known != null) boards[leg.id] = known
+                plan.ways(index, known?.departures.orEmpty() + listOfNotNull(held[leg.id]?.departure), if (index == first) reach.leadIn else null)?.let { ways[leg.id] = it }
                 val pick = held[leg.id]?.takeIf { it.byYou } ?: continue
                 var kept = known ?: DepartureBoard(leg.fromName, emptyList())
                 val yours = when (val standing = pick.standing(kept, now)) {
@@ -140,10 +164,9 @@ data class PlannedTrip(
                     DeparturePick.Standing.Unseen -> pick.also { kept = kept.keeping(it, now) ?: kept }
                     is DeparturePick.Standing.Lost -> null.also { lost[leg.id] = Lost(pick, standing.reason) }
                 } ?: continue
-                // Running wouldn't do it: it has gone before you're there. Kept a minute longer than it's
-                // offered (BusReach), so one you've just taken isn't dropped as its time shifts.
-                val extra = yours.departure.extraWalk(ride)
-                if (leg.id == ride.id && yours.time < ready.plusSeconds(extra - run(reach.leadIn + extra) - HURRY_SECONDS)) {
+                // Running wouldn't do it: it has gone before you're there.
+                val extra = on(yours.departure)
+                if (leg.id == ride.id && yours.time < BusReach.kept(ready, run(reach.leadIn + extra)).plusSeconds(extra)) {
                     lost[leg.id] = Lost(pick, Lost.Reason.tooFar)
                     continue
                 }
@@ -152,7 +175,10 @@ data class PlannedTrip(
             }
             /** The route by these [boards], with [departure] taken from the first ride's and, for [other], one of a ride's others in its place. */
             fun timed(boards: Map<String, DepartureBoard>, departure: Departure?, other: Pair<String, Departure>? = null): TripTimeline =
-                TripTimeline.make(plan.leaving(departure, first, walkLeft, notBefore = start), TripLog(began = now), current = 0, now = now) { leg ->
+                TripTimeline.make(
+                    plan.leaving(departure, first, walkLeft, on(departure), notBefore = start), TripLog(began = now), current = 0, now = now,
+                    ways = ways[ride.id].takeIf { first > 0 }, aim = departure?.stop,
+                ) { leg ->
                     val known = boards[leg.id]
                     when {
                         leg.id == other?.first -> known?.copy(plannedId = other.second.id, isInsisted = true)
@@ -165,7 +191,7 @@ data class PlannedTrip(
             var cancelled: Departure? = null
             boards[ride.id]?.let { known ->
                 chosen = if (known.isInsisted) known.planned
-                else pick(known, ride, held[ride.id], ready, (leaving as? TimeMode.ArriveBy)?.at, now) { timed(boards, it).arrival }
+                else pick(known, ride, held[ride.id], ready, ::on, (leaving as? TimeMode.ArriveBy)?.at, now) { timed(boards, it).arrival }
                 // One that's cancelled with nothing after it stays on show as that.
                 if (chosen == null) cancelled = known.planned?.takeIf { it.isCancelled }
                 boards[ride.id] = known.copy(plannedId = (chosen ?: cancelled)?.id)
@@ -202,17 +228,18 @@ data class PlannedTrip(
 
             val atStop = mutableMapOf(ride.id to ready)
             for ((index, leg) in plan.legs.withIndex()) if (index > first && leg.mode.isTransit) atStop[leg.id] = timeline.steps[index - 1].arrival
+            val trip = PlannedTrip(timeline, boards, picks, lost, atStop, mapOf(ride.id to run(reach.leadIn)), ways, hasPassed = passed, cancelled = cancelled, missed = missed)
+            if (!comparing || passed || cancelled != null) return trip
             // With no saying when yours gets there, there's no saying what another would change.
             val isGuess = timeline.steps.any { it.isEstimate }
-            val differences = if (!comparing || passed || cancelled != null) emptyMap() else plan.transitLegs.mapNotNull { leg ->
+            val differences = plan.transitLegs.mapNotNull { leg ->
                 val known = boards[leg.id] ?: return@mapNotNull null
                 if (isGuess) return@mapNotNull leg.id to emptyMap()
-                val from = atStop.getValue(leg.id)
                 val index = plan.legs.indexOfFirst { it.id == leg.id }
                 // A later ride's departures are still to come in: what an earlier one could meet there isn't known.
                 val isWaiting = plan.legs.drop(index + 1).any { it.mode.isTransit && it.id !in boards }
-                val run = if (index == first) run(reach.leadIn) else 0.0
-                val open = known.departures.filter { !it.isCancelled && it.id != known.plannedId && !it.isTooSoon(leg, from, run) }
+                val reached = trip.reach(leg, now) ?: return@mapNotNull null
+                val open = known.departures.filter { !it.isCancelled && it.id != known.plannedId && !it.isTooSoon(reached) }
                 leg.id to open.take(COMPARED).mapNotNull { departure ->
                     val other = timed(asked, if (leg.id == ride.id) departure else chosen, leg.id to departure)
                     // Past what a later ride's departures cover it would be a guess.
@@ -220,7 +247,7 @@ data class PlannedTrip(
                     else departure.id to Strip.shownMinutes(timeline.arrival, other.arrival)
                 }.toMap()
             }.toMap()
-            return PlannedTrip(timeline, boards, picks, lost, atStop, mapOf(ride.id to run(reach.leadIn)), differences, passed, cancelled, missed)
+            return trip.copy(differences = differences)
         }
 
         /**
@@ -230,13 +257,13 @@ data class PlannedTrip(
          * stop for; to be there by a time ([deadline]), the one nearest the plan that still is.
          */
         private fun pick(
-            board: DepartureBoard, ride: Leg, held: DeparturePick?, ready: Instant, deadline: Instant?, now: Instant,
+            board: DepartureBoard, ride: Leg, held: DeparturePick?, ready: Instant, on: (Departure) -> Double, deadline: Instant?, now: Instant,
             arrival: (Departure) -> Instant,
         ): Departure? {
             val running = board.departures.filter { !it.isCancelled && !it.hasGone(now) }
             val planned = running.firstOrNull { it.id == board.plannedId }
-            // One of your lines may leave from the next stop along: that walk counts too.
-            fun Departure.canBeMade(margin: Double) = expected >= ready.plusSeconds(extraWalk(ride) + margin)
+            // One of your lines may leave from the next stop along, or one you pass: that walk counts too.
+            fun Departure.canBeMade(margin: Double) = expected >= ready.plusSeconds(on(this) + margin)
             fun isInTime(departure: Departure) = deadline == null || Strip.shownMinutes(deadline, arrival(departure)) <= 0
             // Rather one you may have to hurry for than none.
             val hurried = running.filter { it.canBeMade(-HURRY_SECONDS) }
@@ -295,9 +322,10 @@ private fun Journey.moved(seconds: Double, indices: IntRange): Journey {
 /**
  * With the way to the first ride (at [first]) moved to meet [service], getting there as long before
  * it as planned (three minutes at most), and setting off no earlier than [notBefore]. [walk] is the
- * walking still to do, when some of it is behind you.
+ * walking still to do, when some of it is behind you, and [on] how much longer that is to the stop it
+ * really leaves from.
  */
-internal fun Journey.leaving(service: Departure?, first: Int, walk: Double?, notBefore: Instant): Journey {
+internal fun Journey.leaving(service: Departure?, first: Int, walk: Double?, on: Double, notBefore: Instant): Journey {
     if (first == 0) return this
     var journey = this
     if (walk != null) {
@@ -314,11 +342,53 @@ internal fun Journey.leaving(service: Departure?, first: Int, walk: Double?, not
         journey = copy(legs = left)
     }
     val slack = (legs[first].departure since journey.legs[first - 1].arrival).coerceIn(0.0, 3 * 60.0)
-    // It may leave from the next stop along: that much further to walk.
-    val extra = service?.extraWalk(legs[first]) ?: 0.0
-    if (extra > 0) journey = journey.copy(legs = journey.legs.mapIndexed { index, leg -> if (index == first - 1) leg.copy(arrival = leg.arrival.plusSeconds(extra)) else leg })
+    // It may leave from the next stop along, or one on the way: that much more to walk, or less.
+    if (on != 0.0) journey = journey.copy(legs = journey.legs.mapIndexed { index, leg -> if (index == first - 1) leg.copy(arrival = maxOf(leg.departure, leg.arrival.plusSeconds(on))) else leg })
     val arrives = journey.legs[first - 1].arrival
     val meets = service?.let { it.expected.plusSeconds(-slack) since arrives } ?: 0.0
     val late = notBefore since journey.legs[0].departure.plusSeconds(meets)
     return journey.moved(meets + maxOf(0.0, late), 0 until first)
+}
+
+/**
+ * How long the walk to the bus at [index] is, with [left] seconds of it to do to its own stop (the whole
+ * walk if null): to that, and to each other stop its [departures] leave from that the walk passes first.
+ * The rest are a walk on from one of those.
+ */
+internal fun Journey.ways(index: Int, departures: List<Departure>, left: Double? = null): TripTimeline.Ways? {
+    val own = legs[index].stop ?: return null
+    val walk = legs.getOrNull(index - 1)?.takeIf { !it.mode.isTransit }
+    val all = left ?: walk?.duration ?: 0.0
+    val ways = mutableListOf(own to all)
+    val path = walk?.path?.takeIf { it.size > 1 } ?: return TripTimeline.Ways(ways)
+    for (stop in departures.stops(own)) {
+        onTheWay(stop, path, all)?.takeIf { it < all + own.walk(stop) - WORTH_COUNTING_SECONDS }?.let { ways += stop to it }
+    }
+    return TripTimeline.Ways(ways)
+}
+
+/** How long it is to a [stop] beside the [path] of a walk with [left] seconds of it to do: off it where that comes nearest, or that far back once passed. */
+private fun onTheWay(stop: BusReach.Stop, path: List<Coordinate>, left: Double): Double? = PathProgress.locate(stop.at, path)?.let { off ->
+    abs(left - off.remaining / Connection.walkingSpeed) + off.distanceFromPath * ALONG_STREETS / Connection.walkingSpeed
+}
+
+/** A stop that's no sooner than this by the walk itself is taken to be on from the ride's own. */
+private const val WORTH_COUNTING_SECONDS = 15.0
+
+/** How much longer the plan's walk to the bus at [index] is to [stop] than to its own, in seconds: less than nothing where it passes it first. */
+fun Journey.walkOn(stop: BusReach.Stop, index: Int): Double {
+    val own = legs[index].stop?.takeIf { it.walk(stop) > 0 } ?: return 0.0
+    val walk = legs.getOrNull(index - 1)?.takeIf { !it.mode.isTransit && it.path.size > 1 } ?: return own.walk(stop)
+    val there = onTheWay(stop, walk.path, walk.duration) ?: return own.walk(stop)
+    return (there - walk.duration).takeIf { it < own.walk(stop) - WORTH_COUNTING_SECONDS } ?: own.walk(stop)
+}
+
+/** The stops these leave from besides [own], each once. */
+internal fun List<Departure>.stops(own: BusReach.Stop): List<BusReach.Stop> {
+    val found = mutableListOf(own)
+    for (departure in this) {
+        val stop = departure.stop ?: continue
+        if (found.none { it.walk(stop) == 0.0 }) found += stop
+    }
+    return found.drop(1)
 }

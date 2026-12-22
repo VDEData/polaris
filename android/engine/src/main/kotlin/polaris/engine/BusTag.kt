@@ -97,10 +97,10 @@ object BusTag {
 
     /**
      * What each bus on a route's map is drawn as, by its id, so that no two run into each other and
-     * none is cut off at the edge. Yours and one you've tapped come first and always say when they're
-     * due; then the soonest, while there's room: with its minutes, on the road or in a tag beside it, or
-     * its line's name alone, or a dot. One whose dot would sit on another's words isn't drawn until
-     * you're nearer in.
+     * none is cut off at the edge. Yours comes first and one you've tapped next, and both always say
+     * when they're due; then the soonest, while there's room: with its minutes, on the road or in a tag
+     * beside it, or its line's name alone, or a dot. One whose dot would sit on another's words isn't
+     * drawn until you're nearer in.
      *
      * @param at where each is on the screen.
      * @param width how wide the pill with this line's name is.
@@ -125,19 +125,24 @@ object BusTag {
         // One waiting to start has no arrow.
         fun minutesOf(bus: LiveBusStore.DrawnBus, point: ScreenPoint, isAbove: Boolean) = minutes(point, isAbove, bus.heading.takeUnless { bus.waiting })
 
-        for (bus in buses.filter { it.id == yours || it.id == selected }) {
-            val point = at[bus.id]
-            if (point == null) {
-                marks[bus.id] = BusMark.Due(isAbove = false)
-                continue
-            }
+        // On the road whatever's in the way, its minutes on the better side.
+        fun due(bus: LiveBusStore.DrawnBus, point: ScreenPoint) {
             val under = minutesOf(bus, point, isAbove = false)
             val over = minutesOf(bus, point, isAbove = true)
             val isAbove = !(isOffPlaces(under) && isWhole(under)) && isWhole(over)
             marks[bus.id] = BusMark.Due(isAbove)
             taken += listOf(pill(width(bus.lineName), point), if (isAbove) over else under)
         }
-        val yoursAndTapped = taken.toList()
+
+        // On the road where there's room for its line and its minutes.
+        fun isDueWithRoom(bus: LiveBusStore.DrawnBus, point: ScreenPoint): Boolean {
+            val pill = pill(width(bus.lineName), point)
+            if (!isFree(pill) || !isWhole(pill)) return false
+            val isAbove = listOf(false, true).firstOrNull { minutesOf(bus, point, it).let { rect -> isFree(rect) && isWhole(rect) && isOffPlaces(rect) } } ?: return false
+            marks[bus.id] = BusMark.Due(isAbove)
+            taken += listOf(pill, minutesOf(bus, point, isAbove))
+            return true
+        }
 
         val dots = mutableListOf<ScreenRect>()
         // Where a line out from the bus comes clear of what it's under; null where it would cross
@@ -154,41 +159,55 @@ object BusTag {
             return start
         }
 
+        // In a tag beside the road, where there's room for one.
+        fun isAside(bus: LiveBusStore.DrawnBus, point: ScreenPoint): Boolean {
+            if (view != null && !view.holds(point)) return false
+            val wide = width(bus.lineName)
+            val last = (before[bus.id] as? BusMark.Aside)?.by
+            val (by, from) = (listOfNotNull(last) + asides(wide)).firstNotNullOfOrNull { by ->
+                val rect = aside(wide, point, by)
+                if ((view == null || view.holds(rect)) && isFree(rect) && isWhole(rect) && isOffPlaces(rect)) start(point, by)?.let { by to it } else null
+            } ?: return false
+            val hasDot = isFree(dot(point))
+            marks[bus.id] = BusMark.Aside(by, from, hasDot)
+            taken += aside(wide, point, by)
+            if (hasDot) {
+                dots += dot(point)
+                taken += dot(point)
+            }
+            return true
+        }
+
+        fun says(bus: LiveBusStore.DrawnBus) = saysDue && bus.dueAtBoarding != null
+        buses.firstOrNull { it.id == yours }?.let { bus ->
+            at[bus.id]?.let { due(bus, it) } ?: run { marks[bus.id] = BusMark.Due(isAbove = false) }
+        }
+        // Tapped with yours beside it: off to the side, not over yours. With no minutes to say there's
+        // nothing to put there, so it's a dot, or under yours, until they're apart.
+        buses.firstOrNull { it.id == selected && it.id != yours }?.let { bus ->
+            val point = at[bus.id]
+            when {
+                point == null -> marks[bus.id] = BusMark.Due(isAbove = false)
+                isDueWithRoom(bus, point) || (says(bus) && isAside(bus, point)) -> {}
+                says(bus) || isFree(pill(width(bus.lineName), point)) -> due(bus, point)
+                isFree(dot(point)) -> {
+                    marks[bus.id] = BusMark.Dot
+                    taken += dot(point)
+                }
+            }
+        }
+        val yoursAndTapped = taken.toList()
+
         var aside = 0
         for (bus in buses.filter { it.id !in marks }.sortedWith(LiveBusStore.soonestDue)) {
             val point = at[bus.id] ?: continue
-            val wide = width(bus.lineName)
-            val pill = pill(wide, point)
-            val says = saysDue && bus.dueAtBoarding != null
-            val hasRoom = isFree(pill) && isWhole(pill)
-            if (hasRoom && says) {
-                val isAbove = listOf(false, true).firstOrNull { minutesOf(bus, point, it).let { rect -> isFree(rect) && isWhole(rect) && isOffPlaces(rect) } }
-                if (isAbove != null) {
-                    marks[bus.id] = BusMark.Due(isAbove)
-                    taken += listOf(pill, minutesOf(bus, point, isAbove))
-                    continue
-                }
+            if (says(bus) && isDueWithRoom(bus, point)) continue
+            if (says(bus) && aside < MOST_ASIDE && isAside(bus, point)) {
+                aside += 1
+                continue
             }
-            if (says && aside < MOST_ASIDE && (view == null || view.holds(point))) {
-                val last = (before[bus.id] as? BusMark.Aside)?.by
-                val tag = (listOfNotNull(last) + asides(wide)).firstNotNullOfOrNull { by ->
-                    val rect = aside(wide, point, by)
-                    if ((view == null || view.holds(rect)) && isFree(rect) && isWhole(rect) && isOffPlaces(rect)) start(point, by)?.let { by to it } else null
-                }
-                if (tag != null) {
-                    val (by, from) = tag
-                    val hasDot = isFree(dot(point))
-                    marks[bus.id] = BusMark.Aside(by, from, hasDot)
-                    aside += 1
-                    taken += aside(wide, point, by)
-                    if (hasDot) {
-                        dots += dot(point)
-                        taken += dot(point)
-                    }
-                    continue
-                }
-            }
-            if (hasRoom) {
+            val pill = pill(width(bus.lineName), point)
+            if (isFree(pill) && isWhole(pill)) {
                 marks[bus.id] = BusMark.Line
                 taken += pill
                 continue

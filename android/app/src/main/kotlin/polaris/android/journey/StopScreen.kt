@@ -918,7 +918,7 @@ fun LiveBusesCard(
 ) {
     val c = polaris
     val largeText = LocalDensity.current.fontScale >= 1.5f
-    val shown = approaching.filter { reach?.canCatch(it.due, it.extraWalk) ?: true }
+    val shown = approaching.filter { reach?.canCatch(it.due, it.stop) ?: true }
     val lines = (listOfNotNull(line) + shown.map { it.lineName }).distinctBy(Journey::normalise)
     Column(modifier.fillMaxWidth().surface(c).padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1003,7 +1003,7 @@ fun LiveBusesCard(
                             if (detail.isNotEmpty()) {
                                 Text(detail, style = MaterialTheme.typography.bodySmall, color = c.inkSoft)
                             }
-                            if (reach?.needsRun(item.due, item.extraWalk) == true) {
+                            if (reach?.needsRun(item.due, item.stop) == true) {
                                 RunLabel(
                                     walkMinutes?.let { stringResource(R.string.bus_approaching_run, it) } ?: stringResource(R.string.bus_approaching_run_only),
                                     MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),

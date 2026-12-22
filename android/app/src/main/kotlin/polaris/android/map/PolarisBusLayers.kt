@@ -401,7 +401,7 @@ internal object PolarisBusLayers {
                 BusMark.Dot -> dot
                 is BusMark.Aside -> if (mark.hasDot) dot else ""
             }
-            val tag = (mark as? BusMark.Aside)?.let { "lbustag:${bus.lineName}:$label:$run:$night:${it.by}:${it.from}" }
+            val tag = (mark as? BusMark.Aside)?.let { "lbustag:${bus.lineName}:$label:${if (bus.isSelected) 1 else 0}:$run:$night:${it.by}:${it.from}" }
             Drawn(bus, mark, label, icon, tag)
         }
         cache.setActive(GROUP_BUSES, prepared.map { it.icon }.toSet())
@@ -411,8 +411,9 @@ internal object PolarisBusLayers {
             return
         }
         // A route's minutes have been given their room already; a stop's are left to MapLibre, which hides what would lap.
+        // Either way a street's name gives way to them.
         style.getLayerAs<SymbolLayer>(BUSES_ETAS_LAYER)?.let { layer ->
-            if (layer.textAllowOverlap.value != (marks != null)) layer.setProperties(PropertyFactory.textAllowOverlap(marks != null), PropertyFactory.textIgnorePlacement(marks != null))
+            if (layer.textAllowOverlap.value != (marks != null)) layer.setProperties(PropertyFactory.textAllowOverlap(marks != null))
         }
 
         val features = prepared.map { (bus, mark, label, icon, tag) ->
@@ -431,7 +432,7 @@ internal object PolarisBusLayers {
                     needsRun = bus.needsRun,
                 )
             }
-            if (tag != null) cache.ensure(style, tag, isTag = true) { liveBusTagBitmap(context, colors, bus.lineName, label, mark as BusMark.Aside, bus.needsRun) }
+            if (tag != null) cache.ensure(style, tag, isTag = true) { liveBusTagBitmap(context, colors, bus.lineName, label, mark as BusMark.Aside, bus.isSelected, bus.needsRun) }
             val priority = when {
                 bus.isSelected -> 200f
                 bus.isYours -> 150f
@@ -539,7 +540,7 @@ internal object PolarisBusLayers {
 
     /**
      * Priority nearest-feature hit-test around [latLng]:
-     * 1. Live moving bus markers: the tag it's on, else the nearest pill or dot, else a tag close by.
+     * 1. Live moving bus markers: the tag it's on, else the minutes, else the pill or dot, else the nearest pill or dot, else a tag close by.
      * 2. On JourneyPage (`allowJourneyStopTap`), journey bus stops beat muted background stops.
      * 3. Bus stop pins (nearest to tap, so 24 dp opposite-side stops resolve accurately).
      */
@@ -559,7 +560,10 @@ internal object PolarisBusLayers {
             BusTag.aside(tag.getNumberProperty("tagPill").toDouble(), ScreenPoint.zero, ScreenPoint(tag.getNumberProperty("tagX").toDouble(), tag.getNumberProperty("tagY").toDouble()))
                 .grownBy(slop).holds(ScreenPoint(((pt.x - bus.x) / density).toDouble(), ((pt.y - bus.y) / density).toDouble()))
         }
-        (tagAt(0.0) ?: nearestFeature(map, map.queryRenderedFeatures(box, BUSES_PILLS_LAYER), pt) ?: tagAt(14.0))
+        // Its minutes are a bus's own, though the middle of the one under them may be nearer. A pill's
+        // picture has a clear edge that reaches over them, so they're asked about first.
+        fun under(layer: String) = nearestFeature(map, map.queryRenderedFeatures(pt, layer), pt)
+        (tagAt(0.0) ?: under(BUSES_ETAS_LAYER) ?: under(BUSES_PILLS_LAYER) ?: nearestFeature(map, map.queryRenderedFeatures(box, BUSES_PILLS_LAYER), pt) ?: tagAt(14.0))
             ?.getStringProperty("id")
             ?.takeIf { it.isNotEmpty() }
             ?.let { return MapTap.Bus(it) }
@@ -816,7 +820,7 @@ internal object PolarisBusLayers {
     }
 
     /** A bus's line and minutes beside the road, on a line from where it is (iOS's `BusMarker.aside`). */
-    private fun liveBusTagBitmap(context: Context, colors: PolarisColors, line: String, minutes: String, mark: BusMark.Aside, needsRun: Boolean): Bitmap {
+    private fun liveBusTagBitmap(context: Context, colors: PolarisColors, line: String, minutes: String, mark: BusMark.Aside, selected: Boolean, needsRun: Boolean): Bitmap {
         val d = context.resources.displayMetrics.density
         val pill = pillWidth(d, line)
         val box = tagBox(pill, mark)
@@ -832,14 +836,20 @@ internal object PolarisBusLayers {
         lead(3.5f, colors.surface.toArgb())
         lead(1.5f, busRed(colors))
 
-        fun capsule(rect: RectF, fill: Int, style: Paint.Style = Paint.Style.FILL) = canvas.drawRoundRect(
+        fun capsule(rect: RectF, fill: Int, edge: Float? = null) = canvas.drawRoundRect(
             rect, rect.height() / 2, rect.height() / 2,
-            Paint(Paint.ANTI_ALIAS_FLAG).apply { color = fill; this.style = style; strokeWidth = 0.5f * d },
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = fill
+                style = if (edge == null) Paint.Style.FILL else Paint.Style.STROKE
+                strokeWidth = (edge ?: 0f) * d
+            },
         )
         val tag = BusTag.aside(pill, ScreenPoint.zero, mark.by).let { RectF(px(it.left), px(it.top), px(it.right), px(it.bottom)) }
+        if (selected) drawPicked(canvas, tag, colors, d)
         capsule(RectF(tag.left, tag.top + 1.5f * d, tag.right, tag.bottom + 1.5f * d), Color.argb(72, 0, 0, 0))
         capsule(tag, colors.surface.toArgb())
-        capsule(tag, colors.hairline.toArgb(), Paint.Style.STROKE)
+        // A pill you've picked is filled blue; a tag has its minutes to read, so only its edge is.
+        if (selected) capsule(tag, colors.here.toArgb(), edge = 2f) else capsule(tag, colors.hairline.toArgb(), edge = 0.5f)
         val name = RectF(tag.left + 2 * d, tag.top + 2 * d, tag.left + 2 * d + px(pill), tag.bottom - 2 * d)
         capsule(name, busRed(colors))
         drawName(context, canvas, line, needsRun, name.centerX(), name.centerY())
@@ -849,6 +859,18 @@ internal object PolarisBusLayers {
         }
         canvas.drawText(minutes, (name.right + tag.right) / 2, tag.centerY() - (paint.fontMetrics.ascent + paint.fontMetrics.descent) / 2f, paint)
         return bitmap
+    }
+
+    /** The blue ring round the bus you've picked, pill or tag. */
+    private fun drawPicked(canvas: Canvas, rect: RectF, colors: PolarisColors, density: Float) {
+        val by = 3f * density
+        canvas.drawRoundRect(
+            RectF(rect.left - by, rect.top - by, rect.right + by, rect.bottom + by), rect.height() / 2 + by, rect.height() / 2 + by,
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = colors.here.copy(alpha = 0.32f).toArgb()
+                style = Paint.Style.FILL
+            },
+        )
     }
 
     /**
@@ -884,18 +906,7 @@ internal object PolarisBusLayers {
         val rect = RectF(cx - pillW / 2f, cy - pillH / 2f, cx + pillW / 2f, cy + pillH / 2f)
         val corner = pillH / 2f
 
-        if (selected) {
-            val haloRect = RectF(rect.left - 3f * d, rect.top - 3f * d, rect.right + 3f * d, rect.bottom + 3f * d)
-            canvas.drawRoundRect(
-                haloRect,
-                corner + 3f * d,
-                corner + 3f * d,
-                Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = colors.here.copy(alpha = 0.32f).toArgb()
-                    style = Paint.Style.FILL
-                },
-            )
-        }
+        if (selected) drawPicked(canvas, rect, colors, d)
 
         val shadowRect = RectF(rect.left, rect.top + 1.5f * d, rect.right, rect.bottom + 1.5f * d)
         canvas.drawRoundRect(

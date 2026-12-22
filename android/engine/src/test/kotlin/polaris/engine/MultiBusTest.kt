@@ -280,7 +280,7 @@ class MultiBusTest {
             dueAtBoarding = due?.let { after(it * 60) }, stopsAway = due?.let { 3 }, isYours = false, isSelected = false, waiting = false)
         val all = listOf(bus("a", 1), bus("b", 9), bus("c", 26), bus("d", 28), bus("past", null))
         val reach = BusReach.of(ready = after(27 * 60), now = t0)
-        assertEquals(after(26 * 60), reach.from, "a minute late is worth hurrying for")
+        assertTrue(reach.canCatch(after(26 * 60)) && !reach.canCatch(after(26 * 60 - 1)), "a minute late is worth hurrying for")
         assertEquals(reach, BusReach.of(ready = after(27 * 60 + 29), now = t0), "the map isn't told of every second")
         fun shown(yours: String? = null, selected: String? = null, reach: BusReach? = null) = LiveBusStore.catchable(all, yours, selected, reach).map { it.id }
         assertEquals(listOf("c", "d"), shown(reach = reach))
@@ -307,6 +307,75 @@ class MultiBusTest {
         store.mark(LiveBusStore.Marks(reach = BusReach.of(ready = after(3660), now = t0)))
         assertEquals(mapOf("BUS244" to true), store.rendered.value.buses.associate { it.id to it.isYours })
         assertEquals(asked, this@MultiBusTest.asked.size, "nothing more is asked of TfL for it")
+    }
+
+    /**
+     * Pulling in as its time passes, with TfL's next answer still to come: it's at the stop saying it's
+     * due, on the map as in the departures, for as long as they list it.
+     */
+    @Test fun aBusDueNowStaysAtTheStopUntilTfLSaysItHasLeft() = runTest {
+        var isDown = false
+        // The second is listed no further than your stop.
+        val dueNow = arrayOf(prediction("BUS380", "380", 1, 15, "Belmarsh"), prediction("BUS380", "380", 2, 300, "Belmarsh"), prediction("LAST", "380", 1, 15, "Belmarsh"))
+        val store = store { if (it.arrivalLines == null) route(it) else if (isDown) throw IOException("no signal") else json(arrivalsJson(*dueNow, *bus244)) }
+        follow(store, watchBoth.copy(isGoMode = true, alighting = null, alternatives = watchBoth.alternatives.map { it.copy(alighting = null) }))
+        store.mark(LiveBusStore.Marks(yours = "BUS244", reach = BusReach.of(ready = t0, now = t0)))
+        isDown = true
+        fun drawn(id: String) = store.rendered.value.buses.firstOrNull { it.id == id }
+        fun listed() = assertNotNull(store.ride.value).approaching(after(currentTime / 1000.0)).map { it.vehicleID }.toSet()
+        passTime(16.0)
+        for (id in listOf("BUS380", "LAST")) {
+            val bus = assertNotNull(drawn(id), id)
+            assertEquals(after(15), bus.dueAtBoarding)
+            assertEquals(0, bus.stopsAway)
+            assertTrue(bus.coordinate.distance(stopA) < 5, "at the stop, not ${bus.coordinate.distance(stopA)} m from it")
+        }
+        assertEquals(setOf("BUS380", "LAST", "BUS244"), listed())
+        passTime(56.0)
+        assertTrue(assertNotNull(drawn("BUS380")).coordinate.distance(stopA) < 5, "it doesn't creep on, or back")
+        passTime(6.0)
+        assertEquals(listOf("BUS244"), store.rendered.value.buses.map { it.id }, "nobody can say after a minute")
+        assertEquals(setOf("BUS244"), listed())
+    }
+
+    /** On it, it leaves the stop with you: nobody is waiting for TfL to say so. */
+    @Test fun aboardYoursIsNotKeptAtTheStopItHasLeft() = runTest {
+        val store = store { if (it.arrivalLines != null) json(arrivalsJson(prediction("BUS244", "244", 1, 15), prediction("BUS244", "244", 3, 735))) else route(it) }
+        follow(store, watch244.copy(isGoMode = true))
+        store.mark(LiveBusStore.Marks(yours = "BUS244", isAboard = true))
+        passTime(29.0)
+        assertTrue(store.rendered.value.buses.single().coordinate.distance(stopA) > 15)
+    }
+
+    /** Boarding a stop after the first: of the buses yet to start only the next is there, with yours and one you've tapped. */
+    @Test fun theBusesYetToStartDontPileUp() = runTest {
+        fun waiting(id: String, minutes: Int) = arrayOf(prediction(id, "244", 0, minutes * 60 - 120), prediction(id, "244", 1, minutes * 60), prediction(id, "244", 3, minutes * 60 + 720))
+        val coming = arrayOf(prediction("COMING", "244", 1, 100), prediction("COMING", "244", 3, 820))
+        val store = store { if (it.arrivalLines != null) json(arrivalsJson(*coming, *waiting("A", 9), *waiting("B", 17), *waiting("C", 25))) else route(it) }
+        fun drawn() = store.rendered.value.buses.map { it.id }.toSet()
+        for (watch in listOf(watch244, watchBoth)) {
+            follow(store, watch)
+            store.mark(LiveBusStore.Marks(yours = "COMING"))
+            passTime(2.0)
+            assertEquals(setOf("COMING", "A"), drawn())
+            store.mark(LiveBusStore.Marks(yours = "B"))
+            passTime(2.0)
+            assertEquals(setOf("COMING", "A", "B"), drawn(), "yours is always there")
+            store.selectBus("C")
+            passTime(2.0)
+            assertEquals(setOf("COMING", "A", "B", "C"), drawn())
+            store.selectBus(null)
+            passTime(2.0)
+            // Asked for by its row in a list, one that isn't drawn is still somewhere.
+            assertEquals(setOf("COMING", "A", "B"), drawn())
+            assertEquals(0.055, assertNotNull(store.whereIs("C")).longitude, 1e-6)
+            assertNull(store.whereIs("gone"))
+            store.mark(null)
+            store.clear()
+        }
+        // A line's own page has them all.
+        follow(store, watch244)
+        assertEquals(setOf("COMING", "A", "B", "C"), drawn())
     }
 
     /** With the whole route in view and no bus of yours on the road, the way in to the stop is only a smudge beside it. */
@@ -367,6 +436,28 @@ class MultiBusTest {
         assertEquals(setOf("BUS244"), store.rendered.value.buses.map { it.id }.toSet())
         store.mark(LiveBusStore.Marks(isAboard = true))
         assertEquals(setOf("BUS380", "BUS244"), store.rendered.value.buses.map { it.id }.toSet(), "either may be the one you're on")
+    }
+
+    /** TfL stops answering on the way to the stop: yours stays where it was, still yours, though the page can't say which it is any more. */
+    @Test fun withNoWordFromTfLTheMapKeepsYours() = runTest {
+        var isDown = false
+        val store = store {
+            if (it.arrivalLines == null) route(it)
+            else if (isDown) throw IOException("down")
+            else json(arrivalsJson(*bus380, prediction("BUS244", "244", 1, 360), prediction("BUS244", "244", 3, 1080)))
+        }
+        for (isGo in listOf(false, true)) {
+            isDown = false
+            follow(store, watchBoth.copy(isGoMode = isGo))
+            val reach = BusReach.of(ready = after(currentTime / 1000.0 + 60), now = after(currentTime / 1000.0))
+            store.mark(LiveBusStore.Marks(yours = "BUS244", reach = reach))
+            isDown = true
+            passTime(BusSnapshot.FRESH_SECONDS + 20.0)
+            assertTrue(store.rendered.value.buses.all { it.isStale })
+            store.mark(LiveBusStore.Marks(held = "BUS244".takeIf { isGo }, reach = reach))
+            assertEquals(listOf("BUS244" to true), store.rendered.value.buses.map { it.id to it.isYours }, "Go: $isGo")
+            store.mark(null)
+        }
     }
 
     /** A stop's own map says when every bus is due, so the map is told whose buses these are. */
@@ -504,6 +595,6 @@ class MultiBusTest {
         val stops = other.sheet.value.approaching.associate { it.lineName to it.otherStop?.letter }
         assertEquals(mapOf("380" to "K", "244" to null), stops)
         // What's 55 m off by two sources' reckoning is no walk on.
-        assertTrue(other.sheet.value.approaching.all { it.extraWalk == 0.0 })
+        assertTrue(other.sheet.value.approaching.all { bus -> bus.stop?.let { assertNotNull(down.stop).walk(it) } == 0.0 })
     }
 }

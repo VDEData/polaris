@@ -128,6 +128,7 @@ class ShellViewModel(private val graph: AppGraph) : ViewModel() {
     }
 
     fun locateMe() {
+        busFrames.moved()
         if (graph.locator.hasPermission) recentreOnFix() else _need.value = Need.Map()
     }
 

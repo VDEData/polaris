@@ -17,6 +17,7 @@ import polaris.android.journey.pickerRoom
 import polaris.android.journey.pickerWidth
 import polaris.android.journey.state
 import polaris.android.journey.tone
+import polaris.engine.BusReach
 import polaris.engine.Coordinate
 import polaris.engine.Departure
 import polaris.engine.DepartureBoard
@@ -33,6 +34,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -318,7 +320,7 @@ class RoutePageTest {
     /** In its last minute one can still be caught, so it isn't "Gone" and a tap takes it. */
     @Test fun whatSaysItHasGoneCantBeTaken() {
         fun row(seconds: Int) = at(6).plusSeconds(seconds.toLong()).let { now ->
-            RideDepartures.of(DepartureBoard("Stop A", listOf(departure("a", 6), departure("b", 16)), "b"), bus.legs[1], ready = null, emptyMap(), arrival = null, now).rows.first()
+            RideDepartures.of(DepartureBoard("Stop A", listOf(departure("a", 6), departure("b", 16)), "b"), bus.legs[1], reach = null, emptyMap(), arrival = null, now).rows.first()
         }
         assertEquals(ChoiceState.open, row(50).state)
         assertTrue(row(50).isOpen)
@@ -329,12 +331,12 @@ class RoutePageTest {
     /** Where nothing says what one does to when you get there, it says when it's at its own stop, by name, and no figure. */
     @Test fun anUnknownDifferenceIsNeverANumber() {
         val board = DepartureBoard("Stop A", listOf(departure("early", 2), departure("yours", 9), departure("known", 19), departure("unknown", 29)), "yours")
-        val rows = RideDepartures.of(board, bus.legs[1], at(6), mapOf("known" to 10), arrival = at(23), at(0)).rows.associateBy { it.departure.id }
+        val rows = RideDepartures.of(board, bus.legs[1], BusReach.of(at(6), now = at(0)), mapOf("known" to 10), arrival = at(23), at(0)).rows.associateBy { it.departure.id }
         assertEquals(Triple(null, null, at(41)), rows.getValue("unknown").let { Triple(it.arrives, it.change, it.named) })
         assertEquals(Triple(at(33), 10, null), rows.getValue("known").let { Triple(it.arrives, it.change, it.named) })
         assertNull(rows.getValue("early").named, "you can't be there for it")
         // With the route's own arrival not known, each says when it's at the stop and differs from yours there.
-        val alone = RideDepartures.of(board, bus.legs[1], at(6), emptyMap(), arrival = null, at(0)).rows.associateBy { it.departure.id }
+        val alone = RideDepartures.of(board, bus.legs[1], BusReach.of(at(6), now = at(0)), emptyMap(), arrival = null, at(0)).rows.associateBy { it.departure.id }
         assertEquals(Triple(at(31), 10, null), alone.getValue("known").let { Triple(it.stopOff, it.change, it.named) })
     }
 
@@ -370,7 +372,7 @@ class RoutePageTest {
 
     private fun states(plan: PlannedTrip, now: Number = 0): Map<String, ChoiceState> {
         val ride = bus.legs[1]
-        val choices = DepartureChoices.make(plan.board(ride), ride, plan.ready.getValue(ride.id), at(now), plan.differences[ride.id], room = 6, run = plan.runs[ride.id] ?: 0.0).choices
+        val choices = DepartureChoices.make(plan.board(ride), ride, assertNotNull(plan.reach(ride, at(now))), at(now), plan.differences[ride.id], room = 6).choices
         return choices.associate { it.departure.id to it.state(at(now)) }
     }
 
@@ -383,7 +385,7 @@ class RoutePageTest {
         assertEquals(mapOf("run" to ChoiceState.open, "yours" to ChoiceState.yours), states(plan(departure("run", 3), departure("yours", 9))), "there to be run for")
         assertEquals(mapOf("a" to ChoiceState.off), states(plan(departure("a", 9, cancelled = true), planned = "a")), "its own, cancelled")
         // Held on show after it left, as Go holds the one it's asking about.
-        val left = DepartureChoices.make(DepartureBoard("Stop A", listOf(departure("a", 6)), "a"), bus.legs[1], at(6), at(8), emptyMap(), room = 4).choices.single()
+        val left = DepartureChoices.make(DepartureBoard("Stop A", listOf(departure("a", 6)), "a"), bus.legs[1], BusReach.of(at(6), now = at(8)), at(8), emptyMap(), room = 4).choices.single()
         assertEquals(ChoiceState.gone, left.state(at(8)))
         assertEquals(listOf(true, true, true, false, false), listOf(ChoiceState.yours, ChoiceState.open, ChoiceState.tooSoon, ChoiceState.off, ChoiceState.gone).map { it.canBeTaken })
     }

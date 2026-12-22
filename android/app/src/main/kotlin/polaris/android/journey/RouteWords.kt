@@ -42,6 +42,13 @@ internal fun captionText(caption: DepartureChoices.Caption): String = when (capt
 internal fun choiceText(choice: DepartureChoices.Choice, state: ChoiceState): String =
     if (state == ChoiceState.gone) stringResource(R.string.strip_gone) else captionText(choice.caption)
 
+/** The same beside the figure of somebody running, which takes the room "in" had: "12 min", on one line in the narrowest cell. */
+@Composable
+internal fun runText(choice: DepartureChoices.Choice, state: ChoiceState): String {
+    val minutes = (choice.caption as? DepartureChoices.Caption.In)?.minutes ?: 0
+    return if (minutes > 0) stringResource(R.string.strip_wait_run, minutes) else choiceText(choice, state)
+}
+
 /** The same departure for TalkBack, with its [line] where the ride has more than one: "08:47, 476, gets you there 3 min later, live"; one to run for says so. */
 @Composable
 internal fun spokenChoice(choice: DepartureChoices.Choice, state: ChoiceState, line: String?): String {

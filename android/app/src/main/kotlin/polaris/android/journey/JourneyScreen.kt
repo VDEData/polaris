@@ -154,7 +154,7 @@ fun JourneyScreen(
                 ?: leg?.path?.takeIf { it.size > 1 }?.let { p -> JourneyMap.Bounds(p.minOf { it.latitude }, p.minOf { it.longitude }, p.maxOf { it.latitude }, p.maxOf { it.longitude }) }
             MapScene.Content(
                 drawing = drawing, frame = frame ?: drawing.bounds, fitKey = "$window:$asked",
-                busWatch = busWatch, busMarks = LiveBusStore.Marks(yours, busReach, isAboard, isWholeRoute = atStop == null),
+                busWatch = busWatch, busMarks = LiveBusStore.Marks(yours, reach = busReach, isAboard = isAboard, isWholeRoute = atStop == null),
                 holdsBus = if (atStop != null) atStop.id == busRide?.id else leg == null || BusWatch.fromLeg(leg) != null,
                 allowsBusStopLayer = true, muteBusStops = true, allowJourneyStopTap = true,
             )

@@ -1,5 +1,6 @@
 package polaris.android.journey
 
+import polaris.engine.BusReach
 import polaris.engine.BusSnapshot
 import polaris.engine.BusWatch
 import polaris.engine.Departure
@@ -16,8 +17,9 @@ import polaris.engine.RideStatus
 import polaris.engine.ServiceNotice
 import polaris.engine.StopName
 import polaris.engine.TripPlanner
-import polaris.engine.extraWalk
 import polaris.engine.isTracked
+import polaris.engine.stop
+import polaris.engine.walkOn
 import java.time.Duration
 import java.time.Instant
 
@@ -37,13 +39,13 @@ internal data class RouteStep(
     val isChange: Boolean = false,
     val notices: List<ServiceNotice> = emptyList(),
     val board: DepartureBoard? = null,
-    /** When you can be at the ride's stop at the soonest. */
-    val ready: Instant = departure,
-    /** How many seconds sooner than [ready] a run would have you there. */
-    val run: Double = 0.0,
+    /** Which of its departures you could be there for. */
+    val reach: BusReach = BusReach.of(departure, now = departure),
     /** What each other departure would do to when you get there, in minutes. */
     val differences: Map<String, Int>? = null,
     val platform: String? = null,
+    /** The stop its departure leaves from comes before the ride's own on the walk there. */
+    val isNearer: Boolean = false,
     val status: RideStatus? = null,
     /** The bus it's going for, on the road. */
     val bus: BusSnapshot.Approach? = null,
@@ -140,17 +142,18 @@ internal data class RouteStep(
                 }
                 val board = if (trip != null) trip.board(leg)?.asOf(now) else plan?.board(leg)
                 val service = board?.planned
-                val ready = (if (trip != null) trip.ready(leg) else plan?.ready?.get(leg.id)) ?: now
+                val reach = (if (trip != null) trip.reach(leg) else plan?.reach(leg, now)) ?: BusReach.of(now, now = now, at = leg.stop)
                 val bus = planner.bus(service, leg, now)
                 step.copy(
-                    board = board, ready = ready, run = (if (trip != null) trip.run(leg) else plan?.runs?.get(leg.id)) ?: 0.0, bus = bus,
+                    board = board, reach = reach, bus = bus,
                     differences = if (trip != null) trip.differences(leg) else plan?.differences?.get(leg.id),
                     platform = if (trip != null) trip.platform(leg) else service?.platform ?: leg.platform,
+                    isNearer = service?.stop?.let { journey.walkOn(it, index) < 0 } == true,
                     isAboard = trip != null && trip.legIndex == index && trip.boarded,
                     status = RideStatus.make(
                         service, bus, lost = if (trip == null) lost[leg.id] else null, state = if (trip == null) planner.liveState(leg, now) else null,
-                        // Leaving from the next stop along, the walk there counts too.
-                        ready = ready.plusMillis(((service?.extraWalk(leg) ?: 0.0) * 1000).toLong()), now = now, notRunningShown = notRunningShown,
+                        // Where it leaves from, which may be the next stop along.
+                        ready = (if (trip != null) trip.standBy(leg) else plan?.standBy(leg)) ?: now, now = now, notRunningShown = notRunningShown,
                     ),
                 )
             }

@@ -238,7 +238,7 @@ class GoBusTest {
             id = id, line = "25", mode = LegMode.bus, lineColor = null, headsign = "Ilford", stopName = "B", stopCoordinate = Go.b,
             scheduled = at(seconds), expected = at(seconds), isRealtime = true, isCancelled = false, arrivalThere = at(seconds + 600),
         )
-        val buses = listOf(bus("tfl-W", 60), bus("tfl-Z", 200), bus("tfl-X", 450))
+        val buses = listOf(bus("tfl-W", 60), bus("tfl-Z", 170), bus("tfl-X", 410))
         val drive = Drive(this, planned, at(0), mapOf(leg.id to DepartureBoard("B", buses, "tfl-X")), Go.a, picks = mapOf(leg.id to DeparturePick(buses[2])))
         drive.see(at(0), Go.a)
         drive.refresh()
@@ -251,15 +251,64 @@ class GoBusTest {
         assertEquals(leg.id to 3, ahead.ride.id to ahead.board.departures.size)
         assertTrue(!trip.isARun)
         trip.pick(buses[1], leg)
-        assertEquals(at(200), trip.nextRideDeparture)
+        assertEquals(at(170), trip.nextRideDeparture)
         assertNull(trip.connection?.let(trip::earlier))
         // You know a walk won't do: it says run, until a run wouldn't do either.
         assertEquals(Connection.Verdict.missing, trip.connection?.verdict)
         assertTrue(trip.isARun)
-        drive.see(at(150), Go.a)
+        drive.see(at(110), Go.a)
         drive.refresh()
-        assertEquals(Connection.Verdict.missing to at(200), trip.connection?.verdict to trip.nextRideDeparture)
+        assertEquals(Connection.Verdict.missing to at(170), trip.connection?.verdict to trip.nextRideDeparture)
         assertTrue(!trip.isARun)
+    }
+
+    /** A walk just does it: that's a brisk one, not a run, on the card as on the map, though the card counts half a minute more for getting to the pole. */
+    @Test fun theCardSaysRunOnlyWhereTheMapDoes() = runTest {
+        val planned = Go.busJourney()
+        val leg = planned.legs[1]
+        fun at(seconds: Int) = Go.t0.plusSeconds(seconds.toLong())
+        fun bus(id: String, seconds: Int) = Departure(
+            id = id, line = "25", mode = LegMode.bus, lineColor = null, headsign = "Ilford", stopName = "B", stopCoordinate = Go.b,
+            scheduled = at(seconds), expected = at(seconds), isRealtime = true, isCancelled = false, arrivalThere = at(seconds + 600),
+        )
+        val seen = mutableSetOf<String>()
+        for (due in 100..260 step 10) for (yours in listOf("tfl-Z", "tfl-X")) {
+            val buses = listOf(bus("tfl-Z", due), bus("tfl-X", 700))
+            val drive = Drive(this, planned, at(0), mapOf(leg.id to DepartureBoard("B", buses, yours)), Go.a, picks = mapOf(leg.id to DeparturePick(buses.single { it.id == yours })))
+            drive.see(at(0), Go.a)
+            drive.refresh()
+            val trip = drive.trip
+            val reach = assertNotNull(trip.busReach)
+            if (yours == "tfl-Z") {
+                if (trip.nextRideDeparture != at(due)) continue
+                assertEquals(reach.needsRun(at(due)), trip.isARun, "$due s")
+                if (reach.canCatch(at(due)) && !trip.isARun) assertEquals(Connection.Verdict.tight, trip.connection?.verdict, "$due s")
+                seen += if (trip.isARun) "run" else "walk"
+            } else {
+                val earlier = trip.earlier(assertNotNull(trip.connection)) ?: continue
+                assertEquals("tfl-Z" to reach.needsRun(at(due)), earlier.departure.id to earlier.isRun, "$due s")
+                seen += if (earlier.isRun) "offered at a run" else "offered at a walk"
+            }
+        }
+        assertEquals(setOf("run", "walk", "offered at a run", "offered at a walk"), seen)
+    }
+
+    /** Undo names the bus Go took the tap to mean, when that's another line's that was at the stop. */
+    @Test fun undoNamesTheBusItLogged() = runTest {
+        val planned = Go.busJourney().let { plan -> plan.copy(legs = plan.legs.map { if (it.mode == LegMode.bus) it.copy(alternativeLines = listOf(Leg.AlternativeLine("205"))) else it }) }
+        val leg = planned.legs[1]
+        fun at(seconds: Int) = Go.t0.plusSeconds(seconds.toLong())
+        fun bus(id: String, line: String, seconds: Int) = Departure(
+            id = id, line = line, mode = LegMode.bus, lineColor = null, headsign = "Ilford", stopName = "B", stopCoordinate = Go.b,
+            scheduled = at(seconds), expected = at(seconds), isRealtime = true, isCancelled = false, arrivalThere = at(seconds + 600),
+        )
+        val buses = listOf(bus("tfl-Z", "205", 290), bus("tfl-X", "25", 700))
+        val drive = Drive(this, planned, at(270), mapOf(leg.id to DepartureBoard("B", buses, "tfl-X")), Go.b, picks = mapOf(leg.id to DeparturePick(buses[1])))
+        drive.see(at(270), Go.b)
+        drive.refresh()
+        drive.trip.take(LiveTrip.Step.Boarded(leg))
+        assertEquals("205", drive.trip.yourDeparture?.line)
+        assertEquals<LiveTrip.Change?>(LiveTrip.Change.Boarded("205"), drive.trip.undo)
     }
 
     /** A walk with no path drawn is measured straight to its end: 280 m is no three-minute walk, nor a run of a minute and a half. */
@@ -279,8 +328,8 @@ class GoBusTest {
         assertEquals(0, trip.legIndex)
         assertNull(trip.walkProgress)
         val reach = assertNotNull(trip.busReach(leg))
-        assertEquals(at(390), reach.walking, "207 seconds off, to the half minute, though the walk was to end at 300")
-        assertEquals(at(300), reach.from, "half of that at a run")
+        assertTrue(!reach.needsRun(at(390)) && reach.needsRun(at(389)), "207 seconds off, to the half minute, though the walk was to end at 300")
+        assertTrue(reach.canCatch(at(300)) && !reach.canCatch(at(299)), "half of that at a run")
         assertTrue(trip.isARun, "the one at 330")
         drive.see(at(270), Go.a)
         drive.refresh()
@@ -288,7 +337,183 @@ class GoBusTest {
         assertTrue(!trip.isARun)
     }
 
+    // From another stop
+
+    private fun after0(seconds: Int): Instant = Go.t0.plusSeconds(seconds.toLong())
+    private fun bus25(id: String, line: String, seconds: Int, from: Coordinate = Go.b, name: String = "B") = Departure(
+        id = id, line = line, mode = LegMode.bus, lineColor = null, headsign = "Ilford", stopName = name, stopCoordinate = from,
+        scheduled = after0(seconds), expected = after0(seconds), isRealtime = true, isCancelled = false, arrivalThere = after0(seconds + 600),
+    )
+    private val either = Go.busJourney().let { plan -> plan.copy(legs = plan.legs.mapIndexed { i, leg -> if (i == 1) leg.copy(alternativeLines = listOf(Leg.AlternativeLine("205"))) else leg }) }
+    private fun stopAt(place: Coordinate) = BusReach.Stop.of(place, null)
+
+    /** Walking to a 205 from a stop on the 25's road. */
+    private fun TestScope.walkingPast(due: Int, others: List<Departure> = emptyList(), stop: Coordinate): Drive {
+        val yours = bus25("tfl-Z", "205", due, stop, "Station Road")
+        val drive = Drive(this, either, after0(0), mapOf(either.legs[1].id to DepartureBoard("B", (listOf(yours) + others).sortedBy { it.expected }, "tfl-Z")), Go.a,
+            picks = mapOf(either.legs[1].id to DeparturePick(yours)))
+        for (second in listOf(0, 31, 32)) {
+            drive.see(after0(second), Go.a)
+            drive.refresh()
+        }
+        return drive
+    }
+
+    /**
+     * The walk there is measured once: the bus you've time for isn't one to run for, and the ones from
+     * the stop you pass on the way are reached sooner, not later.
+     */
+    @Test fun theWalkToAnotherStopIsCountedOnce() = runTest {
+        val along = Go.alongRide(200.0)
+        val drive = walkingPast(660, listOf(bus25("tfl-N", "25", 200), bus25("tfl-X", "25", 900)), along)
+        val trip = drive.trip
+        val ride = trip.journey.legs[1]
+        assertEquals(0, trip.legIndex)
+        assertEquals(477.0, trip.remainingWalk ?: 0.0, 10.0)
+        // 400 s to the 205's stop, the last 200 m of it along streets, and 205 s to the 25's on the way.
+        val reach = assertNotNull(trip.busReach)
+        val there = stopAt(along)
+        val own = stopAt(Go.b)
+        assertTrue(reach.canCatch(after0(660), there) && !reach.needsRun(after0(660), there))
+        assertTrue(!reach.needsRun(after0(440), there), "a walk still does it")
+        assertTrue(reach.needsRun(after0(330), there))
+        assertTrue(!reach.canCatch(after0(180), there), "and no run would")
+        assertTrue(reach.needsRun(after0(200), own))
+        assertTrue(!reach.needsRun(after0(250), own))
+        assertTrue(!reach.canCatch(after0(100), own))
+        assertTrue(!trip.isARun)
+        assertEquals(32.0 + 400, assertNotNull(trip.standBy(ride)) since Go.t0, 12.0)
+        assertNotNull(trip.differences(ride)["tfl-N"], "the 25 you'd run for is still on offer")
+    }
+
+    /** Its stop is the nearer one: getting there isn't by way of the ride's own. */
+    @Test fun aNearerStopIsReachedSooner() = runTest {
+        val nearer = Go.alongRide(-150.0)
+        val trip = walkingPast(300, stop = nearer).trip
+        assertTrue((trip.remainingWalk ?: 0.0) < 160, "${trip.remainingWalk} m")
+        val reach = assertNotNull(trip.busReach)
+        assertTrue(!reach.needsRun(after0(155), stopAt(nearer)), "two minutes' walk")
+        assertTrue(reach.needsRun(after0(200), stopAt(Go.b)) && !reach.needsRun(after0(250), stopAt(Go.b)))
+    }
+
+    /**
+     * Standing at it, there's nothing to run for there; the ride's own stop is the one that's a walk
+     * away, and still is once that bus has gone.
+     */
+    @Test fun waitingAtAnotherStopItIsTheOneYoureAt() = runTest {
+        val along = Go.alongRide(200.0)
+        val there = stopAt(along)
+        val own = stopAt(Go.b)
+        val drive = walkingPast(520, listOf(bus25("tfl-X", "25", 900)), along)
+        val trip = drive.trip
+        val ride = trip.journey.legs[1]
+        for ((second, place) in listOf(400 to along, 440 to null)) {
+            if (place != null) drive.see(after0(second), place) else {
+                drive.clock = after0(second)
+                drive.fix = null
+                drive.refresh()
+            }
+            assertTrue(trip.legIndex == 1 && trip.isWaiting, "$second s: ${trip.legIndex}")
+            val reach = assertNotNull(trip.busReach)
+            assertTrue(reach.canCatch(after0(second + 5), there) && !reach.needsRun(after0(second + 5), there), "$second s: $reach")
+            assertTrue(!reach.canCatch(after0(second + 60), own) && reach.needsRun(after0(second + 150), own), "$second s: $reach")
+            val choices = DepartureChoices.make(trip.board(ride), ride, reach, trip.now, room = 4).choices
+            assertTrue(choices.first().departure.id == "tfl-Z" && choices.none { it.needsRun }, "$choices")
+        }
+        // It has gone, and the next is the 25 from its own stop. You're still where you were.
+        drive.boards[ride.id] = DepartureBoard("B", listOf(bus25("tfl-X", "25", 900)), "tfl-X")
+        drive.see(after0(600), along)
+        drive.refresh()
+        assertTrue(assertNotNull(trip.busReach).needsRun(after0(770), own))
+    }
+
+    /** At the ride's own stop, and you take one from the next stop along: that's a walk from here. */
+    @Test fun takingOneFromTheNextStopAlongItIsAWalkFromHere() = runTest {
+        val along = Go.alongRide(200.0)
+        val far = bus25("tfl-Z", "205", 480, along, "Station Road")
+        val yours = bus25("tfl-X", "25", 420)
+        val drive = Drive(this, either, after0(240), mapOf(either.legs[1].id to DepartureBoard("B", listOf(yours, far), "tfl-X")), Go.b, picks = mapOf(either.legs[1].id to DeparturePick(yours)))
+        drive.see(after0(240), Go.b)
+        drive.refresh()
+        drive.trip.pick(far, either.legs[1])
+        drive.see(after0(250), Go.b)
+        drive.refresh()
+        val reach = assertNotNull(drive.trip.busReach)
+        assertTrue(reach.canCatch(after0(260), stopAt(Go.b)) && !reach.needsRun(after0(260), stopAt(Go.b)))
+        assertTrue(!reach.canCatch(after0(340), stopAt(along)) && reach.needsRun(after0(400), stopAt(along)))
+    }
+
+    /** At a change too: the bus from the other stop you're walking to isn't refused for a walk that's already in the time left. */
+    @Test fun aChangeOnToAnotherStopIsTimedOnce() {
+        val journey = Go.bakerloo.let { plan -> plan.copy(legs = plan.legs.mapIndexed { i, leg -> if (i == 3) leg.copy(mode = LegMode.bus, platform = null) else leg }) }
+        val ride = journey.legs[3]
+        val start = assertNotNull(ride.start)
+        val now = journey.legs[1].arrival
+        val along = Coordinate(start.latitude + 200 / 111_195.0, start.longitude)
+        val extra = stopAt(along).walk(stopAt(start))
+        assertEquals(193.0, extra, 2.0)
+        val log = TripLog(began = journey.departure, boardings = mapOf(1 to TripLog.Boarding(journey.legs[1].departure, null)), ended = mapOf(0 to journey.legs[0].arrival, 1 to now))
+        /** Five minutes' walk to it, with the bus due [due] seconds from now. */
+        fun service(due: Int, isElsewhere: Boolean, current: Int = 2): String? {
+            val at = now.plusSeconds(due.toLong())
+            val bus = Departure("tfl-Z", "205", LegMode.bus, null, "", "Station Road", along, at, at, isRealtime = true, isCancelled = false, arrivalThere = at.plusSeconds(600))
+            return TripTimeline.make(
+                journey, if (current == 3) log.copy(ended = log.ended + (2 to now)) else log, current, now, walkLeft = if (current == 2) 300.0 else null,
+                ways = if (isElsewhere) TripTimeline.Ways(if (current == 2) listOf(stopAt(along) to 300.0, stopAt(start) to 300 - extra) else listOf(stopAt(along) to 0.0, stopAt(start) to extra)) else null,
+                aim = stopAt(along).takeIf { isElsewhere && current == 2 }, held = setOf(ride.id),
+            ) { if (it.id == ride.id) DepartureBoard("", listOf(bus), "tfl-Z", isInsisted = true) else null }.steps[3].service?.id
+        }
+        assertEquals("tfl-Z", service(330, isElsewhere = true))
+        assertEquals("tfl-Z", service(170, isElsewhere = true), "at a run")
+        assertNull(service(170, isElsewhere = false), "from the ride's own stop it would be another three minutes")
+        assertEquals("tfl-Z", service(60, isElsewhere = true, current = 3), "at its stop, with it due in a minute")
+    }
+
+    /** Running for it, the faster you go the sooner you're there. */
+    @Test fun runningFasterIsNeverLater() = runTest {
+        val yours = bus25("tfl-X", "25", 400)
+        val drive = Drive(this, either, after0(0), mapOf(either.legs[1].id to DepartureBoard("B", listOf(yours), "tfl-X")), Go.a, picks = mapOf(either.legs[1].id to DeparturePick(yours)))
+        var before = after0(10_000)
+        for ((second, speed) in listOf(1.4, 2.2, 2.9, 3.3, 4.5).withIndex()) {
+            drive.see(after0(second), Go.a, speed = speed)
+            drive.refresh()
+            val left = assertNotNull(drive.trip.ready(either.legs[1])).plusSeconds(-second.toLong())
+            assertTrue(left <= before.plusMillis(100), "$speed m/s")
+            before = left
+        }
+    }
+
+    /** Well off the walk, it's at least as far as it is in a straight line. */
+    @Test fun aWalkFromFarOffIsAsLongAsItIs() = runTest {
+        val yours = bus25("tfl-X", "25", 900)
+        val far = Go.south(Go.b, 1_350.0)
+        val drive = Drive(this, either, after0(0), mapOf(either.legs[1].id to DepartureBoard("B", listOf(yours), "tfl-X")), far, picks = mapOf(either.legs[1].id to DeparturePick(yours)))
+        drive.see(after0(0), far)
+        drive.refresh()
+        assertNull(drive.trip.walkProgress)
+        assertEquals(far.distance(Go.b), drive.trip.remainingWalk ?: 0.0, 1.0)
+        val reach = assertNotNull(drive.trip.busReach)
+        assertTrue(reach.needsRun(after0(900)) && !reach.needsRun(after0(1_000)), "a quarter of an hour and more on foot")
+    }
+
     // The bus you're going for
+
+    /** Its live times drop out, and the timetable's bus is what's left: the one to show is still yours, where it last was. */
+    @Test fun theBusYouWereGoingForIsHeldWithoutItsTimes() = runTest {
+        val yours = bus25("tfl-X", "25", 420)
+        for (place in listOf(Go.a, Go.b)) {
+            val from = if (place == Go.a) 0 else 240
+            val drive = Drive(this, either, after0(from), mapOf(either.legs[1].id to DepartureBoard("B", listOf(yours), "tfl-X")), place, picks = mapOf(either.legs[1].id to DeparturePick(yours)))
+            drive.see(after0(from), place)
+            drive.refresh()
+            assertEquals("X" to "X", drive.trip.markedBus to drive.trip.heldBus)
+            drive.boards[either.legs[1].id] = DepartureBoard("B", listOf(yours.copy(id = "t-5", isRealtime = false)), "t-5")
+            drive.see(after0(from + 10), place)
+            drive.refresh()
+            assertNull(drive.trip.markedBus)
+            assertEquals("X", drive.trip.heldBus)
+        }
+    }
 
     /** Held at the lights: its time passes and TfL's next answer still has it coming. It's yours, not the one behind. */
     @Test fun aBusHeldAtTheLightsIsStillYours() = runTest {

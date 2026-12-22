@@ -18,7 +18,7 @@ class DepartureChoicesTest {
     private val ride = bus().legs[1]
 
     private fun choices(departures: List<Departure>, planned: String?, ready: Number, now: Number = 0, room: Int = 4) =
-        DepartureChoices.make(board(departures, planned), ride, at(ready), at(now), room = room)
+        DepartureChoices.make(board(departures, planned), ride, BusReach.of(at(ready), now = at(now)), at(now), room = room)
 
     private fun every(vararg minutes: Int) = minutes.map { departure("d$it", at = it) }
     private val DepartureChoices.ids get() = choices.map { it.departure.id }
@@ -46,7 +46,7 @@ class DepartureChoicesTest {
         assertEquals(listOf("off", "next"), shown.ids)
         assertTrue(shown.choices[0].isOff)
         assertEquals(Caption.Cancelled, shown.choices[0].caption)
-        assertEquals(DepartureChoices(), DepartureChoices.make(null, ride, t0, t0, room = 4))
+        assertEquals(DepartureChoices(), DepartureChoices.make(null, ride, BusReach.of(t0, now = t0), t0, room = 4))
     }
 
     @Test fun anotherLineIsNamed() {
@@ -59,7 +59,7 @@ class DepartureChoicesTest {
     /** Past what the later rides' boards cover: when it leaves, never a comparison of another kind. */
     @Test fun oneThatCantBeComparedOverTheWholeRouteSaysOnlyWhenItLeaves() {
         val board = DepartureBoard("Stop", every(6, 9, 12), plannedId = "d6")
-        val shown = DepartureChoices.make(board, ride, at(5), at(0), mapOf("d9" to 10), room = 4).choices
+        val shown = DepartureChoices.make(board, ride, BusReach.of(at(5), now = at(0)), at(0), mapOf("d9" to 10), room = 4).choices
         assertEquals(listOf(Caption.In(6), Caption.Change(10), Caption.In(12)), shown.map { it.caption })
     }
 

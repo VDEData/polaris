@@ -72,6 +72,8 @@
     <string name="journey_stop_letter">Stop %s</string>
     <!-- The departure you\'re going for leaves from another stop: "Stop F, 80 m further on". -->
     <string name="journey_stop_further">%1$s, %2$s further on</string>
+    <!-- The same for a stop you come to before the ride\'s own: "Stop F, 80 m nearer". -->
+    <string name="journey_stop_nearer">%1$s, %2$s nearer</string>
     <string name="journey_another_stop">Another stop</string>
     <string name="journey_live">Live</string>
     <string name="journey_found_by">Found by %s</string>
@@ -99,6 +101,8 @@
     <string name="strip_now">now</string>
     <!-- Under a departure's time: how long until it leaves. -->
     <string name="strip_wait">in %1$d min</string>
+    <!-- The same beside a figure running, for one you'd have to run for. -->
+    <string name="strip_wait_run">%1$d\u00A0min</string>
     <!-- Under one an hour or more off, where nothing says what it would do to the trip. -->
     <string name="strip_wait_long">later</string>
     <string name="strip_too_soon">too soon</string>

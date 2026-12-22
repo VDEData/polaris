@@ -24,19 +24,42 @@ import kotlin.math.max
  * Which departures somebody on their way to a stop could still catch. The one rule for it: the map,
  * the departures and Go all ask here, so none offers a bus another says is too soon.
  */
-data class BusReach(
-    /** The soonest one worth running for is due, or worth hurrying for where that says more. */
-    val from: Instant,
-    /** When you'd be there at a walk: due before this, it's a run. */
-    val walking: Instant,
-    /** At the stop already, there's nothing to run for but another line's stop. */
-    val isThere: Boolean,
-) {
-    /** One due then can be caught, [extraWalk] seconds further on than the ride's own stop. */
-    fun canCatch(due: Instant, extraWalk: Double = 0.0): Boolean = due >= from.plusSeconds(extraWalk)
+@ConsistentCopyVisibility
+data class BusReach private constructor(private val places: List<Place>) {
+    /** A bus stop, as the walk on from it to another is measured: where it is, and the letter on its flag. */
+    data class Stop(val at: Coordinate, val letter: String? = null) {
+        /** The walk on to another, in seconds; nothing where it's the same stop by another name. */
+        fun walk(to: Stop): Double = extraWalk(this, to)
 
-    fun needsRun(due: Instant, extraWalk: Double = 0.0): Boolean =
-        !(isThere && extraWalk <= AT_STOP_SECONDS) && due < walking.plusSeconds(extraWalk)
+        companion object {
+            /** With the letter out of a [platform] however the source spells it. */
+            fun of(at: Coordinate, platform: String?): Stop = Stop(at, platform?.let(::flag))
+        }
+    }
+
+    /** A stop you're at or could be at: buses from any other are a walk on from there. */
+    private data class Place(
+        val stop: Stop?,
+        /** The soonest one worth running for is due, or worth hurrying for where that says more. */
+        val from: Instant,
+        /** When you'd be there at a walk: due before this, it's a run. */
+        val walking: Instant,
+        /** At the stop already, there's nothing to run for but another line's stop. */
+        val isThere: Boolean,
+    ) {
+        private fun walk(to: Stop?): Double = if (stop == null || to == null) 0.0 else stop.walk(to)
+        fun canCatch(due: Instant, at: Stop?): Boolean = due >= from.plusSeconds(walk(at))
+        fun canWalk(due: Instant, at: Stop?): Boolean = walk(at).let { walk -> (isThere && walk <= AT_STOP_SECONDS) || due >= walking.plusSeconds(walk) }
+    }
+
+    /** One due then can be caught; [at] is the stop it leaves from, where that may not be the ride's own. */
+    fun canCatch(due: Instant, at: Stop? = null): Boolean = places.any { it.canCatch(due, at) }
+
+    /** A run would do it, and a walk wouldn't. */
+    fun needsRun(due: Instant, at: Stop? = null): Boolean = canCatch(due, at) && places.none { it.canWalk(due, at) }
+
+    /** The same, from another stop too: whichever gets you to a bus sooner. */
+    fun or(other: BusReach): BusReach = BusReach(places + other.places)
 
     companion object {
         /** This near to being at a stop, you're there. */
@@ -45,12 +68,17 @@ data class BusReach(
         /**
          * @param ready when you'd be there at a walk.
          * @param run how many seconds sooner a run would have you there.
+         * @param at where that is. Without it every bus is taken to leave from there.
          */
-        fun of(ready: Instant, run: Double = 0.0, now: Instant): BusReach = BusReach(
-            from = halfMinute(ready.plusSeconds(-max(run, PlannedTrip.HURRY_SECONDS))),
-            walking = halfMinute(ready),
-            isThere = ready <= now.plusSeconds(AT_STOP_SECONDS),
+        fun of(ready: Instant, run: Double = 0.0, now: Instant, at: Stop? = null): BusReach = BusReach(
+            listOf(Place(at, from = soonest(ready, run), walking = halfMinute(ready), isThere = ready <= now.plusSeconds(AT_STOP_SECONDS))),
         )
+
+        /** The soonest that's offered. */
+        private fun soonest(ready: Instant, run: Double): Instant = halfMinute(ready.plusSeconds(-max(run, PlannedTrip.HURRY_SECONDS)))
+
+        /** One you've taken is kept a minute past that, so it isn't dropped as its time shifts. Never less than it was offered by. */
+        fun kept(ready: Instant, run: Double = 0.0): Instant = minOf(soonest(ready, run), ready.plusSeconds(-run - PlannedTrip.HURRY_SECONDS))
 
         /** To the half minute, so the map isn't told of every second. */
         private fun halfMinute(date: Instant): Instant = Instant.ofEpochSecond(Math.floorDiv(date.epochSecond, 30L) * 30)
@@ -72,6 +100,8 @@ data class BusWatch(
     val isGoMode: Boolean = false,
     /** At most [Leg.MAX_ALTERNATIVES], always in the same order, so a departure board listed another way is the same watch. */
     val alternatives: List<WatchedLine> = emptyList(),
+    /** The letter on the stop's flag, where the plan has it. */
+    val platform: String? = null,
 ) {
     /** One line to look out for, with its own stops when it leaves from one nearby. */
     data class WatchedLine(
@@ -122,6 +152,7 @@ data class BusWatch(
                     )
                 }.distinctBy { it.lineID }.take(Leg.MAX_ALTERNATIVES)
                     .sortedWith { a, b -> TfLBusStops.naturalLineComparator.compare(a.lineName, b.lineName) },
+                platform = leg.platform,
             )
         }
 
@@ -191,8 +222,8 @@ class LiveBusStore(
         val waiting: Boolean,
         /** Where it was when TfL's times ran out: it stays put, with no minutes, until TfL answers again. */
         val isStale: Boolean = false,
-        /** The walk on from the ride's own stop to the one this leaves from, in seconds, where it's another. */
-        val extraWalk: Double = 0.0,
+        /** The stop it's coming to, which may not be the ride's own. */
+        val stop: BusReach.Stop? = null,
         /** You'd have to run to be there for it. */
         val needsRun: Boolean = false,
     )
@@ -201,6 +232,8 @@ class LiveBusStore(
     data class Marks(
         /** The bus it's going for, or you're on, by its registration. */
         val yours: String? = null,
+        /** In Go, the one you were last going for: still yours when TfL's times for it drop out. */
+        val held: String? = null,
         /** Which of them you could still catch; null leaves it at every one still coming. */
         val reach: BusReach? = null,
         /** Aboard a bus: the others on its road are no use to you now. */
@@ -230,11 +263,16 @@ class LiveBusStore(
                 .sortedWith(soonestDue).take(2)
         }
 
-        /** [stop] and the next couple you could catch there, to show together: those near it, or the next of all where none is. */
-        fun around(stop: Coordinate, reach: BusReach?): List<Coordinate> {
-            val next = sooner(null, reach).map { it.coordinate }
-            if (next.isEmpty()) return emptyList()
-            return listOf(stop) + next.filter { it.distance(stop) <= WORTH_SHOWING_METRES }.ifEmpty { next.take(1) }
+        /**
+         * [stop] and the next couple you could catch there, to show together: those near it, or the
+         * next of all where none is. [yours] is among them however many come before it, or how far off it is.
+         */
+        fun around(stop: Coordinate, reach: BusReach?, yours: String? = null): List<Coordinate> {
+            val own = buses.firstOrNull { it.id == yours }?.coordinate
+            val next = sooner(null, reach).filter { it.id != yours }.map { it.coordinate }
+            val near = next.filter { it.distance(stop) <= WORTH_SHOWING_METRES }
+            val shown = listOfNotNull(own) + near
+            return if (shown.isEmpty() && next.isEmpty()) emptyList() else listOf(stop) + shown.ifEmpty { next.take(1) }
         }
     }
 
@@ -250,8 +288,8 @@ class LiveBusStore(
         val lineColor: RGB? = null,
         /** The stop it leaves from, when that isn't the one the ride was planned from. */
         val otherStop: TfLBuses.Route.Stop? = null,
-        /** The walk on from the ride's own stop to the one this leaves from, in seconds, where it's another. */
-        val extraWalk: Double = 0.0,
+        /** The stop it's coming to, which may not be the ride's own. */
+        val stop: BusReach.Stop? = null,
     )
 
     data class SheetState(
@@ -349,6 +387,9 @@ class LiveBusStore(
     /** Every bus on the watched ride's roads, before [marks] says which of them to show. */
     private var onTheRoads: List<DrawnBus> = emptyList()
     private var marks: Marks? = null
+    /** The last bus the page was going for with live times, and those on show while they were: what's left on the map without them. */
+    private var lastYours: String? = null
+    private var drawnLive: Set<String> = emptySet()
 
     /**
      * Says which buses matter: the page's own pick, which moves without the ride being followed
@@ -357,6 +398,7 @@ class LiveBusStore(
     fun mark(marks: Marks?) = synchronized(lock) {
         if (marks == this.marks) return@synchronized
         this.marks = marks
+        marks?.yours?.let { lastYours = it }
         if (activeRide != null) _rendered.value = ofRoute(_rendered.value.copy(buses = marked(onTheRoads)))
     }
 
@@ -368,6 +410,15 @@ class LiveBusStore(
         val drawn = marked(if (activeRide != null) onTheRoads else _rendered.value.buses)
         _rendered.value = _rendered.value.copy(buses = drawn)
         _sheet.value = _sheet.value.copy(selectedBusID = vehicleID, selectedBus = drawn.firstOrNull { it.isSelected })
+    }
+
+    /** Where a bus of the ride's is, on the map or not: of those yet to start only the next is drawn. Null where TfL doesn't list it. */
+    fun whereIs(vehicleID: String): Coordinate? {
+        val (ride, drawn) = synchronized(lock) { activeRide to onTheRoads }
+        drawn.firstOrNull { it.id == vehicleID }?.let { return it.coordinate }
+        val known = ride?.snapshot ?: return null
+        val now = clock()
+        return known.lines.firstNotNullOfOrNull { line -> known.buses(line, now).firstOrNull { it.id == vehicleID } }?.coordinate
     }
 
     /**
@@ -443,6 +494,8 @@ class LiveBusStore(
             activeRide = ride
             if (before == null) {
                 selectedBusID = null
+                lastYours = marks?.yours
+                drawnLive = emptySet()
                 motion.reset()
                 drawnRoads = null
                 _ride.value = null
@@ -772,19 +825,24 @@ class LiveBusStore(
         val marks = marks?.takeIf { activeRide != null }
         // On a line's page, and in Go until it's known which is yours, the one the plan's time picks. Not
         // aboard: the one the plan had may be another than you're on.
-        val yours = marks?.yours ?: buses.firstOrNull { it.isYours }?.id?.takeIf { marks == null || (activeRide?.watch?.isGoMode == true && !marks.isAboard) }
+        val isGo = activeRide?.watch?.isGoMode == true
+        // With no word from TfL, the one that was yours still is.
+        val isStale = marks != null && !marks.isAboard && buses.any { it.isStale }
+        val yours = marks?.yours ?: if (isStale) (if (isGo) marks.held else lastYours)
+        else buses.firstOrNull { it.isYours }?.id?.takeIf { marks == null || (isGo && !marks.isAboard) }
         val shown = when {
             marks == null -> buses
-            // Old times say nothing of which could be caught.
-            marks.isAboard || buses.any { it.isStale } -> aboard(buses, yours, selectedBusID)
+            isStale -> lastSeen(buses, yours, selectedBusID, drawnLive)
+            marks.isAboard -> aboard(buses, yours, selectedBusID)
             else -> catchable(buses, yours, selectedBusID, marks.reach)
         }
+        if (!isStale) drawnLive = shown.map { it.id }.toSet()
         return shown.map { bus ->
             val isSelected = bus.id == selectedBusID
             val isYours = bus.id == yours
             bus.copy(
                 isSelected = isSelected, isYours = isYours,
-                needsRun = marks?.isAboard == false && bus.dueAtBoarding?.let { marks.reach?.needsRun(it, bus.extraWalk) } == true,
+                needsRun = marks?.isAboard == false && bus.dueAtBoarding?.let { marks.reach?.needsRun(it, bus.stop) } == true,
             )
         }
     }
@@ -799,11 +857,16 @@ class LiveBusStore(
     private fun republishRide(gen: Long, updateSheet: Boolean, now: Instant) {
         val ride: BusRide
         val selID: String?
+        val known: Marks?
+        val wasYours: String?
         val hasNewRoads: Boolean
         synchronized(lock) {
             if (watchGeneration != gen) return
             ride = activeRide ?: return
             selID = selectedBusID
+            known = marks
+            // With no word from TfL, the one that was yours still is.
+            wasYours = marks?.held ?: lastYours
             hasNewRoads = ride.found !== drawnRoads
         }
         val roads = if (hasNewRoads) overlays(ride) else null
@@ -818,10 +881,16 @@ class LiveBusStore(
         val approaching = mutableListOf<ApproachingSummary>()
         if (snapshot != null && !isLost) {
             // One line's times gone old while another's were kept up say nothing about where its buses are.
-            val placed = snapshot.lines.filter { snapshot.isFresh(it, placedAt) }.map { line -> line to snapshot.buses(line, placedAt) }
+            // On the way to a stop, one due there by our clock alone may still be coming. Aboard, yours leaves with you.
+            val holds = (known != null || watch.isGoMode) && known?.isAboard != true
+            val placed = snapshot.lines.filter { snapshot.isFresh(it, placedAt) }
+                .map { line -> line to if (holds) heldAtStop(snapshot, line, placedAt) else snapshot.buses(line, placedAt) }
             val yoursID = placed.firstOrNull { it.first.line.lineID == watch.lineID }
                 ?.let { (line, buses) -> yours(watch, line.stop?.id, buses) }
-            val shown = placed.map { (line, buses) -> line to if (watch.isMultiLine) worthDrawing(buses, line, placedAt, selID) else buses }
+            val kept = setOfNotNull(selID, known?.yours ?: yoursID, wasYours.takeIf { isStale })
+            val shown = placed.map { (line, buses) ->
+                line to if (watch.isMultiLine || known != null) worthDrawing(buses, line, placedAt, watch.isMultiLine, kept) else buses
+            }
 
             val smoothed = synchronized(lock) {
                 if (watchGeneration != gen) return
@@ -837,6 +906,7 @@ class LiveBusStore(
                     if (!seen.add(bus.id)) continue
                     // One that turns before your stop off isn't one of yours coming, so it says no time.
                     val isSaid = !isStale && !snapshot.finishesShort(bus, line)
+                    val due = line.stop?.let { bus.due[it.id] }.takeIf { isSaid }
                     drawn += DrawnBus(
                         id = bus.id,
                         lineID = line.line.lineID,
@@ -844,13 +914,17 @@ class LiveBusStore(
                         coordinate = bus.coordinate,
                         heading = bus.heading,
                         destination = bus.destination,
-                        dueAtBoarding = line.stop?.let { bus.due[it.id] }.takeIf { isSaid },
-                        stopsAway = if (isSaid && stopIndex != null && bus.nextStop <= stopIndex) stopIndex - bus.nextStop + 1 else null,
+                        dueAtBoarding = due,
+                        stopsAway = when {
+                            !isSaid || stopIndex == null || bus.nextStop > stopIndex -> null
+                            due != null && due <= placedAt -> 0
+                            else -> stopIndex - bus.nextStop + 1
+                        },
                         isYours = bus.id == yoursID,
                         isSelected = false,
                         waiting = bus.waiting,
                         isStale = isStale,
-                        extraWalk = line.stop?.let { stop -> watch.boarding?.let { extraWalk(it.distance(stop.coordinate)) } } ?: 0.0,
+                        stop = line.stop?.let { BusReach.Stop.of(it.coordinate, it.letter) },
                     )
                 }
             }
@@ -869,7 +943,7 @@ class LiveBusStore(
                         otherStop = bus.stop.takeIf { stop ->
                             bus.lineID != watch.lineID && watch.boarding?.let { it.distance(stop.coordinate) > SAME_STOP_METRES } == true
                         },
-                        extraWalk = watch.boarding?.let { extraWalk(it.distance(bus.stop.coordinate)) } ?: 0.0,
+                        stop = BusReach.Stop.of(bus.stop.coordinate, bus.stop.letter),
                     )
                 }
             }
@@ -912,15 +986,37 @@ class LiveBusStore(
     }
 
     /**
-     * With several lines on the map at once, only the buses that could matter to the ride: none
-     * already past where you get off, and of those yet to start, only the next (the rest would
-     * pile up at the first stop).
+     * [line]'s buses at [at], with any due at your stop since TfL last answered standing there: that's
+     * by our clock alone, so it hasn't left until TfL says so. As long as the departures keep it.
      */
-    private fun worthDrawing(buses: List<TfLBuses.Bus>, line: BusSnapshot.Line, at: Instant, selectedID: String?): List<TfLBuses.Bus> {
-        val last = (line.endIndex ?: line.stopIndex ?: line.route.stops.lastIndex) + 1
+    private fun heldAtStop(snapshot: BusSnapshot, line: BusSnapshot.Line, at: Instant): List<TfLBuses.Bus> {
+        val moving = snapshot.buses(line, at)
+        val index = line.stopIndex ?: return moving
+        val stop = line.stop ?: return moving
+        val since = maxOf(line.answeredAt ?: snapshot.updatedAt, at.plusSeconds(-BusSnapshot.DUE_NOW_SECONDS))
+        if (since >= at) return moving
+        val held = snapshot.buses(line, since)
+            .filter { bus -> bus.nextStop <= index && bus.due[stop.id]?.let { it <= at } == true }
+            .map { bus ->
+                // One waiting to start from your stop is there already.
+                if (index == 0) return@map bus
+                val (coordinate, heading) = line.route.point(index - 1, index, 1.0)
+                bus.copy(coordinate = coordinate, heading = heading, nextStop = index, waiting = false, alongPath = line.route.distanceAlong(index - 1, index, 1.0))
+            }
+        val ids = held.map { it.id }.toSet()
+        return held + moving.filter { it.id !in ids }
+    }
+
+    /**
+     * Only the buses that could matter to the ride: of those yet to start, the next (the rest would
+     * pile up at the first stop), and with several lines on the map at once, none already past where
+     * you get off. Those [kept], yours and one you've tapped, are there whatever they're doing.
+     */
+    private fun worthDrawing(buses: List<TfLBuses.Bus>, line: BusSnapshot.Line, at: Instant, isMultiLine: Boolean, kept: Set<String>): List<TfLBuses.Bus> {
+        val last = if (isMultiLine) (line.endIndex ?: line.stopIndex ?: line.route.stops.lastIndex) + 1 else line.route.stops.size
         val next = buses.filter { it.waiting }.mapNotNull { bus -> bus.due.values.minOrNull()?.let { bus.id to it } }
             .minByOrNull { it.second }?.takeIf { (it.second since at) < STARTING_SOON_SECONDS }?.first
-        return buses.filter { it.id == selectedID || (it.nextStop <= last && (!it.waiting || it.id == next)) }
+        return buses.filter { it.id in kept || (it.nextStop <= last && (!it.waiting || it.id == next)) }
     }
 
     /** The road each line's bus comes in on and takes you along; dashed for the lines that weren't the plan. */
@@ -1185,7 +1281,7 @@ class LiveBusStore(
          * ever the best guess. Yours and one you've tapped are always among them.
          */
         internal fun catchable(buses: List<DrawnBus>, yours: String?, selected: String?, reach: BusReach?): List<DrawnBus> {
-            val next = buses.filter { bus -> bus.dueAtBoarding?.let { reach?.canCatch(it, bus.extraWalk) ?: true } == true }
+            val next = buses.filter { bus -> bus.dueAtBoarding?.let { reach?.canCatch(it, bus.stop) ?: true } == true }
                 .sortedWith(soonestDue).take(MOST_ON_THE_MAP).map { it.id }.toSet()
             return buses.filter { it.id in next || it.id == yours || it.id == selected }
         }
@@ -1196,6 +1292,13 @@ class LiveBusStore(
          */
         internal fun aboard(buses: List<DrawnBus>, yours: String?, selected: String?): List<DrawnBus> =
             if (buses.none { it.id == yours }) buses else buses.filter { it.id == yours || it.id == selected }
+
+        /**
+         * With no word from TfL they're where they last were, and which you could catch isn't known: only
+         * yours. Where that was never known, the ones that were on show ([drawn]) stay.
+         */
+        internal fun lastSeen(buses: List<DrawnBus>, yours: String?, selected: String?, drawn: Set<String>): List<DrawnBus> =
+            buses.filter { it.id == yours || it.id == selected }.ifEmpty { buses.filter { it.id in drawn } }
 
         /**
          * Selects up to [MAX_TRACKED_VEHICLES] vehicles to draw on the map:

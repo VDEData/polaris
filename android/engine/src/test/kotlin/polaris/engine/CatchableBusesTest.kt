@@ -20,12 +20,17 @@ import kotlin.test.assertTrue
  */
 class CatchableBusesTest {
     private fun bus(
-        id: String, line: String = "244", due: Number?, waiting: Boolean = false, extraWalk: Double = 0.0, heading: Double? = null, where: Coordinate = stop,
+        id: String, line: String = "244", due: Number?, waiting: Boolean = false, at: BusReach.Stop? = null, heading: Double? = null, where: Coordinate = stop,
         isStale: Boolean = false,
     ) = LiveBusStore.DrawnBus(
-        id, line.lowercase(), line, where, heading, "", dueAtBoarding = due?.let(::at), stopsAway = null, isYours = false, isSelected = false,
-        waiting = waiting, isStale = isStale, extraWalk = extraWalk,
+        id, line.lowercase(), line, where, heading, "", dueAtBoarding = due?.let { PlannedTripFixture.at(it) }, stopsAway = null, isYours = false, isSelected = false,
+        waiting = waiting, isStale = isStale, stop = at,
     )
+
+    private val own = BusReach.Stop.of(stop, null)
+
+    /** A stop so many seconds' walk along the road from the ride's own. */
+    private fun along(walk: Double) = BusReach.Stop.of(Coordinate(stop.latitude + walk * Connection.walkingSpeed / ALONG_STREETS / 111_195, stop.longitude), null)
 
     private fun catchable(buses: List<LiveBusStore.DrawnBus>, yours: String? = null, selected: String? = null, reach: BusReach? = null) =
         LiveBusStore.catchable(buses, yours, selected, reach).map { it.id }
@@ -53,11 +58,11 @@ class CatchableBusesTest {
     }
 
     @Test fun atTheStopThereIsNothingToRunFor() {
-        val reach = BusReach.of(ready = at(0.3), now = t0)
+        val reach = BusReach.of(ready = at(0.3), now = t0, at = own)
         assertTrue(reach.canCatch(t0) && !reach.needsRun(t0))
         // The other line's stop is two minutes along the road.
-        assertTrue(!reach.canCatch(t0, extraWalk = 120.0))
-        assertTrue(reach.needsRun(at(1.5), extraWalk = 120.0) && !reach.needsRun(at(3), extraWalk = 120.0))
+        assertTrue(!reach.canCatch(t0, along(120.0)))
+        assertTrue(reach.needsRun(at(1.5), along(120.0)) && !reach.needsRun(at(3), along(120.0)))
     }
 
     /** Every one you could get, soonest first, with yours and one you've tapped always there. */
@@ -73,11 +78,69 @@ class CatchableBusesTest {
 
     /** Due before the stop you'd wait at is one thing; another line's own stop is further on. */
     @Test fun aBusFromAnotherStopNeedsTheWalkToIt() {
-        val reach = BusReach.of(ready = at(4), now = t0)
-        val all = listOf(bus("near", due = 4), bus("far", "380", due = 4, extraWalk = 180.0), bus("later", "380", due = 8, extraWalk = 180.0))
+        val reach = BusReach.of(ready = at(4), now = t0, at = own)
+        val all = listOf(bus("near", due = 4, at = own), bus("far", "380", due = 4, at = along(180.0)), bus("later", "380", due = 8, at = along(180.0)))
         assertEquals(listOf("near", "later"), catchable(all, reach = reach))
-        assertEquals(0.0, extraWalk(50.0), "one stop, by two sources")
-        assertTrue(extraWalk(200.0) > 120)
+    }
+
+    /** The letter on the flag says which stop it is, on the map as in the departures. Without one, two sources can put one stop some way apart. */
+    @Test fun theMapAndTheDeparturesAgreeWhichStopIsWhich() {
+        data class Case(val own: String?, val other: String?, val metres: Double, val walks: Boolean)
+        for (case in listOf(Case("E", "Stop E", 90.0, false), Case("Stop E", "F", 45.0, true), Case(null, "F", 45.0, false), Case(null, "F", 200.0, true))) {
+            val leg = PlannedTripFixture.bus().legs[1].copy(platform = case.own)
+            val place = Coordinate(stop.latitude + case.metres / 111_320, stop.longitude)
+            val departure = departure("tfl-a", at = 9).copy(stopCoordinate = place, platform = case.other)
+            val onTheMap = assertNotNull(leg.stop).walk(BusReach.Stop.of(place, case.other))
+            assertEquals(departure.extraWalk(leg), onTheMap, 0.01, "$case")
+            assertEquals(case.walks, onTheMap > 0, "$case")
+        }
+    }
+
+    /** Whatever the seconds: one that's offered can be taken, and says what it does. */
+    @Test fun whatIsOfferedCanBeTaken() {
+        for (walk in listOf(0.3, 1.0, 1.5, 6.0, 20.0)) for (second in 0..58 step 7) {
+            val now = t0.plusSeconds(second.toLong())
+            val journey = PlannedTripFixture.bus(leaves = 30.0, walk = walk)
+            val ride = journey.legs[1]
+            val departures = (2..136).map { departure("tfl-${it / 4.0}", at = it / 4.0) }
+            val listed = { leg: Leg -> if (leg.id == ride.id) board(departures) else null }
+            val plan = PlannedTrip.make(journey, TimeMode.LeaveNow, now = now, comparing = true, board = listed)
+            val reach = assertNotNull(plan.reach(ride, now))
+            val first = departures.first { !it.isTooSoon(reach) }
+            val taken = PlannedTrip.make(journey, TimeMode.LeaveNow, mapOf(ride.id to DeparturePick(first, byYou = true)), now, board = listed)
+            assertTrue(taken.service(ride)?.id == first.id && taken.lost.isEmpty(), "$walk min, $second s: ${first.id}")
+            assertTrue(first.id == plan.service(ride)?.id || plan.differences[ride.id]?.get(first.id)?.let { it < 0 } == true, "$walk min, $second s: ${first.id}")
+        }
+    }
+
+    /** One you can't make at a run either isn't one to run for, though it's yours or you've tapped it. */
+    @Test fun oneThatIsOutOfReachIsNotARun() {
+        val reach = BusReach.of(ready = at(6), run = 104.0, now = t0)
+        assertTrue(!reach.canCatch(at(1)) && !reach.needsRun(at(1)))
+        val choices = DepartureChoices.make(
+            board(listOf(departure("tfl-a", at = 1), departure("tfl-b", at = 9)), planned = "tfl-a"), PlannedTripFixture.bus().legs[1], reach, t0, room = 4,
+        ).choices
+        assertEquals(listOf(true to false, false to false), choices.map { it.isYours to it.needsRun })
+    }
+
+    /** Two to run for: the first is on the strip as it is on the map, not pushed off the front of it. */
+    @Test fun theStripStartsFromTheFirstYoudRunFor() {
+        val board = board(listOf(1.0, 4.5, 6.0, 8.5, 10.0, 12.0).map { departure("tfl-$it", at = it) }, planned = "tfl-8.5")
+        fun shown(run: Double) = DepartureChoices.make(board, PlannedTripFixture.bus().legs[1], BusReach.of(at(8), run, t0), t0, room = 4).choices.map { it.departure.id }
+        assertEquals(listOf("tfl-4.5", "tfl-6.0", "tfl-8.5", "tfl-10.0"), shown(4 * 60.0))
+        assertEquals(listOf("tfl-6.0", "tfl-8.5", "tfl-10.0", "tfl-12.0"), shown(0.0), "the one just before the first you can make")
+    }
+
+    /** A twenty-minute walk isn't a ten-minute run: the bus you were going for is let go once five minutes' running wouldn't do it. */
+    @Test fun goLetsGoOfABusNobodyCouldRunFor() {
+        val journey = PlannedTripFixture.bus(leaves = 20.0, walk = 20.0)
+        val ride = journey.legs[1]
+        fun goingFor(due: Number) = TripTimeline.make(journey, TripLog(began = t0), current = 0, now = t0, walkLeft = 20 * 60.0, held = setOf(ride.id)) {
+            if (it.id == ride.id) board(listOf(departure("tfl-a", at = due), departure("tfl-b", at = 24)), planned = "tfl-a") else null
+        }.steps[1].service?.id
+        assertEquals("tfl-a", goingFor(15))
+        assertEquals("tfl-a", goingFor(14.2), "and a minute's grace on top")
+        assertEquals("tfl-b", goingFor(11))
     }
 
     /** The map takes in the couple before yours, never the ones behind it. */
@@ -101,6 +164,11 @@ class CatchableBusesTest {
         assertEquals(listOf(stop, near.coordinate), LiveBusStore.RenderedState(listOf(near, far)).around(stop, reach))
         assertEquals(listOf(stop, far.coordinate), LiveBusStore.RenderedState(listOf(far)).around(stop, reach))
         assertTrue(LiveBusStore.RenderedState(listOf(bus("gone", due = 0.5))).around(stop, reach).isEmpty(), "nothing to show")
+        // Asked where yours is, it's there: with two before it, a long way off, or past catching.
+        val next = bus("next", due = 4, where = east(-900.0))
+        assertEquals(setOf(stop, near.coordinate, next.coordinate, far.coordinate), LiveBusStore.RenderedState(listOf(near, next, far)).around(stop, reach, yours = "far").toSet())
+        assertEquals(listOf(stop, near.coordinate), LiveBusStore.RenderedState(listOf(near, far)).around(stop, reach, yours = "near"), "no further than it need")
+        assertEquals(listOf(stop, stop), LiveBusStore.RenderedState(listOf(bus("gone", due = 0.5))).around(stop, reach, yours = "gone"))
     }
 
     /** On the 73, the 73s behind it are nothing to you. */
@@ -192,6 +260,44 @@ class CatchableBusesTest {
         assertEquals<BusMark?>(BusMark.Due(isAbove = false), marks(listOf(Place("a", 200, 300), Place("tapped", 300, 300)), selected = "tapped")["tapped"])
     }
 
+    /**
+     * Two nose to tail, and you tap the one that isn't yours: it goes off to the side, and neither
+     * covers the other. In a queue of tags it isn't the one left out.
+     */
+    @Test fun theOneYouTappedKeepsClearOfYours() {
+        val places = listOf(Place("tapped", 206, 306), Place("yours", 200, 300))
+        val shown = marks(places, yours = "yours", selected = "tapped", view = view)
+        assertEquals<BusMark?>(BusMark.Due(isAbove = false), shown["yours"])
+        assertTrue(shown["tapped"] is BusMark.Aside && isClear(shown, places, view), "$shown")
+        val queue = places + listOf(Place("a", 212, 312), Place("b", 194, 294), Place("c", 218, 318), Place("d", 188, 288))
+        val all = marks(queue, yours = "yours", selected = "tapped", view = view)
+        assertTrue(all["tapped"] is BusMark.Aside && isClear(all, queue, view), "$all")
+        assertEquals(BusTag.MOST_ASIDE + 1, all.values.count { it is BusMark.Aside }, "it takes no other's place")
+        // Close behind on a street that runs down the map, there's room over it.
+        val above = listOf(Place("yours", 200, 300), Place("tapped", 200, 262))
+        assertEquals(mapOf<String, BusMark>("yours" to BusMark.Due(isAbove = false), "tapped" to BusMark.Due(isAbove = true)), marks(above, yours = "yours", selected = "tapped", view = view))
+        for (x in 140..260 step 6) for (y in 240..360 step 6) for (heading in listOf(null, 0.0, 90.0, 180.0)) {
+            val pair = listOf(Place("yours", 200.0, 300.0, heading), Place("tapped", x.toDouble(), y.toDouble(), heading))
+            assertTrue(isClear(marks(pair, yours = "yours", selected = "tapped", view = view), pair, view), "$x, $y, heading $heading")
+        }
+        // Nowhere for a tag: it's still the one you asked for.
+        val tight = ScreenRect(150.0, 270.0, 250.0, 340.0)
+        assertIs<BusMark.Due>(marks(places, yours = "yours", selected = "tapped", view = tight)["tapped"])
+    }
+
+    /** The one you tapped has been to your stop, or you're aboard yours: with no minutes to say, it never covers yours. */
+    @Test fun oneYouTappedWithNoTimeNeverCoversYours() {
+        fun tapped(x: Double, y: Double, due: Int?, saysDue: Boolean) = BusTag.marks(
+            listOf(bus("yours", due = 3), bus("tapped", due = due)), mapOf("yours" to ScreenPoint(200.0, 300.0), "tapped" to ScreenPoint(x, y)),
+            yours = "yours", selected = "tapped", width = { PILL }, view = view, saysDue = saysDue,
+        ).also { assertIs<BusMark.Due>(it["yours"]) }["tapped"]
+        for ((due, saysDue) in listOf(null to true, 5 to false)) {
+            assertNull(tapped(200.0, 282.0, due, saysDue))
+            assertEquals<BusMark?>(BusMark.Dot, tapped(236.0, 318.0, due, saysDue))
+            assertIs<BusMark.Due>(tapped(300.0, 300.0, due, saysDue))
+        }
+    }
+
     /** One with no minutes to say, behind yours: a dot beside its pill, and nothing at all on its minutes. */
     @Test fun aDotNeverCoversWhenYoursIsDue() {
         fun behind(x: Double, y: Double) = BusTag.marks(
@@ -260,6 +366,35 @@ class CatchableBusesTest {
         }
     }
 
+    /** TfL goes quiet on the way to the stop: only yours stays, where it was. With none known to be yours, the ones that were on show do, never every bus on the road. */
+    @Test fun withNoWordFromTfLOnlyYoursStays() {
+        val all = listOf(bus("a", due = null), bus("yours", due = null), bus("far", due = null))
+        fun left(yours: String?, selected: String? = null, drawn: Set<String> = emptySet()) = LiveBusStore.lastSeen(all, yours, selected, drawn).map { it.id }
+        assertEquals(listOf("yours"), left("yours", drawn = setOf("a", "yours")))
+        assertEquals(listOf("a", "yours"), left("yours", selected = "a"))
+        assertEquals(listOf("a", "yours"), left(null, drawn = setOf("a", "yours")))
+        assertEquals(emptyList(), left("gone"))
+    }
+
+    /** Two stops you might be at: whichever gets you to a bus sooner. */
+    @Test fun aBusIsReachedFromTheNearerOfTwoStops() {
+        val far = along(200.0)
+        // Four minutes to your own, and past it another three to the far one, where you're going.
+        val reach = BusReach.of(at(4 + 200 / 60.0), run = 60.0, now = t0, at = far).or(BusReach.of(at(4), run = 60.0, now = t0, at = own))
+        assertTrue(reach.canCatch(at(4), own) && !reach.needsRun(at(4), own))
+        assertTrue(reach.canCatch(at(3), own) && reach.needsRun(at(3), own))
+        assertTrue(!reach.canCatch(at(4), far) && reach.needsRun(at(6.5), far) && !reach.needsRun(at(7.5), far))
+    }
+
+    /** "May not run" and "run for it" don't go together. */
+    @Test fun nobodyIsToldToRunForOneThatMayNotCome() {
+        val reach = BusReach.of(ready = at(6), run = 180.0, now = t0)
+        val departure = departure("t-3", at = 3.5)
+        assertTrue(departure.needsRun(reach))
+        val closed = departure.copy(reportedClosed = t0)
+        assertTrue(!closed.needsRun(reach) && !closed.isTooSoon(reach))
+    }
+
     // The page and Go say the same
 
     /** The three-minute bus on the page: the strip has it, says what it would save and that it's a run. */
@@ -271,18 +406,17 @@ class CatchableBusesTest {
         assertEquals("yours", plan.service(ride)?.id, "nobody is sent running by themselves")
         val saved = assertNotNull(plan.runs[ride.id])
         assertEquals(3 * 60.0, saved, 1.0, "half of the six minutes")
-        val ready = assertNotNull(plan.ready[ride.id])
-        val shown = DepartureChoices.make(plan.board(ride), ride, ready, t0, plan.differences[ride.id].orEmpty(), room = 4, run = saved).choices
+        val reach = assertNotNull(plan.reach(ride, t0))
+        val shown = DepartureChoices.make(plan.board(ride), ride, reach, t0, plan.differences[ride.id].orEmpty(), room = 4).choices
         val run = shown.single { it.departure.id == "run" }
         assertTrue(run.needsRun && !run.isTooSoon)
         assertEquals<Caption>(Caption.Change(-6), run.caption)
         assertEquals(listOf("run"), shown.filter { it.needsRun }.map { it.departure.id })
         assertTrue(shown.firstOrNull { it.departure.id == "gone" }?.isTooSoon ?: true)
         // The map goes by the same.
-        val reach = BusReach.of(ready, saved, t0)
         for (departure in departures) {
-            assertEquals(!departure.isTooSoon(ride, ready, saved), reach.canCatch(departure.expected), departure.id)
-            assertEquals(departure.needsRun(ride, ready, t0), reach.needsRun(departure.expected), departure.id)
+            assertEquals(!departure.isTooSoon(reach), reach.canCatch(departure.expected), departure.id)
+            assertEquals(departure.needsRun(reach), reach.needsRun(departure.expected), departure.id)
         }
         // Taken, it's yours, and the page says what it asks of you.
         val taken = PlannedTrip.make(journey, TimeMode.LeaveNow, mapOf(ride.id to DeparturePick(departures[1], byYou = true)), t0) {

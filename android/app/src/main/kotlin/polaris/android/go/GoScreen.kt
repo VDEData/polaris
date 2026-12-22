@@ -95,6 +95,7 @@ import polaris.android.ui.polaris
 import polaris.android.ui.surface
 import polaris.android.ui.lineColor
 import polaris.android.trip.LocationProblem
+import polaris.engine.BusReach
 import polaris.engine.BusWatch
 import polaris.engine.JourneyMap
 import polaris.engine.Connection
@@ -104,6 +105,7 @@ import polaris.engine.Leg
 import polaris.engine.LiveBusStore
 import polaris.engine.LiveTrip
 import polaris.engine.Loadable
+import polaris.engine.stop
 import java.time.Instant
 import kotlin.math.roundToInt
 
@@ -164,17 +166,29 @@ fun GoScreen(key: GoPage, graph: AppGraph, openSettings: () -> Unit, openBoard: 
     // where Go can't see you, the step you tap comes first.
     val ahead = trip.departuresAhead
     val isOnTheWay = ahead != null && trip.nextRide != null && trip.trustedPosition != null
-    // The buses, asked for by a tap on where yours is, until the step changes.
+    // The buses, asked for by a tap, until the step changes: on where yours is, with the next couple you
+    // could catch, or on another's row.
     var busesShown by remember(trip.journey, trip.legIndex, trip.isWaiting) { mutableStateOf<BusesShown?>(null) }
-    val showBuses: () -> Unit = {
-        val stop = (trip.nextRide ?: trip.leg).path.firstOrNull()
-        val places = stop?.let { graph.liveBuses.rendered.value.around(it, trip.busReach) }.orEmpty()
-        if (places.isNotEmpty()) busesShown = BusesShown(JourneyMap.around(places, Waiting.STREET), (busesShown?.asked ?: 0) + 1)
+    val sheet = LocalSheet.current
+    val showBuses: (String?) -> Unit = show@{ tapped ->
+        val stop = (trip.nextRide ?: trip.leg).path.firstOrNull() ?: return@show
+        val buses = graph.liveBuses
+        // Picked out, as on a route's page, which also draws one waiting behind another to start.
+        buses.selectBus(tapped)
+        val row = tapped?.let(buses::whereIs)
+        val places = if (row != null) listOf(stop, row) else buses.rendered.value.around(stop, trip.busReach, trip.markedBus)
+        if (places.isEmpty()) return@show
+        val yours = trip.markedBus?.let(buses::whereIs)
+        busesShown = BusesShown(
+            JourneyMap.around(places, Waiting.STREET), (busesShown?.asked ?: 0) + 1,
+            isFollowed = row == null && (yours == null || Waiting.step(JourneyMap.metres(yours, stop)) != null),
+        )
+        // At full height the sheet is over the map.
+        if (sheet.state?.rest == Rest.Full) sheet.request(Rest.Half)
     }
     OnTheMap(key, graph, trip, words, now, busesShown)
     // A new faster way raises the sheet from its low rest so the card and its buttons are whole,
     // as iOS does (wide open the card already shows it). So does a question.
-    val sheet = LocalSheet.current
     val offered = trip.offer?.journey?.id ?: trip.asking?.let { "asking.${it.leg}.${it.departure}" } ?: if (trip.overshot) "past.${trip.legIndex}" else null
     // It raises the sheet so its card, with both its choices, is in view: to half, or at large text
     // (where the choices stack) to full.
@@ -278,14 +292,14 @@ fun GoScreen(key: GoPage, graph: AppGraph, openSettings: () -> Unit, openBoard: 
 private fun Departures(ride: Leg, trip: LiveTrip, now: Instant, openBoard: (Leg) -> Unit) {
     val board = trip.board(ride)?.asOf(now)?.takeIf { it.departures.isNotEmpty() } ?: return
     DeparturePicker(
-        board, ride, trip.ready(ride) ?: now, now, trip.differences(ride), onPick = { trip.pick(it, ride) }, onAll = { openBoard(ride) },
-        isShared = RouteStep.isShared(ride, board), run = trip.run(ride),
+        board, ride, trip.reach(ride) ?: BusReach.of(now, now = now, at = ride.stop), now, trip.differences(ride), onPick = { trip.pick(it, ride) }, onAll = { openBoard(ride) },
+        isShared = RouteStep.isShared(ride, board),
     )
 }
 
 /** The next ride's line and stop, its departures, and where yours is, which shows the buses on the map. */
 @Composable
-private fun DeparturesCard(ride: Leg, graph: AppGraph, trip: LiveTrip, now: Instant, openBoard: (Leg) -> Unit, showBuses: () -> Unit) {
+private fun DeparturesCard(ride: Leg, graph: AppGraph, trip: LiveTrip, now: Instant, openBoard: (Leg) -> Unit, showBuses: (String?) -> Unit) {
     val c = polaris
     Column(Modifier.fillMaxWidth().surface(c).padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -304,18 +318,18 @@ private fun DeparturesCard(ride: Leg, graph: AppGraph, trip: LiveTrip, now: Inst
         }
         // Whether you'll make it is said by the card on the walk, so here only where it is.
         RideStatus.make(board?.planned, graph.planner.bus(board?.planned, ride, now), lost = null, state = null, ready = now, now = now)
-            ?.let { StatusLine(it, show = showBuses.takeIf { _ -> it is RideStatus.Coming && !trip.isUpcoming }) }
+            ?.let { StatusLine(it, show = { showBuses(null) }.takeIf { _ -> it is RideStatus.Coming && !trip.isUpcoming }) }
     }
 }
 
 /** The buses TfL has on their way to [ride]'s stop that you could catch, where the stop's own departures aren't to be had. */
 @Composable
-private fun ComingBuses(ride: Leg, graph: AppGraph, trip: LiveTrip, now: Instant, showBuses: () -> Unit) {
+private fun ComingBuses(ride: Leg, graph: AppGraph, trip: LiveTrip, now: Instant, showBuses: (String?) -> Unit) {
     val coming by graph.liveBuses.sheet.collectAsStateWithLifecycle()
     if (coming.approaching.isEmpty()) return
     val walk = trip.remainingWalk?.takeIf { trip.nextRide != null }
     LiveBusesCard(
-        coming.approaching, isLoading = false, problem = null, now = now, onTapBus = { showBuses() }, line = ride.line,
+        coming.approaching, isLoading = false, problem = null, now = now, onTapBus = showBuses, line = ride.line,
         reach = trip.busReach, walkMinutes = walk?.let { maxOf(1, (it / Connection.walkingSpeed / 60).roundToInt()) },
     )
 }
@@ -349,8 +363,12 @@ private fun replanLine(trip: LiveTrip): Line? = when (val state = trip.replan) {
     else -> trip.replanStatus?.takeIf { trip.connection == null && trip.gone == null }?.let(Line::Message)
 }
 
-/** The stop and the next buses, framed because you [asked]: once more for each time you do. */
-internal data class BusesShown(val frame: JourneyMap.Bounds, val asked: Int)
+/**
+ * The stop and its buses, framed because you [asked]: once more for each time you do. Waiting at the
+ * stop the map goes on closing in as they come ([isFollowed]), but not on one asked for by its row, or
+ * with yours still too far off for that.
+ */
+internal data class BusesShown(val frame: JourneyMap.Bounds, val asked: Int, val isFollowed: Boolean)
 
 /** What the map shows during Go, whichever of its pages is on top: the way to go, with its instruction across the top. */
 @Composable
@@ -360,7 +378,7 @@ internal fun OnTheMap(key: NavKey, graph: AppGraph, trip: LiveTrip, words: GoWor
     // The timetable at the stop knows more buses that would do than the plan may: the map follows those too.
     val busRide = trip.leg.takeIf { BusWatch.fromLeg(it) != null } ?: trip.nextRide
     val otherBuses = busRide?.let { graph.departures.board(it)?.value?.alternativeBusLines(it) }.orEmpty()
-    GoMap(key, trip, trip.journey, trip.legIndex, trip.estimatedPosition, busRide, otherBuses, LiveBusStore.Marks(trip.markedBus, trip.busReach, trip.isOnBus), busesShown)
+    GoMap(key, trip, trip.journey, trip.legIndex, trip.estimatedPosition, busRide, otherBuses, LiveBusStore.Marks(trip.markedBus, trip.heldBus, trip.busReach, trip.isOnBus), busesShown)
     Banner(key, trip, words, now)
 }
 
@@ -396,7 +414,8 @@ private fun GoMap(
             fitKey = if (busesShown != null) "$window buses ${busesShown.asked}" else window,
             busWatch = busWatch,
             busMarks = marks,
-            waiting = waiting,
+            waiting = waiting.takeIf { busesShown?.isFollowed != false },
+            showsBuses = busesShown != null,
             allowsBusStopLayer = false,
             allowJourneyStopTap = false,
         ),
