@@ -89,6 +89,7 @@ import polaris.android.ui.FractalStar
 import polaris.android.ui.LegStrip
 import polaris.android.ui.SourceBadge
 import polaris.android.ui.Symbol
+import polaris.android.ui.lineLimit
 import polaris.android.ui.minutesText
 import polaris.android.ui.polaris
 import polaris.android.ui.spokenList
@@ -672,7 +673,7 @@ private fun NoticeList(notices: List<ServiceNotice>, summarised: Boolean = false
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Symbol(if (minor) R.drawable.sym_info else R.drawable.sym_warning, null, Modifier.size(18.dp), tint = if (minor) c.inkSoft else c.warning)
-            Text(worst.title, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, color = c.ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(worst.title, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, color = c.ink, maxLines = lineLimit(2), overflow = TextOverflow.Ellipsis)
             if (notices.size > 1) Text(stringResource(R.string.notices_plus, notices.size - 1), style = MaterialTheme.typography.labelMedium, color = c.inkSoft)
         }
         return
@@ -787,13 +788,12 @@ fun RouteCard(option: RouteOption, isBest: Boolean, isShown: Boolean, reference:
                 Text(
                     notice.title, style = MaterialTheme.typography.bodySmall,
                     fontWeight = if (notice.severity == ServiceNotice.Severity.closed) FontWeight.SemiBold else FontWeight.Normal,
-                    color = if (minor) c.inkSoft else c.warning, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    color = if (minor) c.inkSoft else c.warning, maxLines = lineLimit(2), overflow = TextOverflow.Ellipsis,
                 )
             }
         }
         // Where to stand is the one line here nobody can guess: large text wraps it as far as it needs.
-        val large = LocalDensity.current.fontScale >= 1.3f
-        boarding?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = c.inkSoft, maxLines = if (large) Int.MAX_VALUE else 2, overflow = TextOverflow.Ellipsis) }
+        boarding?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = c.inkSoft, maxLines = lineLimit(2), overflow = TextOverflow.Ellipsis) }
         otherStops?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = c.inkSoft) }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp), itemVerticalAlignment = Alignment.CenterVertically) {
             Text(details, style = MaterialTheme.typography.bodySmall, color = c.inkSoft)

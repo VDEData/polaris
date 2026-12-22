@@ -19,6 +19,7 @@ import androidx.compose.ui.unit.dp
 import polaris.android.R
 import polaris.android.ui.LinePill
 import polaris.android.ui.Symbol
+import polaris.android.ui.lineLimit
 import polaris.android.ui.polaris
 import polaris.engine.AlertStatus
 import polaris.engine.RouteAlert
@@ -37,7 +38,7 @@ fun AlertRow(alert: RouteAlert, status: AlertStatus.Entry?, configured: Boolean,
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             alert.segments.forEach { LinePill(it.legMode, it.line.name, it.color) }
         }
-        Text(alert.displayName, style = MaterialTheme.typography.titleSmall, color = c.ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Text(alert.displayName, style = MaterialTheme.typography.titleSmall, color = c.ink, maxLines = lineLimit(2), overflow = TextOverflow.Ellipsis)
         if (!compact) Text(alert.whenText, style = MaterialTheme.typography.bodySmall, color = c.inkSoft)
         // One beyond what the server keeps for a phone is never asked about: said, not "Checking" for ever.
         if (notWatched) Text(stringResource(R.string.alerts_row_not_watched), style = MaterialTheme.typography.bodySmall, color = c.inkSoft)
@@ -83,7 +84,7 @@ fun AlertSummary(status: AlertStatus.Entry?, @StringRes unknown: Int) {
 private fun IconLine(icon: Int, text: String, color: androidx.compose.ui.graphics.Color, bold: Boolean = false, maxLines: Int = 3) {
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         Symbol(icon, null, Modifier.padding(top = 1.dp).size(scaled(16)), tint = color)
-        Text(text, style = MaterialTheme.typography.bodySmall, fontWeight = if (bold) FontWeight.SemiBold else null, color = color, maxLines = maxLines, overflow = TextOverflow.Ellipsis)
+        Text(text, style = MaterialTheme.typography.bodySmall, fontWeight = if (bold) FontWeight.SemiBold else null, color = color, maxLines = lineLimit(maxLines), overflow = TextOverflow.Ellipsis)
     }
 }
 

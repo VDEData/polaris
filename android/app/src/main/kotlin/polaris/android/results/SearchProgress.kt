@@ -147,7 +147,7 @@ fun NoRouteNote(why: NoRoute, query: JourneyQuery, resolved: JourneyQuery?, tryA
         Column(Modifier.semantics(mergeDescendants = true) { heading(); liveRegion = LiveRegionMode.Polite }, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Symbol(why.symbol, null, Modifier.size(22.dp), tint = c.inkSoft)
-                Text(why.title(), Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleMedium, color = c.ink)
+                Text(why.title(), Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleMedium, color = c.ink, textAlign = TextAlign.Center)
             }
             Text(why.advice(), style = MaterialTheme.typography.bodyMedium, color = c.inkSoft, textAlign = TextAlign.Center)
         }
