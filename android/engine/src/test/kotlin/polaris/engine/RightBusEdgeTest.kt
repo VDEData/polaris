@@ -161,4 +161,64 @@ class RightBusEdgeTest {
         val trip = trip(journey, TimeMode.DepartAt(at(10)), plan.picks) { if (it.mode == LegMode.bus) board(departures) else null }
         assertEquals(10.0, minutes(trip.timeline.journey.departure))
     }
+
+    // In Go
+
+    @Test fun oneMissedAnswerDoesntLoseGoTheBusYouChose() = runTest {
+        val journey = bus(leaves = 20.0)
+        val yours = departure("tfl-B", at = 20)
+        val now = at(0.5)
+        val others = board(listOf(departure("tfl-A", at = 12), departure("tfl-C", at = 28)), planned = "tfl-A").copy(followed = setOf(Journey.normalise("244")))
+        val pick = DeparturePick(yours, byYou = true, seen = t0)
+        assertEquals("tfl-B", others.keeping(pick, now)?.plannedId)
+        assertNull(others.keeping(pick, at(1)), "twice running, it isn't coming")
+        assertNull(others.keeping(DeparturePick(yours, seen = t0), now), "picked for you, another will do")
+        var clock = now
+        val trip = trip(journey, picks = mapOf("bus" to pick), clock = { clock }) { if (it.id == "bus") others else null }
+        assertEquals("tfl-B", trip.timeline.steps[1].service?.id)
+        // The look after doesn't take the miss for having seen it.
+        trip.refresh()
+        assertEquals("tfl-B", trip.timeline.steps[1].service?.id)
+        assertEquals(t0, trip.saved.picks["bus"]?.seen)
+        clock = at(1)
+        trip.refresh()
+        assertEquals("tfl-A", trip.timeline.steps[1].service?.id)
+    }
+
+    /** With nothing picked for you, Go doesn't take hold of a bus it has found you can't be there for. */
+    @Test fun goHoldsOnlyABusYouCanBeThereFor() = runTest {
+        val board = board(listOf(departure("tfl-A", at = 2), departure("tfl-B", at = 12)), planned = "tfl-A")
+        val trip = trip(bus()) { board }
+        trip.refresh()
+        trip.refresh()
+        assertEquals("tfl-B", trip.timeline.steps[1].service?.id)
+        assertTrue(trip.saved.picks["bus"]?.id != "tfl-A")
+    }
+
+    @Test fun aTrainCancelledStaysCancelledAcrossARelaunchWithNoSignal() = runTest {
+        val journey = bus(leaves = 12.0)
+        val picks = mapOf("bus" to DeparturePick(departure("a", at = 12)))
+        fun again(board: DepartureBoard): LiveTrip {
+            val saved = assertNotNull(SavedTrip.decode(SavedTrip.encode(trip(journey, picks = picks) { if (it.id == "bus") board else null }.saved)))
+            return trip(journey, saved = saved) { null }.also { it.catchUp() }
+        }
+        val moved = again(board(listOf(departure("a", at = 12, cancelled = true), departure("b", at = 27)), planned = "a"))
+        assertEquals(27.0, minutes(moved.timeline.steps[1].departure))
+        assertEquals(41.0, minutes(moved.eta))
+        val none = again(board(listOf(departure("a", at = 12, cancelled = true)), planned = "a"))
+        assertTrue(none.timeline.steps[1].isEstimate)
+    }
+
+    /** Cancelled while you're on the way, it's written down then, not only at the next step you take. */
+    @Test fun aCancellationIsSavedAsItComes() = runTest {
+        val store = TripStore.Memory()
+        var board = board(listOf(departure("a", at = 12)), planned = "a")
+        val trip = trip(bus(leaves = 12.0), picks = mapOf("bus" to DeparturePick(departure("a", at = 12))), store = store) { if (it.id == "bus") board else null }
+        trip.start()
+        assertEquals(false, store.trip?.picks?.get("bus")?.departure?.isCancelled)
+        board = board(listOf(departure("a", at = 12, cancelled = true)), planned = "a")
+        trip.refresh()
+        assertEquals(true, store.trip?.picks?.get("bus")?.departure?.isCancelled)
+        trip.stop()
+    }
 }

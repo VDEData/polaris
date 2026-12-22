@@ -327,7 +327,10 @@ class LiveTrip(
      */
     private fun knownBoard(ride: Leg): DepartureBoard? {
         val planned = journey.legs.firstOrNull { it.id == ride.id } ?: ride
-        return live.board(planned, timetable(planned), now)?.going(picks[ride.id])
+        val pick = picks[ride.id]
+        val board = live.board(planned, timetable(planned), now)?.going(pick) ?: return null
+        // The one you chose stays through an answer that misses it out, as on the route's page.
+        return pick?.let { board.keeping(it, now) } ?: board
     }
 
     /** When you can be at the stop of a ride still ahead, at the soonest. */
@@ -974,7 +977,11 @@ class LiveTrip(
         val ride = nextRide ?: leg.takeIf { isWaiting } ?: return
         val planned = knownBoard(ride)?.planned?.takeIf { it.isLive } ?: return
         val held = picks[ride.id]
-        picks = picks + (ride.id to DeparturePick(planned, byYou = held?.byYou == true && (held.id == planned.id || !held.departure.isLive), seen = now))
+        // Not one Go has found you can't be there for: with nothing picked, it's the timeline that picks.
+        if (held == null && timeline.steps.getOrNull(journey.legs.indexOfFirst { it.id == ride.id })?.service?.id != planned.id) return
+        // Kept through an answer that missed it out, it isn't live and was last seen when it was.
+        val seen = if (planned.isRealtime) now else held?.seen
+        picks = picks + (ride.id to DeparturePick(planned, byYou = held?.byYou == true && (held.id == planned.id || !held.departure.isLive), seen = seen))
     }
 
     /**
@@ -1341,8 +1348,19 @@ class LiveTrip(
                 journey = journey, query = query, legIndex = legIndex, log = log, replanWatch = replanWatch,
                 checkedWaits = checkedWaits, arrival = eta, offerKey = key ?: savedOfferKey,
                 gone = gone, missedSaid = missedSaid, missedSeen = missedSeenFor, waitingFor = waitingFor,
-                rideArrival = lateArrival?.takeIf { it.first == legIndex }?.second, picks = picks, nudged = nudged.toSet(),
+                rideArrival = lateArrival?.takeIf { it.first == legIndex }?.second, picks = picksToKeep, nudged = nudged.toSet(),
             )
+        }
+
+    /**
+     * The departures to go by should Polaris be picked up again with no signal. One cancelled since it
+     * was picked (or planned) gives way to the one Go moved to, or stays as cancelled where there's
+     * none: nothing else would say so then.
+     */
+    private val picksToKeep: Map<String, DeparturePick>
+        get() = picks + journey.legs.withIndex().drop(legIndex).filter { (index, leg) -> leg.mode.isTransit && log.boardings[index] == null }.mapNotNull { (index, ride) ->
+            val planned = knownBoard(ride)?.planned?.takeIf { it.isCancelled } ?: return@mapNotNull null
+            ride.id to DeparturePick(timeline.steps.getOrNull(index)?.service ?: planned)
         }
 
     /** Keeps the trip for a relaunch when something worth keeping has changed (not a walk's seconds). */

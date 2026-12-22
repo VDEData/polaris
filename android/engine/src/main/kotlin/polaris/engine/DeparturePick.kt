@@ -165,6 +165,16 @@ internal fun nearest(target: Instant, line: String?, departures: List<Departure>
         ?: departures.filter { it.expected >= early }.minByOrNull(::gap)
 }
 
+/**
+ * The board with the departure you tapped, by the last time it had, where it isn't listed and
+ * nothing says it isn't coming: one of TfL's answers can miss a bus out. Null where it's listed, or lost.
+ */
+fun DepartureBoard.keeping(pick: DeparturePick, now: Instant): DepartureBoard? {
+    if (!pick.byYou || pick.standing(this, now) != DeparturePick.Standing.Unseen) return null
+    val last = pick.departure.copy(isRealtime = false)
+    return copy(departures = (departures + last).sortedBy { it.expected }, plannedId = last.id, isInsisted = true)
+}
+
 /** The board with [pick] as the one the ride is going for, where it's still on it. */
 fun DepartureBoard.going(pick: DeparturePick?): DepartureBoard =
     pick?.find(this)?.let { copy(plannedId = it.id, isInsisted = pick.byYou) } ?: this

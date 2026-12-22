@@ -124,9 +124,7 @@ data class PlannedTrip(
                 val yours = when (val standing = pick.standing(kept, now)) {
                     is DeparturePick.Standing.On -> DeparturePick(standing.departure, byYou = true, seen = now)
                     // Nothing says it isn't coming, so it stays yours, by the last time it had.
-                    DeparturePick.Standing.Unseen -> pick.also {
-                        kept = kept.copy(departures = (kept.departures + it.departure.copy(isRealtime = false)).sortedBy { other -> other.expected })
-                    }
+                    DeparturePick.Standing.Unseen -> pick.also { kept = kept.keeping(it, now) ?: kept }
                     is DeparturePick.Standing.Lost -> null.also { lost[leg.id] = Lost(pick, standing.reason) }
                 } ?: continue
                 // Running wouldn't do it: at twice a walking pace it has gone before you're there.
