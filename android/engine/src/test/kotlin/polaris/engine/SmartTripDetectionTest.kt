@@ -253,6 +253,9 @@ class SmartTripDetectionTest {
         assertEquals(LiveTrip.Step.GotOff(drive.trip.leg), drive.trip.manualStep)
         val told = drive.alerts.immediate.single { it.id == "overshot.1" }
         assertEquals(TripAlert.Kind.Passed("C"), told.kind)
+        // "Get off next" isn't true any more: it is neither still to come nor left showing.
+        assertEquals("getoff.1", told.ends)
+        assertNull(drive.alerts.time("getoff.1"))
         // Said once, however much further it goes.
         drive.see(s(895), Go.east(Go.c, 410.0), 9.0, 90.0)
         assertEquals(1, drive.alerts.immediate.count { it.id == "overshot.1" })

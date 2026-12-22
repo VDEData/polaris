@@ -9,8 +9,11 @@ import kotlin.math.min
 // Activity's state in Polaris/Engine/LiveTrip.swift. iOS words both in Swift; on Android each is
 // the facts it says, worded by the app.
 
-/** One nudge during a trip. [replaces] is the timed one it says sooner, which then needn't come. */
-data class TripAlert(val id: String, val date: Instant, val kind: Kind, val replaces: String? = null) {
+/**
+ * One nudge during a trip. [replaces] is the timed one it says sooner, which then needn't come;
+ * [ends] is the timed one that isn't true any more once this is said.
+ */
+data class TripAlert(val id: String, val date: Instant, val kind: Kind, val replaces: String? = null, val ends: String? = null) {
     sealed interface Kind {
         /** "Get off at [stop] next", then [then]. */
         data class GetOff(val stop: String, val then: Then) : Kind

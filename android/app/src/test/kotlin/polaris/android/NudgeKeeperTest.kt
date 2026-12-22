@@ -28,6 +28,7 @@ class NudgeKeeperTest {
         override fun setAlarm(alert: TripAlert) { alarms[alert.id] = alert.date }
         override fun cancelAlarm(id: String) { cancelled += id; alarms.remove(id) }
         override fun post(alert: TripAlert) { posted += alert.id; showing += alert.id }
+        override fun takeBack(id: String) { showing -= id }
         override fun isShowing(id: String) = id in showing
     }
 
@@ -113,6 +114,30 @@ class NudgeKeeperTest {
         now = at(60 + 20 * 60)
         keeper.schedule(emptyList())
         assertTrue(port.posted.isEmpty())
+    }
+
+    /** Carried past the stop: "get off next" goes from the shade, and neither its alarm nor a later look brings it back. */
+    @Test fun passedTheStopTakesBackItsGetOffNudge() {
+        val passed = TripAlert("overshot.1", at(0), TripAlert.Kind.Passed("Baker Street"), ends = "getoff.1")
+        keeper.schedule(listOf(getOff("getoff.1", 60)))
+        now = at(62)
+        keeper.schedule(emptyList())
+        assertEquals(setOf("getoff.1"), port.showing)
+        keeper.now(passed)
+        assertEquals(setOf("overshot.1"), port.showing)
+        keeper.apply()
+        assertEquals(listOf("getoff.1", "overshot.1"), port.posted)
+        // Past it before the nudge was due: its alarm goes, and leaving the plan late doesn't post it.
+        keeper.cancelAll()
+        port.showing.clear()
+        port.posted.clear()
+        keeper.schedule(listOf(getOff("getoff.1", 100)))
+        keeper.now(passed)
+        assertTrue(port.alarms.isEmpty())
+        now = at(103)
+        keeper.schedule(emptyList())
+        assertNull(keeper.fire("getoff.1"))
+        assertEquals(listOf("overshot.1"), port.posted)
     }
 
     @Test fun startedRefusedThenAllowedTheAlarmsAreSet() {

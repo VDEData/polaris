@@ -855,7 +855,7 @@ class LiveTrip(
             }
             AlightingDetector.Event.overshot -> {
                 overshot = true
-                if (toldPassed.add(legIndex)) alerts.notifyNow(TripAlert("overshot.$legIndex", now, TripAlert.Kind.Passed(leg.toName)))
+                if (toldPassed.add(legIndex)) alerts.notifyNow(TripAlert("overshot.$legIndex", now, TripAlert.Kind.Passed(leg.toName), ends = "getoff.$legIndex"))
             }
             null -> {}
         }

@@ -61,6 +61,7 @@ interface NudgePort {
     fun setAlarm(alert: polaris.engine.TripAlert)
     fun cancelAlarm(id: String)
     fun post(alert: polaris.engine.TripAlert)
+    fun takeBack(id: String)
     fun isShowing(id: String): Boolean
 }
 
@@ -115,6 +116,12 @@ class NudgeKeeper(private val port: NudgePort, private val clock: () -> java.tim
             val said = done[timed]
             if (said != null && java.time.Duration.between(said, now).seconds <= JUST_SAID_SECONDS) return
             done[timed] = now
+        }
+        // Not true any more: gone from the shade, and not to come back on a later look or by its alarm.
+        alert.ends?.let { over ->
+            port.cancelAlarm(over)
+            port.takeBack(over)
+            done[over] = now
         }
         port.post(alert)
     }

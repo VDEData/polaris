@@ -169,11 +169,11 @@ class TripNotifier(
             if (alert.kind is TripAlert.Kind.Follow && inFront()) return
             channels()
             val (title, body) = words.alert(alert)
-            // Past the stop, "get off next" for it is no longer true.
-            if (alert.kind is TripAlert.Kind.Passed) manager.cancel(alert.id.replace("overshot", "getoff"), ID_ALERT)
+
             // In the place of the timed one it says sooner, so the shade never has both.
             postAlert(context, alert.replaces ?: alert.id, title, body)
         }
+        override fun takeBack(id: String) = manager.cancel(id, ID_ALERT)
         override fun isShowing(id: String) = isShowing(context, id)
     }
     private val nudges = NudgeKeeper(port, clock)
