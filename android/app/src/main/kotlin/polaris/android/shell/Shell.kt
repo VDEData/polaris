@@ -679,6 +679,8 @@ private fun MapAndSheet(
             PaddingValues(top = statusTop + bannerDp, end = 0.dp, bottom = with(density) { (heightPx - sheetTop).coerceAtLeast(0f).toDp() })
         }
 
+        // A bus has its minutes under it.
+        val underBus = if (content.holdsBus) 16.dp else 0.dp
         PolarisMap(
             drawing = content.drawing,
             others = content.others,
@@ -691,11 +693,11 @@ private fun MapAndSheet(
             // Routes are framed above the credit too, so it never covers the start of a walk or your dot.
             fitPadding = if (wide && scene.dockOf(top) != null) PaddingValues(
                 start = covered.calculateStartPadding(direction), top = covered.calculateTopPadding(), end = covered.calculateEndPadding(direction),
-                // The card stands above the credit, and a bus has its minutes under it.
-                bottom = with(density) { dockHeight.toDp() } + navBottom + 64.dp + 16.dp,
+                // The card stands above the credit.
+                bottom = with(density) { dockHeight.toDp() } + navBottom + 64.dp + underBus,
             ) else PaddingValues(
                 start = covered.calculateStartPadding(direction), top = covered.calculateTopPadding(), end = covered.calculateEndPadding(direction),
-                bottom = covered.calculateBottomPadding() + 32.dp,
+                bottom = covered.calculateBottomPadding() + 32.dp + underBus,
             ),
             // The docked card (wide) and Go's banner are measured after the routes come: a change
             // in either fits the frame again inside the room left.
