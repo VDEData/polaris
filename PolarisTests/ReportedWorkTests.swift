@@ -16,7 +16,7 @@ struct ReportedWorkTests {
         return try #require(try TfLProvider.parse(Data(json.utf8), variant: "Fastest").first)
     }
 
-    static let roadClosed = "STOKE NEWINGTON COMMON N16: Road closed for resurfacing works. ROUTES 73 and 476 will not serve stops J and K."
+    static let roadClosed = "ESSEX ROAD: Closed for gas main works. Route 73 is on diversion and misses four stops."
     static let work = #", "disruptions":[{"category":"PlannedWork","type":"lineInfo","description":"\#(roadClosed)"}]"#
 
     @Test func aBusSaysWhatIsWrong() throws {
