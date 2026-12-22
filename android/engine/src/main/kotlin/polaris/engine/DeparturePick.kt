@@ -30,8 +30,8 @@ data class DeparturePick(
         val same = board.departures.filter { Journey.normalise(it.line) == key && !(departure.isTracked && it.isTracked) }
         same.minByOrNull { abs(it.expected since time) }?.takeIf { abs(it.expected since time) <= SAME_BUS_SECONDS }?.let { return it }
         // Picked off the timetable, and TfL now follows that line's buses: it is running late, and
-        // is the first of them from its time on.
-        return same.firstOrNull { it.isTracked && it.expected > time }
+        // is the first of them from its time on. A quarter of an hour on is another bus.
+        return same.firstOrNull { it.isTracked && it.expected > time && it.expected <= time.plusSeconds(NOT_OUT_YET_SECONDS) }
     }
 
     /** Whether you can still go for it, by the board as it is now. */
@@ -51,11 +51,13 @@ data class DeparturePick(
             }
         }
         if (departure.hasGone(now)) return Standing.Lost(PlannedTrip.Lost.Reason.gone)
-        val isOff = if (departure.isTracked) {
-            Journey.normalise(line) in board.followed && (seen == null || (now since seen) >= MISSED_SECONDS)
-        } else {
-            // TfL may not have picked up a timetable's bus yet, and nothing says it won't run.
-            departure.mode != LegMode.bus && (board.departures.lastOrNull()?.expected ?: Instant.MIN) >= time
+        val isFollowed = Journey.normalise(line) in board.followed
+        val isOff = when {
+            departure.isTracked -> isFollowed && (seen == null || (now since seen) >= MISSED_SECONDS)
+            // TfL may not have picked up a timetable's bus yet, and nothing says it won't run. Due this
+            // soon, one on a line TfL is following would be on the road by now.
+            departure.mode == LegMode.bus -> isFollowed && time < now.plusSeconds(NOT_OUT_YET_SECONDS)
+            else -> (board.departures.lastOrNull()?.expected ?: Instant.MIN) >= time
         }
         return if (isOff) Standing.Lost(PlannedTrip.Lost.Reason.notComing) else Standing.Unseen
     }

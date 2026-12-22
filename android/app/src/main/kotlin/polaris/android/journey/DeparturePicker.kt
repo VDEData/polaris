@@ -80,7 +80,7 @@ internal fun pickerRoom(width: Float, fontScale: Float, more: Float): Int =
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun DeparturePicker(
-    board: DepartureBoard, ride: Leg, ready: Instant, now: Instant, differences: Map<String, Int>,
+    board: DepartureBoard, ride: Leg, ready: Instant, now: Instant, differences: Map<String, Int>?,
     onPick: (Departure) -> Unit, onAll: (() -> Unit)?, modifier: Modifier = Modifier,
 ) {
     val fontScale = LocalDensity.current.fontScale
@@ -168,7 +168,7 @@ private fun Cell(choice: DepartureChoices.Choice, line: String?, modifier: Modif
 /** At large text they would be cut off side by side: one under another, yours ticked. */
 @Composable
 private fun PickerRows(
-    board: DepartureBoard, ride: Leg, ready: Instant, now: Instant, differences: Map<String, Int>,
+    board: DepartureBoard, ride: Leg, ready: Instant, now: Instant, differences: Map<String, Int>?,
     onPick: (Departure) -> Unit, onAll: (() -> Unit)?, modifier: Modifier,
 ) {
     val c = polaris

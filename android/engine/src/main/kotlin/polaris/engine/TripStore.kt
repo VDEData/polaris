@@ -35,6 +35,8 @@ data class SavedTrip(
     val rideArrival: Instant? = null,
     /** The departure each ride is going for, by the ride's id. */
     val picks: Map<String, DeparturePick> = emptyMap(),
+    /** Rides whose "get off next" has gone out by where you were, so a relaunch doesn't say it again. */
+    val nudged: Set<Int> = emptySet(),
 ) {
     /** Still worth putting you back in Go: no more than half an hour past the arrival it had. */
     fun isResumable(now: Instant): Boolean =
@@ -45,7 +47,7 @@ data class SavedTrip(
         journey == other.journey && query == other.query && legIndex == other.legIndex && log == other.log &&
             replanWatch == other.replanWatch && checkedWaits == other.checkedWaits && offerKey == other.offerKey &&
             // Not the one being waited for, nor how late a ride is running: they move with every look, and go along with the next save.
-            gone == other.gone && missedSaid == other.missedSaid && missedSeen == other.missedSeen &&
+            gone == other.gone && missedSaid == other.missedSaid && missedSeen == other.missedSeen && nudged == other.nudged &&
             // Which departures, not how their times shift.
             picks.mapValues { it.value.id to it.value.byYou } == other.picks.mapValues { it.value.id to it.value.byYou } &&
             abs(arrival since other.arrival) < 5 * 60
@@ -147,6 +149,7 @@ data class SavedTrip(
         val waitingFor: WaitedDTO? = null,
         val rideArrival: Long? = null,
         val picks: List<PickDTO> = emptyList(),
+        val nudged: List<Int> = emptyList(),
     ) {
         fun model(): SavedTrip? {
             if (version != CURRENT_VERSION) return null
@@ -167,6 +170,7 @@ data class SavedTrip(
                 gone = gone?.model(), missedSaid = missedSaid?.model(), missedSeen = missedSeen?.model(), waitingFor = waitingFor?.model(),
                 rideArrival = rideArrival?.let(Instant::ofEpochMilli),
                 picks = picks.associate { it.ride to DeparturePick(it.departure.model(), it.byYou, it.seen?.let(Instant::ofEpochMilli)) },
+                nudged = nudged.toSet(),
             )
         }
 
@@ -187,6 +191,7 @@ data class SavedTrip(
                 missedSeen = t.missedSeen?.let(WaitedDTO::of), waitingFor = t.waitingFor?.let(WaitedDTO::of),
                 rideArrival = t.rideArrival?.toEpochMilli(),
                 picks = t.picks.map { (ride, pick) -> PickDTO(ride, DepartureDTO.of(pick.departure), pick.byYou, pick.seen?.toEpochMilli()) },
+                nudged = t.nudged.sorted(),
             )
         }
     }

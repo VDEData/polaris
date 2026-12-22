@@ -77,9 +77,13 @@ class ResultsViewModel(
         val resolved: JourneyQuery? = null,
         /** The lines that led this trip's last search a few minutes ago: they keep the lead while they are about as good. */
         val keeping: String? = null,
+        /** When this list was searched for (or the kept copy found). */
+        val searchedAt: Instant? = null,
     ) {
         val isSearching: Boolean get() = locating || checkingNetwork || statuses.values.any { it == ProviderStatus.Loading }
-        val ranked: JourneyRanker.Ranked by lazy { JourneyRanker.rank(journeys, query.time.isArriveBy, sort, filter, keeping) }
+        val ranked: JourneyRanker.Ranked by lazy { JourneyRanker.rank(journeys, query.time.isArriveBy, sort, filter, keeping, asOf = startsFrom) }
+        /** The soonest you could set off on this list's routes: when it was searched for, or the later time asked for. */
+        private val startsFrom: Instant? get() = searchedAt?.let { maxOf(it, (query.time as? TimeMode.DepartAt)?.at ?: it) }
         /** Why there is no route to show, once the search is over; null while there is one or may yet be, or where the page says something else. */
         val nothing: NoRoute? get() = when {
             isSearching || restoring || stale || noFix || statuses.isEmpty() || ranked.top.isNotEmpty() || ranked.hidden > 0 -> null
@@ -138,7 +142,8 @@ class ResultsViewModel(
             _ui.value = if (copy == null || Snapshot.encode(copy.query) != Snapshot.encode(ui.query)) {
                 ui.copy(restoring = false, stale = true)
             } else {
-                ui.copy(restoring = false, statuses = copy.statuses, journeys = copy.journeys, networkChecked = copy.networkChecked, restoredFrom = copy.savedAt)
+                ui.copy(restoring = false, statuses = copy.statuses, journeys = copy.journeys, networkChecked = copy.networkChecked,
+                    restoredFrom = copy.savedAt, searchedAt = copy.savedAt)
             }
             watchAge()
         }
@@ -245,7 +250,7 @@ class ResultsViewModel(
         searching?.cancel()
         val query = _ui.value.query
         _ui.value = _ui.value.copy(stale = false, noFix = false, selectedId = null, locating = query.usesHere,
-            statuses = emptyMap(), journeys = emptyList(), networkChecked = false, checkingNetwork = false, restoring = false, restoredFrom = null, resolved = null, old = false)
+            statuses = emptyMap(), journeys = emptyList(), networkChecked = false, checkingNetwork = false, restoring = false, restoredFrom = null, resolved = null, old = false, searchedAt = null)
         ageing?.cancel()
         opened.clear()
         foundAt = null
@@ -263,7 +268,7 @@ class ResultsViewModel(
                     destination = if (query.destination.isCurrentLocation) query.destination.copy(coordinate = here) else query.destination,
                 )
             }
-            _ui.value = _ui.value.copy(locating = false, resolved = resolved, keeping = graph.lastLeads.of(resolved, _ui.value.sort, now()))
+            _ui.value = _ui.value.copy(locating = false, resolved = resolved, keeping = graph.lastLeads.of(resolved, _ui.value.sort, now()), searchedAt = now())
             val follow = launch {
                 model.state.collect { s ->
                     if (s.query != resolved) return@collect

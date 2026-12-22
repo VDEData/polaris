@@ -52,7 +52,7 @@ internal data class BusRide(
     fun looking(line: BusWatch.WatchedLine, known: TfLBusFeed.Routes): BusRide {
         val isHalfKnown = known.problem != null
         val match = if (line.lineID == watch.lineID) plannedRoute(known.routes, line, requireAlighting = isHalfKnown)
-        else otherRoute(known.routes, line, requireAlighting = isHalfKnown)
+        else otherRoute(known.routes, line, watch.boarding, requireAlighting = isHalfKnown)
         return when {
             match != null -> copy(found = found + (line.lineID to match), lookupProblems = lookupProblems - line.lineID)
             known.problem != null -> copy(lookupProblems = lookupProblems + (line.lineID to known.problem))
@@ -67,6 +67,8 @@ internal data class BusRide(
         /** How far another line's stop can be from the ride's: the other side of a junction, not the next one along. */
         const val OTHER_BOARDING_METRES = 220.0
         const val ALIGHTING_METRES = 250.0
+        /** Sources put one stop up to this far apart. */
+        const val SAME_STOP_METRES = 60.0
 
         private fun plannedRoute(
             routes: List<TfLBuses.Route>,
@@ -102,14 +104,21 @@ internal data class BusRide(
 
         /**
          * A line that wasn't the plan has to do the ride to count: it calls by the stop you get on at,
-         * then by the one you get off at. Its own stop may be another in the same cluster.
+         * then by the one you get off at. It's caught from your [own] stop where it calls there,
+         * whichever stop near it the timetable happened to list it at; failing that, from another in
+         * the same cluster.
          */
-        private fun otherRoute(routes: List<TfLBuses.Route>, line: BusWatch.WatchedLine, requireAlighting: Boolean): BusSnapshot.Line? {
-            val boarding = line.boarding ?: return null
+        private fun otherRoute(routes: List<TfLBuses.Route>, line: BusWatch.WatchedLine, own: Coordinate?, requireAlighting: Boolean): BusSnapshot.Line? =
+            own?.let { doingTheRide(routes, line, it, SAME_STOP_METRES, requireAlighting) }
+                ?: line.boarding?.let { doingTheRide(routes, line, it, OTHER_BOARDING_METRES, requireAlighting) }
+
+        private fun doingTheRide(
+            routes: List<TfLBuses.Route>, line: BusWatch.WatchedLine, boarding: Coordinate, within: Double, requireAlighting: Boolean,
+        ): BusSnapshot.Line? {
             val alighting = line.alighting
             if (alighting == null && requireAlighting) return null
             return routes.mapNotNull { route ->
-                val on = route.nearestStop(boarding, within = OTHER_BOARDING_METRES) ?: return@mapNotNull null
+                val on = route.nearestStop(boarding, within = within) ?: return@mapNotNull null
                 val off = alighting?.let { route.nearestStop(it, within = ALIGHTING_METRES, after = on.first) ?: return@mapNotNull null }
                 BusSnapshot.Line(line, route, on.first, off?.first) to on.second + (off?.second ?: 0.0)
             }.minByOrNull { it.second }?.first

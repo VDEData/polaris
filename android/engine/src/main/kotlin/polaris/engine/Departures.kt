@@ -60,6 +60,8 @@ data class DepartureBoard(
     val isInsisted: Boolean = false,
     /** Bus lines TfL has just listed every bus of ([BusSnapshot.followed]). */
     val followed: Set<String> = emptySet(),
+    /** No board at all: only the departure you were going for, with nothing else known. */
+    val isOnlyYours: Boolean = false,
 ) {
     val planned: Departure? get() = departures.firstOrNull { it.id == plannedId }
 

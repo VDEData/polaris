@@ -146,7 +146,23 @@ class TripPlannerTest {
         planner.take(page().board(ride)!!.departures.last(), ride, journey, TimeMode.LeaveNow)
         assertEquals(33.0, minutes(card().arrival))
         assertEquals(page().journey.arrival, card().arrival)
-        assertNull(planner.live(bus(leaves = 90.0), TimeMode.LeaveNow, t0))
+        val later = bus(leaves = 90.0).let { journey -> journey.copy(legs = journey.legs.map { it.copy(id = it.id + "-later") }) }
+        assertNull(planner.live(later, TimeMode.LeaveNow, t0))
+    }
+
+    /** The one you chose stays yours on the list, whether or not anything is following it. */
+    @Test fun aCardGoesByTheOneYouChose() = runTest {
+        val world = World(this).apply { timetable = listOf("244" to 6.0, "244" to 16.0) }
+        val planner = world.planner
+        world.departures.load(ride)
+        assertNull(planner.live(journey, TimeMode.LeaveNow, world.now))
+        val (a, b) = assertNotNull(planner.plan(journey, TimeMode.LeaveNow, world.now).board(ride)).departures
+        planner.take(b, ride, journey, TimeMode.LeaveNow)
+        val card = assertNotNull(planner.live(journey, TimeMode.LeaveNow, world.now))
+        assertEquals(planner.plan(journey, TimeMode.LeaveNow, world.now).journey.arrival, card.arrival)
+        assertEquals(b.expected, card.legs[1].departure)
+        planner.take(a, ride, journey, TimeMode.LeaveNow)
+        assertNull(planner.live(journey, TimeMode.LeaveNow, world.now), "its own again: the search's times")
     }
 
     /** The best route follows every line you could take, the rest their own alone: each new line is two more requests. */

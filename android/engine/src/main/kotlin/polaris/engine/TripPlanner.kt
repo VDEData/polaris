@@ -79,14 +79,19 @@ class TripPlanner(
 
     /**
      * A route on the list, by TfL's live buses: when to leave and when it gets there as its own page
-     * will say. Null where its first ride isn't a bus TfL is following, and the search's times stand.
+     * will say. Or by the departure you chose for it, live or not. Null otherwise, and the search's
+     * times stand.
      */
     fun live(journey: Journey, leaving: TimeMode, now: Instant): Journey? {
         val ride = journey.transitLegs.firstOrNull() ?: return null
-        if (journey.isBlocked || liveState(ride, now) != RideTimes.State.live) return null
+        val isChosen = _state.value.picks[ride.id]?.byYou == true
+        if (journey.isBlocked || (!isChosen && liveState(ride, now) != RideTimes.State.live)) return null
         val plan = plan(journey, leaving, now)
-        if (plan.hasPassed || plan.service(ride)?.isTracked != true) return null
-        return plan.journey.copy(legs = plan.journey.legs.map { if (it.id == ride.id) it.copy(isRealtime = true) else it })
+        val service = plan.service(ride)?.takeIf { it.isTracked || isChosen }
+        if (plan.needsAnother || service == null) return null
+        return plan.journey.copy(legs = plan.journey.legs.map { leg ->
+            if (leg.id != ride.id) leg else leg.taking(service).let { if (service.isRealtime) it.copy(isRealtime = true) else it }
+        })
     }
 
     /** Keeps the first buses of the routes on the list up to date, in one request each half minute. */

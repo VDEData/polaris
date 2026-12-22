@@ -88,6 +88,10 @@
     <string name="strip_not_running">not running</string>
     <string name="strip_may_not_run">may not run</string>
     <string name="strip_now">now</string>
+    <!-- Under a departure's time: how long until it leaves. -->
+    <string name="strip_wait">in %1$d min</string>
+    <!-- Under one an hour or more off, where nothing says what it would do to the trip. -->
+    <string name="strip_wait_long">later</string>
     <string name="strip_too_soon">too soon</string>
 
     <!-- A ride\'s departures as one control -->

@@ -1,6 +1,7 @@
 package polaris.engine
 
 import java.time.Instant
+import java.util.Locale
 
 /**
  * What TfL last said about the buses for one ride: the planned line and the others that would do.
@@ -67,8 +68,9 @@ data class BusSnapshot(
     private fun approaching(line: Line, at: Instant): List<Approach> {
         val stopIndex = line.stopIndex ?: return emptyList()
         val stop = line.stop ?: return emptyList()
-        // One line's times gone old while the others' were kept up say nothing now.
-        val answered = answered(line)?.takeIf { (minOf(at, updatedAt) since it) <= FRESH_SECONDS } ?: return emptyList()
+        // One line's times gone old while the others' were kept up say nothing now. (With all of them
+        // old, whoever asks says so.)
+        val answered = answered(line)?.takeIf { isFresh(line, at) || !isFresh(at) } ?: return emptyList()
         return line.route.own(predictions).groupBy { it.vehicleID }.mapNotNull { (vehicle, times) ->
             val calls = times.mapNotNull { time -> line.route.indexOf(time.stopID)?.let { it to time.expected } }.sortedBy { it.first }
             val due = calls.firstOrNull { it.first == stopIndex }?.second ?: return@mapNotNull null
@@ -76,7 +78,7 @@ data class BusSnapshot(
             // TfL leaves a bus out once it has gone, so one that was still to come is late, not gone,
             // until a newer answer says so. Only for a while: nothing newer may be coming.
             if (dueNow && (due <= answered || (at since due) > DUE_NOW_SECONDS)) return@mapNotNull null
-            if (finishesShort(calls, stopIndex, line.endIndex, answered)) return@mapNotNull null
+            if (finishesShort(vehicle, times.first().destination, calls, line, answered)) return@mapNotNull null
             val next = if (dueNow) stopIndex else calls.first { it.second > at }.first
             Approach(
                 vehicleID = vehicle,
@@ -93,15 +95,20 @@ data class BusSnapshot(
     }
 
     /**
-     * Whether a bus turns back before your stop off: it has times past your stop, none as far as
-     * yours, and they stop well inside the half hour TfL looks ahead. Where it says it's going
-     * doesn't settle it: "City Thameslink" is on the front of a bus that goes on beyond it.
+     * A bus TfL has no time for where you get off, though it would be well inside the half hour TfL
+     * looks ahead: it turns or finishes before then. One with none past your own stop finishes there
+     * if that's where it says it's going, or if TfL does list the stops after it for another of the
+     * line. (Further on, where it says it's going doesn't settle it: "City Thameslink" is on the front
+     * of a bus that goes on beyond it.)
      */
-    private fun finishesShort(calls: List<Pair<Int, Instant>>, stopIndex: Int, endIndex: Int?, answered: Instant): Boolean {
-        if (endIndex == null) return false
-        val beyond = calls.filter { it.first > stopIndex }
-        val last = beyond.maxOfOrNull { it.second } ?: return false
-        return beyond.none { it.first >= endIndex } && (last since answered) < SURELY_LISTED_SECONDS
+    private fun finishesShort(vehicle: String, destination: String, calls: List<Pair<Int, Instant>>, line: Line, answered: Instant): Boolean {
+        val end = line.endIndex ?: return false
+        val stopIndex = line.stopIndex ?: return false
+        val (last, due) = calls.lastOrNull() ?: return false
+        if (last < stopIndex || last >= end || (due since answered) >= SURELY_LISTED_SECONDS) return false
+        if (last > stopIndex || isPlace(destination, line.route.stops[last].name)) return true
+        val later = line.route.stops.subList(last + 1, end + 1).map { it.id }.toSet()
+        return line.route.own(predictions).any { it.vehicleID != vehicle && it.stopID in later }
     }
 
     /**
@@ -140,6 +147,21 @@ data class BusSnapshot(
 
     companion object {
         private const val TRACKED = "tfl-"
+
+        /** A bus's destination names this stop: "Lewisham Station" for "Lewisham Station / Station Road". */
+        private fun isPlace(destination: String, stop: String): Boolean {
+            val going = words(destination)
+            return if (going.isNotEmpty()) words(stop).containsAll(going) else destination.isNotEmpty() && destination.equals(stop, ignoreCase = true)
+        }
+
+        /** The words in a place name that say where it is, without the ones every stop has. */
+        private fun words(name: String): Set<String> =
+            name.lowercase(Locale.ROOT).split(Regex("[^\\p{L}]+")).filter { it.length >= 3 && it !in COMMON_WORDS }.toSet()
+
+        private val COMMON_WORDS = setOf(
+            "the", "and", "for", "via", "london", "station", "stn", "bus", "road", "street", "lane", "avenue", "stop", "centre", "center",
+            "park", "high", "upper", "lower", "north", "south", "east", "west", "new",
+        )
 
         /** The departure a bus is on a board, and back. */
         fun departureID(vehicleID: String): String = TRACKED + vehicleID

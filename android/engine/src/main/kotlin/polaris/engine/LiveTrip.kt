@@ -218,6 +218,7 @@ class LiveTrip(
             alertsMayBePending = true
             quietLegs = saved.journey.legs.drop(saved.legIndex).filter { it.mode.isTransit }.map { it.id }.toSet()
             savedOfferKey = saved.offerKey
+            nudged += saved.nudged
             // Running late when last seen, it still is: by its planned time alone it would have ended. On
             // the last ride the trip's own arrival says as much.
             lateArrival = saved.log.boardings[legIndex]?.takeIf { leg.mode.isTransit }?.let { boarding ->
@@ -306,17 +307,25 @@ class LiveTrip(
 
     /** A ride's departures, with the one the timeline has you on (or catching) as its planned one. */
     fun board(ride: Leg): DepartureBoard? {
-        val board = rawBoard(ride) ?: return null
+        val board = knownBoard(ride) ?: return null
         val index = journey.legs.indexOfFirst { it.id == ride.id }
         if (index >= legIndex && index >= 0) timeline.steps.getOrNull(index)?.let { return board.copy(plannedId = it.service?.id) }
         return board
+    }
+
+    /** A ride's departures; with none to be had (picked up again offline), the one you were going for. */
+    private fun rawBoard(ride: Leg): DepartureBoard? {
+        knownBoard(ride)?.let { return it }
+        val pick = picks[ride.id]?.takeIf { !it.departure.hasGone(now) } ?: return null
+        val yours = pick.departure.copy(isRealtime = false)
+        return DepartureBoard(yours.stopName, listOf(yours), plannedId = yours.id, isInsisted = pick.byYou, isOnlyYours = true)
     }
 
     /**
      * A ride's board as loaded, found by the plan's own leg (the store keys boards by planned time),
      * with live times where there are any, for the departure you're going for.
      */
-    private fun rawBoard(ride: Leg): DepartureBoard? {
+    private fun knownBoard(ride: Leg): DepartureBoard? {
         val planned = journey.legs.firstOrNull { it.id == ride.id } ?: ride
         return live.board(planned, timetable(planned), now)?.going(picks[ride.id])
     }
@@ -367,6 +376,13 @@ class LiveTrip(
         if (stopped || arrived || journey.legs.none { it.id == ride.id } || (leg.id == ride.id && boarded)) return
         tapped()
         picks = picks + (ride.id to DeparturePick(departure, byYou = true, seen = now))
+        // Waiting for that one now: the one before it leaving is nothing you missed, or might be on.
+        if (leg.id == ride.id) {
+            waitingFor = null
+            gone = null
+            missedSaid = null
+            missedSeenFor = null
+        }
         retime()
         aimWalk()
         publish()
@@ -930,7 +946,7 @@ class LiveTrip(
             // trip's own first asking for it: at most every [ABOARD_SECONDS] here, and the
             // store and the loader hold it to a minute and back off after failures.
             val riding = leg
-            val has = rawBoard(riding) != null
+            val has = knownBoard(riding) != null
             val last = aboardAsked[riding.id]
             if (!has && last == null) aboardAsked[riding.id] = now
             if (has || (last != null && (now since last) >= ABOARD_SECONDS)) {
@@ -951,7 +967,7 @@ class LiveTrip(
      */
     private fun holdYourBus() {
         val ride = nextRide ?: leg.takeIf { isWaiting } ?: return
-        val planned = rawBoard(ride)?.planned?.takeIf { it.isLive } ?: return
+        val planned = knownBoard(ride)?.planned?.takeIf { it.isLive } ?: return
         val held = picks[ride.id]
         picks = picks + (ride.id to DeparturePick(planned, byYou = held?.byYou == true && (held.id == planned.id || !held.departure.isLive), seen = now))
     }
@@ -1070,7 +1086,7 @@ class LiveTrip(
     /** The one being waited for, timed by something else now: its own board come in, or a live feed that has it a few minutes late. */
     private fun isSame(was: Waited, current: Waited): Boolean {
         val service = current.service ?: return false
-        if (was.service == null && service.id == rawBoard(leg)?.plannedId) return true
+        if (was.service == null && service.id == knownBoard(leg)?.plannedId) return true
         if (!service.isLive || was.service?.isLive == true) return false
         val line = Journey.normalise(was.service?.line ?: leg.line ?: "")
         return Journey.normalise(service.line) == line && (current.departure since was.departure) in 0.0..SAME_BUS_SECONDS
@@ -1082,7 +1098,7 @@ class LiveTrip(
     private fun remember() {
         val index = if (isWaiting) legIndex else if (nextRide != null) legIndex + 1 else return
         // Any live one counts, not only the one you're going for; one the feed drops before its time isn't coming.
-        val coming = rawBoard(journey.legs[index])?.departures.orEmpty().filter { it.isLive && !it.isCancelled }
+        val coming = knownBoard(journey.legs[index])?.departures.orEmpty().filter { it.isLive && !it.isCancelled }
         val seen = (listOfNotNull(timeline.steps.getOrNull(index)?.service) + coming).distinctBy { it.id }
         val kept = (lately[index] ?: emptyList()).filter { was ->
             seen.none { it.id == was.id } && (now since was.expected) <= TripLog.snapWindow && (!was.isLive || was.expected <= now)
@@ -1221,6 +1237,14 @@ class LiveTrip(
 
     /** Works the timeline out again from what's happened, where you are and the boards. */
     private fun retime() {
+        // The train you're on, held or late since you got on: when its board now has it getting in.
+        log.boardings[legIndex]?.takeIf { log.ended[legIndex] == null }?.let { boarding ->
+            val mine = boarding.departure ?: return@let
+            val gets = knownBoard(leg)?.departures?.firstOrNull { it.id == mine.id }?.arrivalThere
+            if (gets != null && gets != mine.arrivalThere) {
+                log = log.copy(boardings = log.boardings + (legIndex to boarding.copy(departure = mine.copy(arrivalThere = gets))))
+            }
+        }
         // Where the vehicle says when it gets in, that; else where you are, if that says later than its board.
         val arrival = if (boarded) live.arrival(leg, yourDeparture, now) ?: arrivalByFix() else null
         // With a fix, the walk left at your pace, as the will-you-make-it check counts it: off the walk
@@ -1233,8 +1257,17 @@ class LiveTrip(
         timeline = timed { rawBoard(it) }
     }
 
-    private fun timed(board: (Leg) -> DepartureBoard?): TripTimeline =
-        TripTimeline.make(journey, log, legIndex, now, arrivalTimed, walkLeftTimed, board)
+    private fun timed(board: (Leg) -> DepartureBoard?): TripTimeline {
+        fun make(journey: Journey) = TripTimeline.make(journey, log, legIndex, now, arrivalTimed, walkLeftTimed, board)
+        val timeline = make(journey)
+        // Not at the first ride yet: the walk there is for the departure you're going for, which may not
+        // be the plan's. When to leave, and the alert that says so, go by it.
+        val first = journey.legs.indexOfFirst { it.mode.isTransit }
+        val service = timeline.steps.getOrNull(first)?.service
+        if (legIndex >= first || service == null) return timeline
+        val asked = Reach.forRide(first, journey, query.time).notBefore
+        return make(journey.leaving(service, first, walk = null, notBefore = maxOf(log.began, minOf(asked ?: log.began, journey.departure))))
+    }
 
     /** The card and the alerts follow the timeline, and Go looks for a reason to re-plan. */
     private fun publish() {
@@ -1303,7 +1336,7 @@ class LiveTrip(
                 journey = journey, query = query, legIndex = legIndex, log = log, replanWatch = replanWatch,
                 checkedWaits = checkedWaits, arrival = eta, offerKey = key ?: savedOfferKey,
                 gone = gone, missedSaid = missedSaid, missedSeen = missedSeenFor, waitingFor = waitingFor,
-                rideArrival = lateArrival?.takeIf { it.first == legIndex }?.second, picks = picks,
+                rideArrival = lateArrival?.takeIf { it.first == legIndex }?.second, picks = picks, nudged = nudged.toSet(),
             )
         }
 
@@ -1326,7 +1359,18 @@ class LiveTrip(
         val known = rawBoard(ride)?.departures ?: emptyList()
         // One that has just left may be off its board already.
         val left = (lately[index] ?: emptyList()).filter { mine -> known.none { it.id == mine.id } && at >= mine.expected }
-        board(index, at, TripLog.departure(at, known + left, notBefore, ride.line))
+        val yours = yourPick(ride, at, notBefore)?.let { mine -> (known + left).firstOrNull { it.id == mine.id } ?: mine }
+        board(index, at, yours ?: TripLog.departure(at, known + left, notBefore, ride.line))
+    }
+
+    /** The departure you chose yourself, where you got on about when it left: that one, whatever else was at the stop. */
+    private fun yourPick(ride: Leg, at: Instant, notBefore: Instant?): Departure? {
+        val pick = picks[ride.id]?.takeIf { it.byYou } ?: return null
+        val yours = rawBoard(ride)?.let(pick::find) ?: pick.departure
+        return yours.takeIf {
+            !it.isCancelled && (notBefore == null || it.expected >= notBefore) &&
+                at >= it.expected.plusSeconds(-BOARDS_BEFORE_SECONDS) && at <= it.expected.plusSeconds(TripLog.snapWindow)
+        }
     }
 
     /** You were on the one Go asked about: that one, when it left, whatever the board shows by now. */
@@ -1712,6 +1756,8 @@ class LiveTrip(
         const val GAP_SECONDS = 60.0
         /** A ride leaving sooner than this is counted down in seconds. */
         const val SECONDS_FROM = 125.0
+        /** On before it goes, by this much at most: at the stop while people get on, or ahead of its time. */
+        private const val BOARDS_BEFORE_SECONDS = 2 * 60.0
         /** How long a change can be taken back. */
         const val UNDO_SECONDS = 10.0
         /** How long after Go took you for off the bus early a vehicle's pace puts you back on it. */

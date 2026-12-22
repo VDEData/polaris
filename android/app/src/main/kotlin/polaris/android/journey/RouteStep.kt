@@ -37,7 +37,7 @@ internal data class RouteStep(
     /** When you can be at the ride's stop at the soonest. */
     val ready: Instant = departure,
     /** What each other departure would do to when you get there, in minutes. */
-    val differences: Map<String, Int> = emptyMap(),
+    val differences: Map<String, Int>? = null,
     val platform: String? = null,
     val status: RideStatus? = null,
     /** The bus it's going for, on the road. */
@@ -94,7 +94,7 @@ internal data class RouteStep(
                 val bus = planner.bus(service, leg, now)
                 step.copy(
                     board = board, ready = ready, bus = bus,
-                    differences = trip?.differences(leg) ?: plan?.differences?.get(leg.id).orEmpty(),
+                    differences = if (trip != null) trip.differences(leg) else plan?.differences?.get(leg.id),
                     platform = if (trip != null) trip.platform(leg) else service?.platform ?: leg.platform,
                     isAboard = trip != null && trip.legIndex == index && trip.boarded,
                     status = RideStatus.make(

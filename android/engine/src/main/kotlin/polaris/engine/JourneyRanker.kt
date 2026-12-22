@@ -274,12 +274,16 @@ object JourneyRanker {
      * @param keeping the lines (`routeSignature`) of the route that led the last search for this
      *   trip. It keeps the lead while it's within `keepLeadWithin` of the best and every route it
      *   stays above still reads honestly beside it.
+     * @param asOf when the trip starts from: the time asked for, or the search. A planner can answer
+     *   with a trip that set off minutes before it. Its card leads with the route's next one, so that
+     *   is what it's ranked by, and a route with no other goes below every one still to catch.
      */
     fun rank(
         journeys: List<Journey>, arriveBy: Boolean, sort: SortOrder = SortOrder.best, filter: RouteFilter = RouteFilter(),
-        keeping: String? = null,
+        keeping: String? = null, asOf: Instant? = null,
     ): Ranked {
         val allowed = journeys.filter(filter::allows)
+        val gone = missed(allowed, asOf)
         val hidden = (journeys.map { it.routeSignature }.toSet() - allowed.map { it.routeSignature }.toSet()).size
 
         val cost = { journey: Journey -> score(journey, arriveBy, sort) }
@@ -287,6 +291,7 @@ object JourneyRanker {
             when {
                 // A route that isn't running goes after every one that is.
                 a.isBlocked != b.isBlocked -> !a.isBlocked
+                (a.id in gone) != (b.id in gone) -> b.id in gone
                 cost(a) != cost(b) -> cost(a) < cost(b)
                 a.departure != b.departure -> a.departure > b.departure
                 else -> Text.compare(a.routeSignature, b.routeSignature) < 0
@@ -312,15 +317,15 @@ object JourneyRanker {
         // stays under "more", as does anything not running.
         val orders = if (sort == SortOrder.best) listOf(SortOrder.best) else listOf(SortOrder.best, sort)
         val thresholds = orders.mapNotNull { o ->
-            val lead = options.filter { !it.journey.isBlocked }.minByOrNull { score(it.journey, arriveBy, o) } ?: return@mapNotNull null
+            val lead = options.filter { !it.journey.isBlocked && it.id !in gone }.minByOrNull { score(it.journey, arriveBy, o) } ?: return@mapNotNull null
             o to score(lead.journey, arriveBy, o) + maxOf(10.0, lead.journey.duration / 60 * 0.35)
         }
-        val leader = options.firstOrNull { !it.journey.isBlocked }?.journey
+        val leader = options.firstOrNull { !it.journey.isBlocked && it.id !in gone }?.journey
         val top = mutableListOf<RouteOption>()
         val more = mutableListOf<RouteOption>()
         for (option in options) {
             // Only a route that should work can beat another; one not running never leads.
-            val beaten = options.any { !it.journey.isBlocked && dominates(it.journey, option.journey, arriveBy) }
+            val beaten = options.any { !it.journey.isBlocked && it.id !in gone && dominates(it.journey, option.journey, arriveBy) }
             val close = thresholds.any { (o, limit) -> score(option.journey, arriveBy, o) <= limit } ||
                 (leader?.let { sooner(option.journey, it, arriveBy) } ?: false)
             if (option.journey.isBlocked || beaten || !close) more += option else top += option
@@ -330,7 +335,7 @@ object JourneyRanker {
         // above arrives sooner without a reason the screen can give.
         if (keeping != null) {
             val i = top.indexOfFirst { it.journey.routeSignature == keeping || keeping in it.foldedSignatures }
-            if (i > 0) {
+            if (i > 0 && top[i].id !in gone) {
                 val kept = top[i]
                 if (cost(kept.journey) <= cost(top[0].journey) + keepLeadWithin &&
                     top.subList(0, i).none { mustFollow(kept.journey, it.journey, arriveBy) }
@@ -340,7 +345,19 @@ object JourneyRanker {
                 }
             }
         }
-        return explain(honour(Ranked(top, more, hidden), arriveBy), arriveBy)
+        // One that's gone has no time to be put by: it keeps its place at the end of its list.
+        val (missedTop, stillTop) = top.partition { it.id in gone }
+        val (missedMore, stillMore) = more.partition { it.id in gone }
+        val ranked = explain(honour(Ranked(stillTop, stillMore, hidden), arriveBy), arriveBy)
+        val (blocked, running) = ranked.more.partition { it.journey.isBlocked }
+        return ranked.copy(top = ranked.top + missedTop, more = running + missedMore + blocked)
+    }
+
+    /** The trips that had set off before [asOf], unless that's all there are. */
+    private fun missed(journeys: List<Journey>, asOf: Instant?): Set<String> {
+        if (asOf == null) return emptySet()
+        val gone = journeys.filter { StaleResults.isGone(it, asOf) }
+        return if (journeys.any { !it.isBlocked && !StaleResults.isGone(it, asOf) }) gone.map { it.id }.toSet() else emptySet()
     }
 
     /** [others] and [more] in order, less any within two minutes of [lead] or of one already there. */

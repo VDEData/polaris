@@ -61,6 +61,31 @@ class JourneyRankerTest {
     }
 
     private fun order(ranked: JourneyRanker.Ranked) = ranked.top.map { it.journey.routeSignature }
+
+    /**
+     * TfL answers with trips that set off a few minutes before you asked. Their cards lead with the
+     * route's next one, so that's the time they have to be put in order by.
+     */
+    @Test fun aTripThatHadSetOffBeforeYouAskedDoesntLeadTheList() {
+        val missed = journey(listOf("Victoria", "Jubilee"), leaves = -4.0, arrives = 34.0, walk = 6.0)
+        val next = journey(listOf("Victoria", "Jubilee"), leaves = 27.0, arrives = 52.0, walk = 2.0)
+        val northern = journey(listOf("Northern", "Jubilee"), leaves = 15.0, arrives = 41.0, walk = 5.0)
+        val ranked = JourneyRanker.rank(listOf(missed, next, northern), arriveBy = false, asOf = at(0.0))
+        assertEquals(northern.routeSignature, order(ranked).first())
+        assertEquals(0, ranked.top.first().minutesLater, "against the soonest you can still make")
+        val victoria = (ranked.top + ranked.more).first { it.journey.routeSignature == missed.routeSignature }
+        assertEquals(next.id, victoria.journey.id)
+        assertEquals(missed.id, JourneyRanker.rank(listOf(missed, next, northern), arriveBy = false).top.first().id, "with no time to go by, as before")
+    }
+
+    @Test fun aRouteWithOnlyAMissedTripGoesBelowTheRest() {
+        val missed = journey(listOf("Victoria"), leaves = -4.0, arrives = 24.0, walk = 2.0)
+        val slower = journey(listOf("Northern", "Jubilee"), leaves = 5.0, arrives = 31.0, walk = 5.0)
+        val ranked = JourneyRanker.rank(listOf(missed, slower), arriveBy = false, keeping = missed.routeSignature, asOf = at(0.0))
+        assertEquals(listOf(slower.routeSignature, missed.routeSignature), order(ranked), "still there to open, and it hides nothing")
+        // All of them gone: nothing to put them below.
+        assertEquals(missed.routeSignature, order(JourneyRanker.rank(listOf(missed, slower), arriveBy = false, asOf = at(60.0))).first())
+    }
     private fun rank(journeys: List<Journey>, sort: SortOrder = SortOrder.best, filter: RouteFilter = RouteFilter(), arriveBy: Boolean = false) =
         JourneyRanker.rank(journeys, arriveBy, sort, filter)
 

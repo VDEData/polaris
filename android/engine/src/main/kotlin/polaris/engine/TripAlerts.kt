@@ -71,6 +71,8 @@ object TripAlerts {
         val alerts = mutableListOf<TripAlert>()
         for ((offset, leg) in journey.legs.withIndex()) {
             if (offset < index || !leg.mode.isTransit || log.ended[offset] != null) continue
+            // A ride you aren't on, past what its departures cover: there's no saying when it gets in.
+            if (timeline.steps.getOrNull(offset)?.isEstimate == true && log.boardings[offset] == null) continue
             val getOff = leg.arrival.plusSeconds(-lead(leg.duration))
             if (due("getoff.$offset", getOff, 30.0) && leg.duration >= SHORTEST_RIDE) {
                 alerts += TripAlert("getoff.$offset", getOff, TripAlert.Kind.GetOff(leg.toName, then(timeline, offset, destination)))
