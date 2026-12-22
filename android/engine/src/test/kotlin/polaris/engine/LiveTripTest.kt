@@ -474,6 +474,22 @@ class LiveTripTest {
         assertTrue(trip.differences(second).isNotEmpty())
     }
 
+    /** Past what the later ride's departures cover there's no trip to compare, so it's how long till it leaves. */
+    @Test fun aDepartureWithNoTripToCompareSaysWhenItLeaves() = runTest {
+        val journey = Go.bakerloo
+        val first = journey.legs[1]
+        val boards = Go.bakerlooBoards(journey)
+        boards.computeIfPresent(journey.legs[3].id) { _, board -> board.copy(departures = board.departures.filter { it.expected <= at("06:59:00") }) }
+        val drive = Drive(this, journey, at("06:36:00"), boards, Go.start)
+        drive.tick("06:36:00")
+        val trip = drive.trip
+        val shown = DepartureChoices.make(trip.board(first), first, assertNotNull(trip.ready(first)), trip.now, trip.differences(first), room = 5).choices.associateBy { it.departure.id }
+        assertEquals(DepartureChoices.Caption.Change(4), shown["Bakerloo-06:44:00"]?.caption)
+        val far = assertNotNull(shown["Bakerloo-06:48:00"])
+        assertEquals(DepartureChoices.Caption.In(12), far.caption)
+        assertTrue(far.isWait)
+    }
+
     // Already aboard
 
     private fun busJourney(t0: Instant) = Go.busJourney(t0)

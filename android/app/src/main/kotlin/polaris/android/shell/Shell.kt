@@ -80,7 +80,9 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.launch
 import polaris.android.map.CameraFocus
@@ -568,13 +570,20 @@ private fun MapAndSheet(
     }
     // Apart from the watch, so taking another bus marks it at once and asks TfL for nothing.
     LaunchedEffect(content.busMarks) { graph.liveBuses.mark(content.busMarks) }
-    LaunchedEffect(content.frame) { shell.busFrames.framing(content.frame) }
+    LaunchedEffect(content.frame, content.waiting != null) { shell.busFrames.framing(content.frame, isWaiting = content.waiting != null) }
     LaunchedEffect(content.frame, content.holdsBus, content.busMarks?.yours) {
         val frame = content.frame ?: return@LaunchedEffect
         val yours = content.busMarks?.yours?.takeIf { content.holdsBus } ?: return@LaunchedEffect
         if (shell.busFrames.holds(frame, yours)) return@LaunchedEffect
         val bus = graph.liveBuses.rendered.mapNotNull { state -> state.buses.firstOrNull { it.id == yours } }.first()
         shell.busFrames.take(frame, yours, bus.coordinate)
+    }
+    LaunchedEffect(content.frame, content.waiting, content.busMarks?.yours) {
+        val frame = content.frame ?: return@LaunchedEffect
+        val waiting = content.waiting ?: return@LaunchedEffect
+        val yours = content.busMarks?.yours
+        graph.liveBuses.rendered.map { state -> state.buses.firstOrNull { it.id == yours }?.coordinate }.distinctUntilChanged()
+            .collect { shell.busFrames.keep(frame, waiting, it) }
     }
 
     val sheet = rememberSaveable(saver = SheetState.Saver) { SheetState(Rest.Half, Rest.Half) }
@@ -698,7 +707,7 @@ private fun MapAndSheet(
         }
 
         // A bus has its minutes under it.
-        val underBus = if (content.holdsBus) 16.dp else 0.dp
+        val underBus = if (content.holdsBus || content.waiting != null) 16.dp else 0.dp
         PolarisMap(
             drawing = content.drawing,
             others = content.others,

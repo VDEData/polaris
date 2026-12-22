@@ -33,6 +33,8 @@ data class PolarisColors(
     val chosen: Color get() = tint.copy(alpha = if (isNight) 0.22f else 0.14f)
     /** The same behind a row of a list, wide enough to be plain with less. */
     val chosenRow: Color get() = tint.copy(alpha = if (isNight) 0.2f else 0.08f)
+    /** A second action's wash, under words in the tint. */
+    val tonal: Color get() = tint.copy(alpha = if (isNight) 0.22f else 0.12f)
     /** [warning] over [chosen], where the day's own would be too pale to read. */
     val warningOnChosen: Color get() = if (isNight) warning else Color(0xFFA8380B)
     val navy get() = Navy

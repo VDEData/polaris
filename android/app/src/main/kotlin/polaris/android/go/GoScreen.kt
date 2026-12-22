@@ -33,6 +33,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import polaris.android.ui.QuietButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -56,7 +57,10 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.isSpecified
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation3.runtime.NavKey
 import kotlinx.coroutines.delay
@@ -64,6 +68,7 @@ import polaris.android.R
 import polaris.android.app.AppGraph
 import polaris.android.journey.DeparturePicker
 import polaris.android.journey.PickerPlaceholder
+import polaris.android.journey.STACKED
 import polaris.android.journey.RouteStep
 import polaris.android.journey.StatusLine
 import polaris.android.journey.reasonText
@@ -71,9 +76,11 @@ import polaris.android.shell.GoPage
 import polaris.android.shell.Rest
 import polaris.android.shell.LocalScene
 import polaris.android.shell.LocalSheet
+import polaris.android.shell.LocalWindowLayout
 import polaris.android.shell.MapScene
 import polaris.android.shell.SceneEffect
 import polaris.android.shell.SheetPage
+import polaris.android.shell.Waiting
 import polaris.android.shell.framedAgainKey
 import polaris.android.ui.FractalStar
 import polaris.android.ui.HalfDialog
@@ -320,6 +327,12 @@ private fun GoMap(
         val points = trip.leg.path + (trip.nextRide?.path?.take(1) ?: emptyList()) + listOfNotNull(trip.position?.takeIf { p -> trip.leg.path.any { JourneyMap.metres(it, p) < 3_000 } })
         if (points.isEmpty()) drawing.bounds else JourneyMap.Bounds(points.minOf { it.latitude }, points.minOf { it.longitude }, points.maxOf { it.latitude }, points.maxOf { it.longitude })
     }
+    // At the stop for a bus: where you both are, taken once, as the dot moves inside the frame.
+    val isWaiting = trip.isWaiting && !trip.isUpcoming
+    val waiting = remember(journey, index, isWaiting) {
+        trip.leg.path.firstOrNull()?.takeIf { isWaiting && busRide?.id == trip.leg.id }
+            ?.let { stop -> Waiting(stop, trip.position?.takeIf { JourneyMap.metres(it, stop) < 3_000 }) }
+    }
     val busWatch = remember(busRide, otherBuses) { busRide?.let { BusWatch.fromLeg(it, isGoMode = true, extraLines = otherBuses) } }
     val window = framedAgainKey()
     SceneEffect(
@@ -331,11 +344,15 @@ private fun GoMap(
             fitKey = window,
             busWatch = busWatch,
             busMarks = yours?.let { LiveBusStore.Marks(yours = it) },
+            waiting = waiting,
             allowsBusStopLayer = false,
             allowJourneyStopTap = false,
         ),
     )
 }
+
+/** A sign over the map: past this text size it would cover the map it describes, sooner in a short window. */
+internal fun bannerScale(fontScale: Float, height: Dp): Float = minOf(fontScale, if (height.isSpecified && height < 600.dp) 1.3f else 1.6f)
 
 /** The instruction across the top of the map, in the banner navy (iOS's `GuidanceBanner`). */
 @Composable
@@ -352,7 +369,9 @@ private fun Banner(key: NavKey, trip: LiveTrip, words: GoWords, now: Instant) {
     val night = polaris.isNight
     val content: @Composable () -> Unit = {
         val c = polaris
-        Row(
+        val density = LocalDensity.current
+        val isLarge = density.fontScale >= STACKED
+        CompositionLocalProvider(LocalDensity provides Density(density.density, bannerScale(density.fontScale, LocalWindowLayout.current.height))) { Row(
             Modifier.fillMaxWidth()
                 .background(c.banner, MaterialTheme.shapes.extraLarge)
                 .border(0.5.dp, Color.White.copy(alpha = 0.18f), MaterialTheme.shapes.extraLarge)
@@ -373,8 +392,9 @@ private fun Banner(key: NavKey, trip: LiveTrip, words: GoWords, now: Instant) {
                     Symbol(if (trip.isLastLeg) R.drawable.sym_location_on else R.drawable.sym_directions_walk, null, Modifier.size(28.dp), tint = Color.White)
                 }
             }
-            // Every line wraps rather than being cut, so no time or stop is lost at large text; the
-            // sheet's half rest sits below the whole banner.
+            // Lines wrap rather than being cut, so no time or stop is lost; the sheet's half rest sits
+            // below the whole banner. At large text what comes after this step keeps to one line, as
+            // the steps have it whole.
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(primary, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 3, overflow = TextOverflow.Ellipsis)
                 Text(secondary, style = MaterialTheme.typography.titleSmall, color = Color.White)
@@ -385,10 +405,10 @@ private fun Banner(key: NavKey, trip: LiveTrip, words: GoWords, now: Instant) {
                         Text(offer.short, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = c.gold)
                     }
                 } else if (then != null) {
-                    Text(then, style = MaterialTheme.typography.bodyMedium, color = Color.White.copy(alpha = 0.8f))
+                    Text(then, style = MaterialTheme.typography.bodyMedium, color = Color.White.copy(alpha = 0.8f), maxLines = if (isLarge) 1 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
                 }
             }
-        }
+        } }
     }
     DisposableEffect(key, primary, secondary, offer, then, named.id, arrived, night) {
         scene.banner(key, content)

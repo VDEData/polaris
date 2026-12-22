@@ -29,6 +29,11 @@ class ContrastTest {
         }
     }
 
+    /** Go's step button ("I'm on the 73"), on the sheet's paper or a question's card. */
+    @Test fun aSecondActionCanBeRead() = palettes.forEach { (name, c) ->
+        for ((where, ground) in listOf("paper" to c.paper, "surface" to c.surface)) assertReads(c.tint, c.tonal.compositeOver(ground), "$name, $where")
+    }
+
     @Test fun everyRowOfTheFullListCanBeRead() = palettes.forEach { (name, c) ->
         for (state in ChoiceState.entries) for (isLate in listOf(false, true)) {
             val behind = if (state == ChoiceState.yours) c.chosenRow.compositeOver(c.surface) else c.surface
