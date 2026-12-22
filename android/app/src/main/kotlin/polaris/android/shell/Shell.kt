@@ -119,6 +119,7 @@ import polaris.android.alerts.AlertsScreen
 import polaris.android.alerts.LinePickerScreen
 import polaris.android.alerts.StationPickerScreen
 import polaris.android.home.HomeScreen
+import polaris.android.home.canRefreshNearby
 import polaris.android.map.PolarisMap
 import polaris.android.results.ResultsScreen
 import polaris.android.search.PlaceSearchScreen
@@ -945,6 +946,8 @@ private fun SheetPages(
                         onSwitchStop = openBusStop,
                         onFocusCoordinate = onFocusCoordinate,
                         onRefreshNearby = shell::refreshNearby,
+                        nearbyAsking = shell.nearbyLoading.collectAsStateWithLifecycle().value,
+                        nearbyReady = canRefreshNearby(shell),
                     )
                 }
             }

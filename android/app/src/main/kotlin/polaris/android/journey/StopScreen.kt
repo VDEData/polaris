@@ -67,6 +67,7 @@ import polaris.android.shell.SheetPage
 import polaris.android.ui.Clock
 import polaris.android.ui.LinePill
 import polaris.android.ui.SEPARATOR
+import polaris.android.ui.AskAgain
 import polaris.android.ui.Symbol
 import polaris.android.ui.polaris
 import polaris.android.ui.surface
@@ -78,6 +79,7 @@ import polaris.engine.Journey
 import polaris.engine.JourneyMap
 import polaris.engine.LegMode
 import polaris.engine.LiveBusStore
+import polaris.engine.Loadable
 import polaris.engine.RGB
 import polaris.engine.TfLBusStops
 import polaris.engine.TfLBuses
@@ -100,6 +102,9 @@ fun StopScreen(
     onSwitchStop: (BusStop, String?) -> Unit,
     onFocusCoordinate: (Coordinate) -> Unit,
     onRefreshNearby: () -> Unit = {},
+    /** What's near the person is being asked for, and whether asking again would do anything yet. */
+    nearbyAsking: Boolean = false,
+    nearbyReady: Boolean = true,
 ) {
     val c = polaris
     val layout = LocalWindowLayout.current
@@ -125,7 +130,8 @@ fun StopScreen(
     val stopVersion by graph.busStops.version.collectAsStateWithLifecycle()
     val nearbyVersion by graph.departures.version.collectAsStateWithLifecycle()
 
-    val fallbackNearby = remember(nearbyVersion) { graph.departures.nearby?.value.orEmpty() }
+    val nearby = remember(nearbyVersion) { graph.departures.nearby }
+    val fallbackNearby = remember(nearbyVersion) { nearby?.value.orEmpty() }
     val fallbackStops = remember(nearbyVersion) { graph.departures.nearbyBusStops }
     val alternatives = remember(stopVersion, nearbyVersion, stop) {
         graph.busStops.nearbyAlternatives(stop, fallbackNearby, fallbackStops.map { it.stop })
@@ -309,6 +315,15 @@ fun StopScreen(
                         }
                     }
 
+                    usableArrivals.isEmpty() && problem == LiveBusStore.PROBLEM_UNREACHABLE -> item(key = "error") {
+                        Column(Modifier.padding(horizontal = 16.dp).fillMaxWidth().surface(c)) {
+                            AskAgain(
+                                localizedProblem(problem), stringResource(R.string.nearby_try_again), asking = false, ready = true,
+                                askingLabel = stringResource(R.string.bus_stop_finding), onAsk = graph.liveBuses::askAgain,
+                            )
+                        }
+                    }
+
                     usableArrivals.isEmpty() && problem != null -> item(key = "error") {
                         StatusNote(
                             icon = if (problem == LiveBusStore.PROBLEM_RATE_LIMITED) R.drawable.sym_schedule else R.drawable.sym_wifi_off,
@@ -378,7 +393,23 @@ fun StopScreen(
             } else {
                 // Non-London fallback: uses exact per-stop parsed departures (never merges opposing
                 // stands even with blank headsigns), refreshing once all departures have expired.
-                if (activeFallbackDeps.isEmpty()) {
+                if (activeFallbackDeps.isEmpty() && (nearby is Loadable.Failed || nearby == Loadable.Loading || rawFallbackDeps.isNotEmpty())) {
+                    // Not that there are none: the list couldn't be had, is on its way, or has run out.
+                    item(key = "fallback-ask") {
+                        Column(Modifier.padding(horizontal = 16.dp).fillMaxWidth().surface(c)) {
+                            AskAgain(
+                                when (nearby) {
+                                    is Loadable.Failed -> reasonText(nearby.reason)
+                                    Loadable.Loading -> stringResource(R.string.nearby_finding)
+                                    else -> stringResource(R.string.nearby_all_gone)
+                                },
+                                stringResource(if (nearby is Loadable.Failed) R.string.nearby_try_again else R.string.nearby_ask_again),
+                                asking = nearbyAsking || nearby == Loadable.Loading, ready = nearbyReady,
+                                askingLabel = stringResource(R.string.nearby_finding), onAsk = onRefreshNearby,
+                            )
+                        }
+                    }
+                } else if (activeFallbackDeps.isEmpty()) {
                     item(key = "fallback-empty") {
                         StatusNote(
                             icon = R.drawable.sym_directions_bus,
