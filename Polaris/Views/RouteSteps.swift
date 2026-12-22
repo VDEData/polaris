@@ -68,11 +68,17 @@ struct RouteSteps: View {
                                   state: state(index), notices: journey.notices.filter { $0.leg == leg.id })
         step.freeAt = index > 0 ? timed.legs[index - 1].arrival : timed.legs[index].departure
         step.isChange = Self.isInside(leg) && previous != nil && index + 1 < journey.legs.count
+        // Going for an earlier bus than the plan's, the walk to it sets off earlier too.
+        if !leg.mode.isTransit, step.state != .done, let ride = timed.legs[safe: index + 1], ride.mode.isTransit,
+           ride.departure < step.arrival {
+            step.departure = min(step.departure, ride.departure.addingTimeInterval(-leg.duration))
+        }
         guard leg.mode.isTransit else { return step }
         if let trip {
             step.board = trip.board(for: leg)
             step.platform = trip.platform(for: leg) ?? leg.platform
-            step.ready = Reach.forRide(index, of: timed, leaving: query.time, underWay: true).earliest(at: now)
+            step.ready = trip.ready(for: leg) ?? now
+            step.differences = trip.differences(for: leg)
             step.isAboard = trip.legIndex == index && !trip.isWaiting && !trip.missedRide
         } else if let plan {
             step.board = plan.board(leg)

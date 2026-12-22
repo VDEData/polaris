@@ -300,7 +300,11 @@ struct BoardSheet: View {
     }
 
     private func shown(at now: Date) -> Shown {
-        if let trip { return Shown(board: trip.board(for: leg)?.asOf(now)) }
+        if let trip {
+            let differences = trip.differences(for: leg)
+            return Shown(board: trip.board(for: leg)?.asOf(now), ready: trip.ready(for: leg), differences: differences,
+                         arrival: differences.isEmpty ? nil : trip.timeline.arrival)
+        }
         let plan = planner.plan(journey, leaving: time, at: now, comparing: true)
         return Shown(board: plan.board(leg), ready: plan.ready[leg.id], differences: plan.differences[leg.id] ?? [:],
                      arrival: plan.hasPassed || plan.differences[leg.id]?.isEmpty ?? true ? nil : plan.journey.arrival)
@@ -391,6 +395,7 @@ struct BoardSheet: View {
             }
         }
         .scrollIndicators(.hidden)
+        .heldUnderBar()
     }
 
     /// The last couple that have gone, to see what you missed, then everything to come.
@@ -467,9 +472,6 @@ struct BoardPanel: View {
         NavigationStack {
             BoardSheet(leg: leg, journey: journey, time: time)
                 .environment(\.boardIsNarrow, true)
-                // In a panel this small rows showed through a soft-edged title bar: make it solid.
-                .toolbarBackground(Theme.paper, for: .navigationBar)
-                .toolbarBackgroundVisibility(.visible, for: .navigationBar)
                 .toolbar {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button("Close", systemImage: "xmark", role: .close) { paneClose?.run() }

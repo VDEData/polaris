@@ -455,6 +455,7 @@ struct StopSheet: View {
             .padding(.bottom, 30)
         }
         .scrollIndicators(.hidden)
+        .heldUnderBar()
         .navigationTitle(router.detent == Router.low ? stop.name : stop.barTitle)
         .navigationSubtitle(router.detent == Router.low ? lowRestSubtitle : "")
         .lowRestBar()
@@ -975,6 +976,7 @@ struct LineSheet: View {
             .padding(.bottom, 30)
         }
         .scrollIndicators(.hidden)
+        .heldUnderBar()
         // The system's own title, as on every other page, so it sits where theirs do: on the
         // leading side on the Duo's cover, centred elsewhere.
         .navigationTitle(Self.title(line, stopLetter: stopLetter))

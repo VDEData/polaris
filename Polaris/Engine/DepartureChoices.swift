@@ -46,12 +46,12 @@ struct DepartureChoices: Equatable, Sendable {
         start = max(0, min(start, open.count - room))
         let shown = open[start..<min(open.count, start + room)]
         return DepartureChoices(choices: shown.map { departure in
-            choice(departure, on: board, for: ride, ready: ready, now: now, difference: differences[departure.id])
+            choice(departure, on: board, for: ride, ready: ready, now: now, difference: differences[departure.id], isWholeRoute: !differences.isEmpty)
         }, more: open.count - shown.count)
     }
 
     private static func choice(_ departure: Departure, on board: DepartureBoard, for ride: Leg, ready: Date, now: Date,
-                               difference: TimeInterval?) -> Choice {
+                               difference: TimeInterval?, isWholeRoute: Bool) -> Choice {
         let yours = departure.id == board.plannedID
         let tooSoon = !yours && departure.isTooSoon(for: ride, ready: ready)
         let caption: String = if departure.notRunning != nil {
@@ -64,6 +64,9 @@ struct DepartureChoices: Equatable, Sendable {
             wait(until: departure.expected, now: now)
         } else if tooSoon {
             "too soon"
+        } else if isWholeRoute, difference == nil {
+            // Past what the later rides' boards cover: when it leaves, not a comparison of another kind.
+            wait(until: departure.expected, now: now)
         } else {
             change(difference ?? board.shownDifference(departure) ?? departure.expected.timeIntervalSince(ride.departure))
         }

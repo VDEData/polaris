@@ -434,6 +434,46 @@ struct LiveTripTests {
         #expect(trip.activityState().countdownTo == Self.at("06:43:00"))
     }
 
+    /// The times beside yours say what each does to the whole trip, as the card's advice does and as
+    /// the route's page did before Go: not just when it reaches the change.
+    @MainActor @Test func theOtherDeparturesAreComparedOverTheWholeTrip() throws {
+        let journey = Self.bakerloo
+        let drive = Drive(journey, at: Self.at("06:36:00"), boards: Self.bakerlooBoards(journey), fix: Self.start)
+        let trip = drive.trip!
+        drive.tick("06:36:00")
+        let first = trip.differences(for: journey.legs[1])
+        // Three minutes later at Baker Street misses the 06:55 Jubilee, and the next is four after it.
+        #expect(first["Bakerloo-06:44:00"] == TimeInterval(4 * 60))
+        #expect(first["Bakerloo-06:48:00"] == TimeInterval(8 * 60))
+        let missed = try #require(trip.ifMissed)
+        #expect(missed.next.id == "Bakerloo-06:44:00")
+        #expect(missed.cost == 4)
+        // Yours isn't compared with itself, and one that has gone isn't offered.
+        #expect(first["Bakerloo-06:41:00"] == nil && first["Bakerloo-06:22:00"] == nil)
+        // The train after the change too.
+        #expect(trip.differences(for: journey.legs[3])["Jubilee-06:59:00"] == TimeInterval(4 * 60))
+        #expect(trip.ready(for: journey.legs[3]) == Self.at("06:52:00"))
+
+        // You set off at 06:36, not 06:34, with five minutes to walk; early, it's by what's left too.
+        #expect(try #require(trip.ready(for: journey.legs[1])) <= Self.at("06:41:00"))
+        let sooner = Drive(journey, at: Self.at("06:28:00"), boards: Self.bakerlooBoards(journey), fix: Self.start)
+        let early = sooner.trip!
+        sooner.tick("06:28:00")
+        #expect(try #require(early.ready(for: journey.legs[1])) <= Self.at("06:33:00"))
+        #expect(early.differences(for: journey.legs[1])["Bakerloo-06:34:00"] != nil)
+
+        // Taking one moves the comparison to it.
+        trip.pick(try #require(trip.board(for: journey.legs[1])?.departures.first { $0.id == "Bakerloo-06:44:00" }), for: journey.legs[1])
+        #expect(trip.eta == Self.at("07:24:00"))
+        #expect(trip.differences(for: journey.legs[1])["Bakerloo-06:41:00"] == TimeInterval(-4 * 60))
+
+        // On it, there's nothing left to choose.
+        drive.tick("06:44:10", at: Self.paddington)
+        trip.take(.boarded(journey.legs[1]))
+        #expect(trip.differences(for: journey.legs[1]).isEmpty)
+        #expect(!trip.differences(for: journey.legs[3]).isEmpty)
+    }
+
     /// Off later than the train you're on said (held outside the station): the change and
     /// everything after move to the next Jubilee you can make.
     @MainActor @Test func gettingOffLateMovesTheRestOn() {

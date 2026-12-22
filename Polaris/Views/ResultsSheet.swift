@@ -81,6 +81,7 @@ struct ResultsSheet: View {
             .animation(.snappy, value: ranked)
         }
         .scrollIndicators(.hidden)
+        .heldUnderBar()
         .navigationTitle("Routes")
         .lowRestBar()
         .navigationBarTitleDisplayMode(.inline)

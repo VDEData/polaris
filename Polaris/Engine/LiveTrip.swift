@@ -455,6 +455,51 @@ final class LiveTrip {
         return buses.board(for: ride, timetable: timetable, pick: pick, at: now) ?? timetable?.going(for: pick)
     }
 
+    /// When you can be at the stop of a ride still ahead, at the soonest.
+    func ready(for ride: Leg) -> Date? {
+        guard let index = journey.legs.firstIndex(where: { $0.id == ride.id }), index >= legIndex else { return nil }
+        let planned = Reach.forRide(index, of: timeline.journey, leaving: query.time, underWay: true).earliest(at: now)
+        // On the walk there: by the walking that's left, as you may have set off before the plan did.
+        guard index == legIndex + 1, !leg.mode.isTransit else { return planned }
+        return min(planned, now.addingTimeInterval(timedWith.walkLeft ?? leg.duration))
+    }
+
+    /// What `differences(for:)` was worked out from.
+    private struct Compared: Equatable {
+        var timeline: TripTimeline
+        var boards: [DepartureBoard?]
+        var leg: Int
+        var minute: Int
+    }
+    @ObservationIgnored private var compared: [UUID: (from: Compared, differences: [String: TimeInterval])] = [:]
+
+    /// What taking each other departure of a ride still ahead would do to when you get there, through
+    /// every change after it, as on the route's page before Go. By departure; one whose later rides
+    /// are past what their boards cover is left out.
+    func differences(for ride: Leg) -> [String: TimeInterval] {
+        guard let index = journey.legs.firstIndex(where: { $0.id == ride.id }), index >= legIndex, !(index == legIndex && boarded),
+              let yours = timeline.steps[safe: index]?.service?.id else { return [:] }
+        let boards = journey.legs.map { $0.mode.isTransit ? rawBoard(for: $0) : nil }
+        let from = Compared(timeline: timeline, boards: boards, leg: legIndex, minute: JourneyRanker.minute(now))
+        if let known = compared[ride.id], known.from == from { return known.differences }
+        let ready = ready(for: ride) ?? now
+        let open = boards[index]?.departures.filter {
+            !$0.isCancelled && $0.id != yours && $0.expected >= ready.addingTimeInterval($0.extraWalk(from: ride) - PlannedTrip.hurry)
+        } ?? []
+        let differences: [String: TimeInterval] = open.prefix(24).reduce(into: [:]) { found, departure in
+            let other = timed(liveArrival: timedWith.liveArrival, walkLeft: timedWith.walkLeft, insisting: ride.id) { leg in
+                guard let at = journey.legs.firstIndex(where: { $0.id == leg.id }) else { return nil }
+                var board = boards[at]
+                if at == index { board?.plannedID = departure.id }
+                return board
+            }
+            guard !other.steps.contains(where: \.isEstimate) else { return }
+            found[departure.id] = DepartureBoard.shown(other.arrival, after: timeline.arrival)
+        }
+        compared[ride.id] = (from, differences)
+        return differences
+    }
+
     /// Takes another departure for a ride still to come, as you do on the route's page before Go.
     func pick(_ departure: Departure, for ride: Leg) {
         guard journey.legs.contains(where: { $0.id == ride.id }), !(leg.id == ride.id && boarded) else { return }
@@ -1477,13 +1522,23 @@ final class LiveTrip {
         var walkLeft: TimeInterval?
         if !leg.mode.isTransit, let progress = walkProgress { walkLeft = progress.remaining / pace }
         let live = boarded ? yourBus.flatMap(buses.arrival(of:)) : nil
-        let insisted = Set(picks.filter(\.value.byYou).keys)
-        let make = { [self] (arrival: Date?) in
-            TripTimeline.make(journey, log: log, current: legIndex, now: now,
-                              liveArrival: arrival, walkLeft: walkLeft, insisted: insisted) { rawBoard(for: $0) }
+        timedWith = (live, walkLeft)
+        timeline = timed(liveArrival: live, walkLeft: walkLeft) { rawBoard(for: $0) }
+        if live == nil, let late = arrivalWhenBehind() {
+            timedWith.liveArrival = late
+            timeline = timed(liveArrival: late, walkLeft: walkLeft) { rawBoard(for: $0) }
         }
-        timeline = make(live)
-        if live == nil, let late = arrivalWhenBehind() { timeline = make(late) }
+    }
+
+    /// The operator's (or our own) arrival for the ride you're on and the walking left, as last timed.
+    @ObservationIgnored private var timedWith: (liveArrival: Date?, walkLeft: TimeInterval?) = (nil, nil)
+
+    private func timed(liveArrival: Date?, walkLeft: TimeInterval?, insisting ride: UUID? = nil,
+                       board: (Leg) -> DepartureBoard?) -> TripTimeline {
+        var insisted = Set(picks.filter(\.value.byYou).keys)
+        if let ride { insisted.insert(ride) }
+        return TripTimeline.make(journey, log: log, current: legIndex, now: now,
+                                 liveArrival: liveArrival, walkLeft: walkLeft, insisted: insisted, board: board)
     }
 
     /// Past this much later than it was due, a ride is clearly behind.

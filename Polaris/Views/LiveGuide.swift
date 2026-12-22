@@ -129,7 +129,8 @@ struct LiveGuide: View {
         let card = trip.card
         let cardIsUrgent = card?.urgent == true || card?.asks == true
         VStack(alignment: .leading, spacing: 14) {
-            LiveGuideHeader(trip: trip, onSettings: onSettings, onEnd: onEnd)
+            // Held above the scrolling page otherwise.
+            if typeSize.isAccessibilitySize { LiveGuideHeader(trip: trip, onSettings: onSettings, onEnd: onEnd) }
 
             // When the sheet is dragged to full height, the floating map banner hides behind it:
             // keep a compact one-row summary of the current instruction right under the header.

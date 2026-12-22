@@ -48,13 +48,26 @@ struct JourneySheet: View {
         let plan = trip == nil ? planner.plan(journey, leaving: query.time, at: now, comparing: true) : nil
         let notRunning = trip == nil ? Self.notRunning(journey, boards: boards, now: now) : nil
         return VStack(spacing: 0) {
-            // When to leave and Go stay put over the route, not on top of it: the sheet is glass, and
-            // the lines' colours smeared through a bar as they passed under. At the largest sizes
-            // they'd take the whole sheet, so they scroll with it.
-            if let plan, !typeSize.isAccessibilitySize {
-                RouteHeader(plan: plan, notRunning: notRunning, now: now, onGo: start)
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 8)
+            // The bar, when to leave and Go stay put over the route, not on top of it: the sheet is
+            // glass, and the lines' colours smeared through as they passed under. At the largest
+            // sizes when to leave and Go would take the whole sheet, so they scroll with it. Go has no
+            // navigation bar: when you'll arrive and End sit under the grabber, and stay there.
+            if let trip {
+                if typeSize.isAccessibilitySize {
+                    Color.clear.frame(height: 14)
+                } else {
+                    LiveGuideHeader(trip: trip, onSettings: { showSettings = true }, onEnd: end)
+                        .padding(.horizontal, 16)
+                        .padding(.top, 14)
+                        .padding(.bottom, 10)
+                }
+                Divider()
+            } else if let plan {
+                if !typeSize.isAccessibilitySize {
+                    RouteHeader(plan: plan, notRunning: notRunning, now: now, onGo: start)
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 8)
+                }
                 Divider()
             }
             ScrollView {
@@ -70,8 +83,7 @@ struct JourneySheet: View {
                     if trip == nil { RouteFoot(journey: journey, query: query) }
                 }
                 .padding(.horizontal, 16)
-                // Go has no navigation bar: its own top row sits under the grabber.
-                .padding(.top, trip != nil ? 14 : 6)
+                .padding(.top, trip != nil ? 12 : 6)
                 .padding(.bottom, 30)
                 .animation(.snappy, value: usesColumn)
             }
