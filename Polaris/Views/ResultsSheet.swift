@@ -455,7 +455,7 @@ struct ResultsSheet: View {
                 })
                 .accessibilityElement()
                 .accessibilityLabel("Looking for routes")
-            } else if !missed.isEmpty, !model.alreadyThere {
+            } else if !missed.isEmpty, !model.alreadyThere, !(journeys.isEmpty && SearchWords.nothing(model.statuses) == .offline) {
                 SourcesButton(statuses: model.statuses, estimate: model.appleEstimate) {
                     Image(systemName: "exclamationmark.circle")
                         .font(.body.weight(.medium))
@@ -624,33 +624,45 @@ struct ResultsSheet: View {
     }
 
     /// Nothing to show, and why: no signal, no planner answering, a trip nobody serves, or only
-    /// routes through a part of the network that's shut.
+    /// routes through a part of the network that's shut. Short enough that its buttons show with
+    /// the sheet at half height.
     private func emptyState(_ nothing: SearchWords.Nothing) -> some View {
-        ContentUnavailableView {
-            Label(nothing.title, systemImage: nothing.symbol)
-        } description: {
-            Text(nothing.advice)
-        } actions: {
-            HStack(spacing: 10) {
-                Button("Try again", systemImage: "arrow.clockwise") {
-                    Task { await search(again: true) }
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(Theme.tint)
-                // Another app has no more signal than this one.
-                if nothing != .offline {
-                    Menu {
-                        ForEach(OpenIn.allCases) { app in
-                            Button(app.name, systemImage: app.symbol) { app.open(query) }
-                        }
-                    } label: {
-                        Label("Other app", systemImage: "arrow.up.forward.app")
-                    }
-                    .buttonStyle(.bordered)
-                }
+        VStack(spacing: 14) {
+            VStack(spacing: 4) {
+                Label(nothing.title, systemImage: nothing.symbol).font(.headline)
+                Text(nothing.advice).font(.subheadline).foregroundStyle(.secondary)
+            }
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityElement(children: .combine)
+            // Side by side while they fit; one above the other in large text.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) { emptyActions(nothing) }
+                VStack(spacing: 10) { emptyActions(nothing) }
             }
         }
-        .padding(.top, 8)
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 12)
+        .padding(.top, 12)
+    }
+
+    @ViewBuilder private func emptyActions(_ nothing: SearchWords.Nothing) -> some View {
+        Button { Task { await search(again: true) } } label: {
+            Label("Try again", systemImage: "arrow.clockwise").frame(minHeight: 30)
+        }
+        .buttonStyle(.borderedProminent)
+        .tint(Theme.tint)
+        // Another app has no more signal than this one.
+        if nothing != .offline {
+            Menu {
+                ForEach(OpenIn.allCases) { app in
+                    Button(app.name, systemImage: app.symbol) { app.open(query) }
+                }
+            } label: {
+                Label("Other app", systemImage: "arrow.up.forward.app").frame(minHeight: 30)
+            }
+            .buttonStyle(.bordered)
+        }
     }
 
     /// From and to are the same place: nothing to plan.
