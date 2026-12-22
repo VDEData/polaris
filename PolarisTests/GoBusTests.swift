@@ -416,6 +416,10 @@ struct GoBusTests {
         drive.trip.pick(try #require(board.departures.first { $0.id == "tfl-Z" }), for: ride)
         #expect(drive.trip.nextRideDeparture == Self.after(200))
         #expect(drive.trip.card?.detail?.contains("Run and") != true)
+        // You know a walk won't do: it says run, until a run wouldn't do either.
+        #expect(drive.trip.card?.title.hasPrefix("Run for the \(Self.after(200).clock) 25") == true, "\(drive.trip.card?.title ?? "nothing")")
+        Self.tick(drive, 150, at: T.a)
+        #expect(drive.trip.card?.title.hasPrefix("At this pace you'll miss the \(Self.after(200).clock) 25") == true, "\(drive.trip.card?.title ?? "nothing")")
     }
 
     /// Stood at the stop as it went by without stopping: iOS sends nothing while the phone is still,

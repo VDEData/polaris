@@ -476,14 +476,23 @@ final class LiveTrip {
         let planned = Reach.forRide(index, of: timeline.journey, leaving: query.time, underWay: true).earliest(at: now)
         // On the walk there: by the walking that's left, as you may have set off before the plan did.
         guard index == legIndex + 1, !leg.mode.isTransit else { return planned }
-        return min(planned, now.addingTimeInterval(timedWith.walkLeft ?? leg.duration))
+        let ready = min(planned, now.addingTimeInterval(timedWith.walkLeft ?? leg.duration))
+        return straightThere.map { max(ready, now.addingTimeInterval($0 / pace)) } ?? ready
+    }
+
+    /// With no path drawn for this walk to measure along, how far off its end is in a straight line:
+    /// the least there is left to do.
+    private var straightThere: Double? {
+        guard walkProgress == nil, let position = trustedPosition else { return nil }
+        return leg.end.map(position.distance(to:))
     }
 
     /// How much sooner than `ready` a run would have you at the stop you're walking to. Less when
     /// you're going at more than a walk already.
     func run(to ride: Leg) -> TimeInterval {
         guard let index = journey.legs.firstIndex(where: { $0.id == ride.id }), index == legIndex + 1, !leg.mode.isTransit else { return 0 }
-        guard let left = timedWith.walkLeft, let remaining = walkProgress?.remaining else { return PlannedTrip.run(leg.duration) }
+        guard let remaining = walkProgress?.remaining ?? straightThere else { return PlannedTrip.run(leg.duration) }
+        let left = timedWith.walkLeft ?? remaining / pace
         return min(max(0, left - remaining / (2 * Connection.walkingSpeed)), PlannedTrip.longestRun)
     }
 

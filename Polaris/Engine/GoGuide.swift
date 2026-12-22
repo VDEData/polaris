@@ -609,6 +609,11 @@ extension LiveTrip {
             return GoCard(title: "Tight: walk briskly for the \(departure.clock) \(line)\(platform)", detail: missAdvice(ride: ride),
                           symbol: "figure.walk.motion", tone: .warning)
         case .missing:
+            // Still offered, and marked as a run, above and on the map.
+            if let ready = ready(for: ride), BusReach(ready: ready, run: run(to: ride), now: now).canCatch(due: departure) {
+                return GoCard(title: "Run for the \(departure.clock) \(line)\(platform)", detail: missAdvice(ride: ride),
+                              symbol: "figure.run", tone: .warning)
+            }
             return GoCard(title: "At this pace you'll miss the \(departure.clock) \(line)\(platform)", detail: missAdvice(ride: ride),
                           symbol: "exclamationmark.triangle.fill", tone: .warning)
         }
