@@ -106,6 +106,7 @@ struct DepartureChoices: Equatable, Sendable {
 /// time, or why it isn't the one you chose.
 enum RideStatus: Equatable, Sendable {
     case live(String)
+    case onTime
     case late(String)
     case warning(String)
     case quiet(String)
@@ -151,7 +152,7 @@ enum RideStatus: Equatable, Sendable {
         case .live where !service.isTracked && service.mode == .bus && service.expected < now.addingTimeInterval(DepartureBoard.liveCover),
              .noBuses where service.expected < now.addingTimeInterval(DepartureBoard.liveCover):
             return .quiet("Timetable only, no live bus yet")
-        default: return service.isRealtime && !service.isTracked && service.mode != .bus ? .live("On time") : nil
+        default: return service.isRealtime && !service.isTracked && service.mode != .bus ? .onTime : nil
         }
     }
 }

@@ -152,7 +152,7 @@ struct PlannedTrip: Equatable, Sendable {
         for (index, leg) in plan.legs.enumerated() where comparing && !passed && leg.mode.isTransit {
             guard let known = boards[leg.id], let ready = atStop[leg.id] else { continue }
             let open = known.departures.filter { !$0.isCancelled && $0.id != known.plannedID && $0.expected >= ready.addingTimeInterval($0.extraWalk(from: leg) - hurry) }
-            differences[leg.id] = open.prefix(12).reduce(into: [:]) { found, departure in
+            differences[leg.id] = open.prefix(24).reduce(into: [:]) { found, departure in
                 var all = asked
                 all[leg.id]?.plannedID = departure.id
                 let start = plan.leaving(for: index == first ? departure : chosen, at: first, walk: walkLeft, now: now)

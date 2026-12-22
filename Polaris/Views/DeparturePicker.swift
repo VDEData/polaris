@@ -19,12 +19,14 @@ struct DeparturePicker: View {
     @State private var width: CGFloat = 320
     @Namespace private var namespace
 
-    /// How many times fit beside "All" with their words whole. None are cut: fewer show instead.
+    /// How many times fit beside the button for them all with their words whole. None are cut: fewer show instead.
     static func room(width: CGFloat, segment: CGFloat) -> Int {
-        max(1, min(6, Int((width - 2 * inset) / segment) - 1))
+        max(1, min(6, Int((width - 2 * inset - more) / segment)))
     }
 
     static let inset: CGFloat = 3
+    /// The button for them all.
+    static let more: CGFloat = 44
 
     var body: some View {
         if typeSize.isAccessibilitySize {
@@ -33,6 +35,9 @@ struct DeparturePicker: View {
             control
         }
     }
+
+    /// Second to the times, and still read at a glance on the control's own grey.
+    private static let quiet = Theme.ink.opacity(0.7)
 
     // MARK: One control
 
@@ -43,11 +48,14 @@ struct DeparturePicker: View {
             ForEach(shown.choices) { choice in
                 button(choice, mixed: mixed)
             }
+            // A door, not another time.
+            Capsule().fill(Theme.hairline).frame(width: 1, height: 22)
             Button(action: onAll) {
                 Image(systemName: "ellipsis")
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: segment, maxHeight: .infinity)
+                    .foregroundStyle(Self.quiet)
+                    .frame(width: Self.more - 1)
+                    .frame(maxHeight: .infinity)
                     .contentShape(.rect)
             }
             .buttonStyle(.plain)
@@ -70,20 +78,23 @@ struct DeparturePicker: View {
                 if mixed {
                     Text(choice.line ?? LinePill.shortName(ride.line ?? ""))
                         .font(.caption2.weight(.bold))
-                        .foregroundStyle(choice.isYours ? AnyShapeStyle(Theme.ink) : AnyShapeStyle(.secondary))
+                        .foregroundStyle(choice.isYours ? Theme.ink : Self.quiet)
                 }
                 Text(choice.departure.expected.clock)
                     .font(.subheadline.weight(choice.isYours ? .bold : .medium))
                     .monospacedDigit()
                     .strikethrough(choice.isOff)
                     .foregroundStyle(choice.isOff || choice.departure.isLate ? Theme.warning : Theme.ink)
-                HStack(spacing: 2) {
-                    if choice.departure.isRealtime, !choice.isOff, !choice.isTooSoon { LiveDot().imageScale(.small) }
-                    Text(choice.caption)
-                }
-                .font(.caption2.weight(choice.isYours ? .semibold : .regular))
-                .monospacedDigit()
-                .foregroundStyle(choice.isYours ? AnyShapeStyle(Theme.ink) : AnyShapeStyle(.secondary))
+                    // On the time it's true of, and hung off it so the times stay in line.
+                    .overlay(alignment: .topTrailing) {
+                        if choice.departure.isRealtime, !choice.isOff, !choice.isTooSoon {
+                            LiveDot().imageScale(.small).fixedSize().offset(x: 9, y: -2)
+                        }
+                    }
+                Text(choice.caption)
+                    .font(.caption2.weight(choice.isYours ? .semibold : .medium))
+                    .monospacedDigit()
+                    .foregroundStyle(choice.isYours ? Theme.ink : Self.quiet)
             }
             .lineLimit(1)
             .minimumScaleFactor(0.8)

@@ -65,7 +65,7 @@ struct RouteHeader: View {
             Label("Go", systemImage: "location.north.fill")
                 .font(.headline)
                 .padding(.horizontal, 10)
-                .frame(maxWidth: fills ? .infinity : nil, minHeight: 36)
+                .frame(maxWidth: fills ? .infinity : nil, minHeight: 32)
         }
         .buttonStyle(.glassProminent)
         .tint(Theme.tint)
@@ -78,14 +78,42 @@ struct RouteFoot: View {
     var journey: Journey
     var query: JourneyQuery
     @State private var showSources = false
-    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        VStack(spacing: 0) {
+        VStack(alignment: .leading, spacing: 6) {
+            Menu {
+                ForEach(OpenIn.allCases) { app in
+                    Button(app.name, systemImage: app.symbol) { app.open(query) }
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    Text("Open in another app").foregroundStyle(Theme.ink)
+                    Spacer(minLength: 0)
+                    Image(systemName: "arrow.up.forward.app").foregroundStyle(Theme.tint)
+                }
+                .font(.subheadline)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                .frame(minHeight: 48)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .surface()
             Button {
                 withAnimation(.snappy) { showSources.toggle() }
             } label: {
-                row("Found by", value: journey.providers.map(\.name).formatted(.list(type: .and)), symbol: "chevron.down", turned: showSources)
+                HStack(spacing: 5) {
+                    Text("Found by \(journey.providers.map(\.name).formatted(.list(type: .and)))")
+                        .multilineTextAlignment(.leading)
+                    Image(systemName: "chevron.down")
+                        .font(.caption2.weight(.semibold))
+                        .rotationEffect(.degrees(showSources ? 180 : 0))
+                }
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 16)
+                .frame(minHeight: 44)
+                .contentShape(.rect)
             }
             .buttonStyle(.plain)
             .accessibilityHint(showSources ? "Hides how each found it" : "Shows how each found it")
@@ -93,7 +121,7 @@ struct RouteFoot: View {
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(journey.providers, id: \.self) { provider in
                         VStack(alignment: .leading, spacing: 1) {
-                            Text(provider.name).font(.subheadline.weight(.medium))
+                            Text(provider.name).font(.footnote.weight(.medium))
                             Text(journey.sources.filter { $0.provider == provider }.map(\.variant).joined(separator: ", "))
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
@@ -102,39 +130,7 @@ struct RouteFoot: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 16)
-                .padding(.bottom, 12)
             }
-            Divider().padding(.leading, 16)
-            Menu {
-                ForEach(OpenIn.allCases) { app in
-                    Button(app.name, systemImage: app.symbol) { app.open(query) }
-                }
-            } label: {
-                row("Open in another app", value: nil, symbol: "chevron.up.chevron.down", turned: false)
-            }
-            .buttonStyle(.plain)
         }
-        .surface()
-    }
-
-    private func row(_ title: String, value: String?, symbol: String, turned: Bool) -> some View {
-        let words = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2)) : AnyLayout(HStackLayout(spacing: 8))
-        return HStack(spacing: 8) {
-            words {
-                Text(title).foregroundStyle(Theme.ink)
-                if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
-                if let value { Text(value).foregroundStyle(.secondary) }
-            }
-            if typeSize.isAccessibilitySize { Spacer(minLength: 0) }
-            Image(systemName: symbol)
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(.tertiary)
-                .rotationEffect(.degrees(turned ? 180 : 0))
-        }
-        .font(.subheadline)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
-        .frame(minHeight: 48)
-        .contentShape(.rect)
     }
 }

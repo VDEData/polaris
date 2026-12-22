@@ -56,7 +56,7 @@ struct JourneySheet: View {
                 }
                 RouteSteps(query: query, journey: trip?.journey ?? journey, plan: plan, trip: trip, now: now, boardLeg: $boardLeg,
                            notRunningShown: notRunning != nil)
-                    .padding(.top, trip == nil && !typeSize.isAccessibilitySize ? 6 : 0)
+                    .padding(.top, trip == nil && !typeSize.isAccessibilitySize ? 2 : 0)
                 if trip == nil { RouteFoot(journey: journey, query: query) }
             }
             .padding(.horizontal, 16)
@@ -71,9 +71,11 @@ struct JourneySheet: View {
             if let plan, !typeSize.isAccessibilitySize {
                 RouteHeader(plan: plan, notRunning: notRunning, now: now, onGo: start)
                     .padding(.horizontal, 16)
-                    .padding(.bottom, 12)
+                    .padding(.bottom, 8)
             }
         }
+        // A line under it, not rows showing through as they pass.
+        .scrollEdgeEffectStyle(trip == nil ? .hard : .automatic, for: .top)
         .refreshable { await planner.refresh(journey, appKey: settings.tflKey) }
         .onChange(of: plan?.picks, initial: true) { if let plan { planner.settle(plan) } }
         .onChange(of: plan?.lost, initial: true) { if let plan { planner.settle(plan) } }

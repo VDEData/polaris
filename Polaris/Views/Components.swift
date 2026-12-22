@@ -52,6 +52,8 @@ struct AltLinePill: View {
     var line: String
     var color: RGB?
     var compact = false
+    /// Beside the one you're going for: a line that would do as well, not faded as if it weren't running.
+    var outlined = false
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
@@ -59,12 +61,14 @@ struct AltLinePill: View {
         Text(LinePill.shortName(line))
             .lineLimit(1)
             .font((compact ? Font.caption : .footnote).weight(.semibold))
-            .foregroundStyle(luminance < 0.6 ? Color.white : Color.black)
+            .foregroundStyle(outlined ? Theme.ink : luminance < 0.6 ? Color.white : Color.black)
             .padding(.horizontal, compact ? 5 : 6)
             .frame(minHeight: compact ? 20 : 24)
-            .background(color.map(Color.init) ?? .gray, in: .rect(cornerRadius: 6))
+            .background(outlined ? .clear : color.map(Color.init) ?? .gray, in: .rect(cornerRadius: 6))
             .overlay {
-                if colorScheme == .dark ? luminance < 0.2 : luminance > 0.7 {
+                if outlined {
+                    RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.line(color), lineWidth: 1.5)
+                } else if colorScheme == .dark ? luminance < 0.2 : luminance > 0.7 {
                     RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.hairline, lineWidth: 0.5)
                 }
             }
