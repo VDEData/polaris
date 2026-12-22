@@ -73,7 +73,8 @@ class TfLProvider(private val http: HTTP, val appKey: String? = null) : JourneyP
             val mode = base.refined(rawLine, null)
             val line = if (mode.isTransit) rawLine else null
             val path = l.path?.lineString?.let { runCatching { HTTP.json.decodeFromString<List<List<Double>>>(it) }.getOrNull() } ?: emptyList()
-            val coords = path.mapNotNull { if (it.size == 2) Coordinate(it[0], it[1]) else null }
+            val drawn = path.mapNotNull { if (it.size == 2) Coordinate(it[0], it[1]) else null }
+            val coords = if (mode == LegMode.bus) reaching(drawn, l.departurePoint?.coordinate, l.arrivalPoint?.coordinate) else drawn
             // TfL lists every bus that does this ride: the first is the plan, the rest will do as well.
             val others = if (mode != LegMode.bus) emptyList() else (l.routeOptions ?: emptyList()).drop(1).mapNotNull { other ->
                 val name = other.name?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
@@ -100,6 +101,20 @@ class TfLProvider(private val http: HTTP, val appKey: String? = null) : JourneyP
                 intermediateStops = if (mode.isTransit) (l.path?.stopPoints ?: emptyList()).mapNotNull { p -> p.name?.let(::cleanName) }.dropLast(1) else emptyList(),
                 reports = if (mode.isTransit) reports(l, line ?: mode.label) else emptyList(),
             ).withAlternatives(others)
+        }
+
+        /**
+         * A bus's line run on to its stops. TfL's can begin or end some way along the road (50 m at
+         * King's Cross), and where you board and get off is read from its ends. One that passes its
+         * stop is left.
+         */
+        internal fun reaching(path: List<Coordinate>, from: Coordinate?, to: Coordinate?): List<Coordinate> {
+            if (path.size < 2) return path
+            fun fallsShort(end: Coordinate, stop: Coordinate): Boolean {
+                val gap = end.distance(stop)
+                return gap in 15.0..200.0 && path.all { it.distance(stop) >= gap }
+            }
+            return listOfNotNull(from?.takeIf { fallsShort(path.first(), it) }) + path + listOfNotNull(to?.takeIf { fallsShort(path.last(), it) })
         }
 
         /** TfL's words about a ride, each message once. A flag with no words gives nothing to say. */
@@ -179,7 +194,9 @@ class TfLProvider(private val http: HTTP, val appKey: String? = null) : JourneyP
         data class Disruption(val category: String? = null, val type: String? = null, val description: String? = null)
 
         @Serializable
-        data class Point(val commonName: String? = null, val platformName: String? = null)
+        data class Point(val commonName: String? = null, val platformName: String? = null, val lat: Double? = null, val lon: Double? = null) {
+            val coordinate: Coordinate? get() = if (lat != null && lon != null) Coordinate(lat, lon) else null
+        }
 
         @Serializable
         data class Path(val lineString: String? = null, val stopPoints: List<Identifier>? = null)

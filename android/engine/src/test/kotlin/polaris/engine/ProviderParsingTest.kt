@@ -49,6 +49,22 @@ class ProviderParsingTest {
         assertTrue(journeys.any { j -> j.transitLegs.map { it.mode } == listOf(LegMode.rail, LegMode.elizabeth) })
     }
 
+    /**
+     * TfL's line for the 73 from King's Cross starts 48 m along the road from stop E: the map's stop,
+     * the walk's end and the bus's own stop have to be one place.
+     */
+    @Test fun aBusLineReachesItsStops() {
+        val stop = Coordinate(51.530497, -0.123072)
+        val off = Coordinate(51.549647, -0.087162)
+        val line = listOf(Coordinate(51.530746, -0.122471), Coordinate(51.5320, -0.1100), Coordinate(51.549624, -0.087024))
+        assertEquals(listOf(stop) + line, TfLProvider.reaching(line, stop, off))
+        // It ends at the other stop near enough, passes this one, or is nowhere near: as TfL drew it.
+        assertEquals(line, TfLProvider.reaching(line, Coordinate(51.5320, -0.1101), null))
+        assertEquals(line, TfLProvider.reaching(line, Coordinate(51.5250, -0.1300), null))
+        assertEquals(line + Coordinate(51.5500, -0.0865), TfLProvider.reaching(line, null, Coordinate(51.5500, -0.0865)))
+        assertEquals(emptyList(), TfLProvider.reaching(emptyList(), stop, off))
+    }
+
     @Test fun google() {
         val query = JourneyQuery(
             Place(name = "King's Cross", coordinate = Coordinate(51.5308, -0.1238)),

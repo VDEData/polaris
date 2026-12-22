@@ -69,7 +69,8 @@ struct TfLProvider: JourneyProvider {
         mode = mode.refined(line: rawLine, agency: nil)
         let line = mode.isTransit ? rawLine : nil
         let path = (l.path?.lineString?.data(using: .utf8)).flatMap { try? JSONDecoder().decode([[Double]].self, from: $0) } ?? []
-        let coords = path.compactMap { $0.count == 2 ? Coordinate(latitude: $0[0], longitude: $0[1]) : nil }
+        var coords = path.compactMap { $0.count == 2 ? Coordinate(latitude: $0[0], longitude: $0[1]) : nil }
+        if mode == .bus { coords = reaching(coords, from: l.departurePoint?.coordinate, to: l.arrivalPoint?.coordinate) }
         let realtime = l.scheduledDepartureTime != nil && l.scheduledDepartureTime != l.departureTime
         // Keep any additional bus/transit routeOptions TfL returned for this same leg.
         var alternatives: [Leg.AlternativeLine] = []
@@ -106,6 +107,20 @@ struct TfLProvider: JourneyProvider {
             intermediateStops: mode.isTransit ? Array((l.path?.stopPoints ?? []).compactMap { $0.name.map(cleanName) }.dropLast()) : [],
             alternativeLines: alternatives.isEmpty ? nil : alternatives,
             reports: mode.isTransit ? reports(l, line: line ?? mode.label) : nil)
+    }
+
+    /// A bus's line run on to its stops. TfL's can begin or end some way along the road (50 m at King's
+    /// Cross), and where you board and get off is read from its ends. One that passes its stop is left.
+    static func reaching(_ path: [Coordinate], from: Coordinate?, to: Coordinate?) -> [Coordinate] {
+        guard path.count > 1 else { return path }
+        func fallsShort(at end: Coordinate, of stop: Coordinate) -> Bool {
+            let gap = end.distance(to: stop)
+            return (15...200).contains(gap) && path.allSatisfy { $0.distance(to: stop) >= gap }
+        }
+        var reached = path
+        if let from, fallsShort(at: path[0], of: from) { reached.insert(from, at: 0) }
+        if let to, fallsShort(at: path[path.count - 1], of: to) { reached.append(to) }
+        return reached
     }
 
     /// TfL's words about a ride, each message once. A flag with no words gives nothing to say.
@@ -189,6 +204,13 @@ struct TfLProvider: JourneyProvider {
         struct Point: Decodable {
             var commonName: String?
             var platformName: String?
+            var lat: Double?
+            var lon: Double?
+
+            var coordinate: Coordinate? {
+                guard let lat, let lon else { return nil }
+                return Coordinate(latitude: lat, longitude: lon)
+            }
         }
         struct Path: Decodable {
             var lineString: String?
