@@ -5,7 +5,7 @@ import Foundation
 /// the user provides a TfL key.
 @MainActor
 final class TfLRequestBudget {
-    static let shared = TfLRequestBudget()
+    static let shared = TfLRequestBudget(reserve: 12)
 
     /// Conservative cap under TfL's 50 req/min keyless limit so journey searches and status checks
     /// always keep ample headroom even during heavy panning.
@@ -13,20 +13,24 @@ final class TfLRequestBudget {
     static let windowSeconds: TimeInterval = 60
 
     private let limit: Int
+    /// Slots kept for what someone asked to see, live buses above all: a call that says it is
+    /// `leavingReserve` (the map's stop pins, loaded as it is moved about) is refused these.
+    let reserve: Int
     private let clock: @Sendable () -> Date
     private var timestamps: [Date] = []
 
-    init(limit: Int = TfLRequestBudget.keylessLimitPerMinute, clock: @escaping @Sendable () -> Date = { .now }) {
+    init(limit: Int = TfLRequestBudget.keylessLimitPerMinute, reserve: Int = 0, clock: @escaping @Sendable () -> Date = { .now }) {
         self.limit = limit
+        self.reserve = reserve
         self.clock = clock
     }
 
     /// Consumes one slot if allowed. Always succeeds when an `appKey` is supplied.
-    func take(appKey: String?, now: Date? = nil) -> Bool {
+    func take(appKey: String?, now: Date? = nil, leavingReserve: Bool = false) -> Bool {
         if let appKey, !appKey.isEmpty { return true }
         let t = now ?? clock()
         prune(at: t)
-        guard timestamps.count < limit else { return false }
+        guard timestamps.count < allowed(leavingReserve) else { return false }
         timestamps.append(t)
         return true
     }
@@ -39,14 +43,19 @@ final class TfLRequestBudget {
         return max(0, limit - timestamps.count)
     }
 
-    /// Seconds until the next keyless request slot becomes free (`0` when available now).
-    func nextAvailableDelay(appKey: String?, now: Date? = nil) -> TimeInterval {
+    /// Seconds until the next keyless request slot becomes free (`0` when available now), for the
+    /// same kind of call as `take`.
+    func nextAvailableDelay(appKey: String?, now: Date? = nil, leavingReserve: Bool = false) -> TimeInterval {
         if let appKey, !appKey.isEmpty { return 0 }
         let t = now ?? clock()
         prune(at: t)
-        guard timestamps.count >= limit, let oldest = timestamps.first else { return 0 }
-        return max(0.05, Self.windowSeconds - t.timeIntervalSince(oldest))
+        // The one whose minute has to be up before the count is back under what's allowed.
+        let over = timestamps.count - allowed(leavingReserve)
+        guard over >= 0, over < timestamps.count else { return 0 }
+        return max(0.05, Self.windowSeconds - t.timeIntervalSince(timestamps[over]))
     }
+
+    private func allowed(_ leavingReserve: Bool) -> Int { leavingReserve ? max(1, limit - reserve) : limit }
 
     func reset() {
         timestamps.removeAll()
