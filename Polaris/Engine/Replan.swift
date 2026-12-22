@@ -49,6 +49,8 @@ enum Replan {
         case missed(leg: Int, late: TimeInterval)
         /// The ride the plan had at this change is cancelled on its board.
         case cancelled(leg: Int)
+        /// TfL has shut this ride's line, or a station it needs, since Go started.
+        case shut(leg: Int)
         /// "Find a faster way", tapped.
         case asked
         /// Rider carried on past their alighting stop and asked for a recovery route from live GPS.
@@ -60,7 +62,8 @@ enum Replan {
             case .longWait(let leg, _): "wait.\(leg)"
             case .lostConnection(let leg, _): "late.\(leg)"
             case .missed(let leg, _): "late.\(leg)"
-            case .cancelled(let leg): "cancelled.\(leg)"
+            // The same ride not running, whoever says so first.
+            case .cancelled(let leg), .shut(let leg): "cancelled.\(leg)"
             case .asked: "asked"
             case .overshot(let leg): "overshot.\(leg)"
             }
@@ -69,7 +72,7 @@ enum Replan {
         var isManual: Bool {
             switch self {
             case .asked, .overshot: true
-            case .longWait, .lostConnection, .missed, .cancelled: false
+            case .longWait, .lostConnection, .missed, .cancelled, .shut: false
             }
         }
     }
@@ -87,9 +90,10 @@ enum Replan {
     }
 
     /// The first reason worth a re-plan, if any. `plan` is the journey as found; `board`
-    /// gives the boards Go holds, as loaded (their planned departure is the plan's).
+    /// gives the boards Go holds, as loaded (their planned departure is the plan's); `shut`, the
+    /// rides TfL has shut on the way.
     static func reason(plan: Journey, timeline: TripTimeline, log: TripLog, current: Int, missedRide: Bool,
-                       board: (Leg) -> DepartureBoard?) -> Reason? {
+                       shut: Set<UUID> = [], board: (Leg) -> DepartureBoard?) -> Reason? {
         let late = timeline.arrival.timeIntervalSince(plan.arrival)
         if missedRide, plan.legs.indices.contains(current), plan.legs[current].mode.isTransit, late >= lateBy {
             return .missed(leg: current, late: late)
@@ -97,6 +101,7 @@ enum Replan {
         for index in plan.legs.indices.dropFirst(current) where plan.legs[index].mode.isTransit && log.boardings[index] == nil {
             let leg = plan.legs[index]
             let step = timeline.steps[index]
+            if shut.contains(leg.id) { return .shut(leg: index) }
             // Cancelled, and the next one costs enough to matter (not a tube every three minutes).
             if board(leg)?.planned?.isCancelled == true {
                 let wait = knownWait(plan: plan, timeline: timeline, at: index, board: board(leg)) ?? 0
@@ -238,8 +243,8 @@ enum Replan {
         return Offer(journey: best.0, origin: origin, gain: best.1)
     }
 
-    /// Best viable recovery route after overshooting a stop: picks the earliest arrival from the
-    /// rider's live GPS even when it arrives later than the missed timetable.
+    /// Best viable recovery route after overshooting a stop, or round a line that's shut: picks the
+    /// earliest arrival even when it's later than the timetable the trip can't keep to.
     static func recoveryOffer(_ timeline: TripTimeline, from origin: Origin, candidates: [Journey]) -> Offer? {
         let viable = candidates.filter { candidate in
             candidate.departure >= origin.time.addingTimeInterval(-60)
@@ -461,6 +466,15 @@ extension Replan {
             than = ", with the planned \(ride(timeline.journey.legs[index])) cancelled"
         case .asked:
             than = ""
+        case .shut(let index):
+            let leg = timeline.journey.legs[index]
+            let why = timeline.journey.notices.first { $0.leg == leg.id && $0.severity == .closed }?.title ?? "The \(ride(leg)) isn't running"
+            return Message(
+                title: "Another way from \(StopName.short(offer.origin.name))",
+                detail: "\(why). Take \(summary(offer.journey)): arrive \(arrive)."
+                    + (offer.statusChecked ? "" : " TfL's line status couldn't be checked."),
+                short: "New way: arrive \(arrive)",
+                compact: "New way · \(arrive)")
         case .overshot:
             return Message(
                 title: "Way from where you are",

@@ -456,7 +456,7 @@ extension LiveTrip {
         case .upcoming:
             return upcomingCard
         case .waiting:
-            return goneCard ?? permissionCard ?? statusCard
+            return goneCard ?? shutCard() ?? permissionCard ?? statusCard
         case .riding:
             if overshotStop {
                 // On a final-leg ride, omit "I've got off" so tapping it doesn't falsely claim "Arrived".
@@ -479,12 +479,23 @@ extension LiveTrip {
                     urgent: true
                 )
             }
-            return permissionCard ?? statusCard
+            return shutCard() ?? permissionCard ?? statusCard
         case .walking, .changing:
-            if let card = connectionCard ?? statusCard ?? permissionCard { return card }
+            // Time to spare for a train that isn't running is no use; for a later one, this train comes first.
+            if let card = shutCard(nextOnly: true) ?? connectionCard ?? shutCard() ?? statusCard ?? permissionCard { return card }
             if position == nil { return GoCard(title: "Waiting for your location", symbol: "location.slash", tone: .calm) }
             return nil
         }
+    }
+
+    /// A ride still ahead (or only the next one) that TfL has shut on the way, in its words.
+    private func shutCard(nextOnly: Bool = false) -> GoCard? {
+        let ahead = journey.legs.dropFirst(boarded ? legIndex + 1 : legIndex).prefix(nextOnly ? 2 : .max)
+            .filter { shutOnTheWay.contains($0.id) }.map(\.id)
+        guard let notice = journey.notices.first(where: { $0.severity == .closed && ahead.contains($0.leg) }) else { return nil }
+        let reason = notice.reason(firstSentence: true)
+        return GoCard(title: notice.title, detail: notice.detail.isEmpty ? nil : reason + (reason.hasSuffix(".") ? "" : "."),
+                      symbol: "exclamationmark.triangle.fill", tone: .warning)
     }
 
     /// What Settings stop Go from doing, with the way there: seeing where you are, or telling you

@@ -137,6 +137,14 @@ final class LiveTrip {
     private var checkedWaits: Set<String> = []
     /// Go looks for a reason only when this changes: the rides ahead, the leg, a boarding or a leg ended.
     private var lastReplanEvent: [String]?
+    /// TfL's word on its lines, asked for as things happen (`checkLines`); nil asks nothing.
+    @ObservationIgnored var lineStatus: (@MainActor () async -> NetworkStatus?)?
+    /// The question running, if any; tests wait on it.
+    @ObservationIgnored private(set) var lineTask: Task<Void, Never>?
+    /// What it was last asked for: getting on a ride, or setting off for the next.
+    private var lastLineCheck: String?
+    /// Rides TfL has shut since Go started. One shut when you chose the route isn't news.
+    private(set) var shutOnTheWay: Set<UUID> = []
     /// The trip Go is following, for a notification's Switch and Keep buttons.
     static weak var current: LiveTrip?
 
@@ -307,6 +315,7 @@ final class LiveTrip {
             gone = saved.gone
             missedSaid = saved.missedSaid
             missedSeenFor = saved.missedSeenFor
+            shutOnTheWay = saved.shut ?? []
         } else {
             isResumed = false
             log = TripLog(began: now)
@@ -368,15 +377,6 @@ final class LiveTrip {
 
     /// Location permission was explicitly denied or restricted.
     var locationDenied: Bool { location.isDenied }
-
-    /// Fresh, trusted fix for the leg you're currently on. A fix from before you got on/off, or an
-    /// ageing fix held after losing GPS underground (> 45 s on a ride, > 90 s on foot), is ignored
-    /// so it never pins you to the departure platform or hides estimated underground progress.
-    var trustedFix: Fix? {
-        guard let fix = fixSource() else { return nil }
-        let age = now.timeIntervalSince(fix.at)
-        if leg.mode.isTransit {
-            guard age <= Self.rideFixMaxAge else { return nil }
     /// Location is allowed but only roughly, so no fix is ever good enough to follow you by.
     var locationIsApproximate: Bool { location.isApproximate }
     /// Notifications are off for Polaris: nothing can tell you to get off with the phone locked.
@@ -389,6 +389,15 @@ final class LiveTrip {
         alertsBlocked = !allowed
         if allowed, let sentAlerts { alerts.schedule(sentAlerts) }
     }
+
+    /// Fresh, trusted fix for the leg you're currently on. A fix from before you got on/off, or an
+    /// ageing fix held after losing GPS underground (> 45 s on a ride, > 90 s on foot), is ignored
+    /// so it never pins you to the departure platform or hides estimated underground progress.
+    var trustedFix: Fix? {
+        guard let fix = fixSource() else { return nil }
+        let age = now.timeIntervalSince(fix.at)
+        if leg.mode.isTransit {
+            guard age <= Self.rideFixMaxAge else { return nil }
             guard let since = log.boardings[legIndex]?.at ?? (isWaiting ? nil : rideDeparture) else { return fix }
             return fix.at >= since ? fix : nil
         }
@@ -727,7 +736,10 @@ final class LiveTrip {
         undoExpiryTask = nil
         undoSnapshot = nil
         earlyAlight = nil
+        // What TfL has said since still holds.
+        let heard = Set(journey.legs.map(\.id)), notices = journey.notices
         journey = snap.journey
+        journey.notices = journey.notices.filter { !heard.contains($0.leg) } + notices.filter { notice in journey.legs.contains { $0.id == notice.leg } }
         legIndex = snap.legIndex
         log = snap.log
         gone = snap.gone
@@ -1475,6 +1487,7 @@ final class LiveTrip {
     /// The Live Activity and the alerts follow the timeline, and Go looks for a reason to re-plan.
     private func publish() {
         guard !catchingUp, !arrived, !abandoned else { return }
+        checkLines()
         considerReplan()
         follow()
         updateActivity()
@@ -1499,6 +1512,7 @@ final class LiveTrip {
         if sentAlerts.map({ TripAlerts.differ($0, planned) }) ?? true {
             sentAlerts = planned
             alerts.schedule(planned)
+            Task { [weak self] in await self?.checkPermissions() }
         }
         persist()
     }
@@ -1509,10 +1523,10 @@ final class LiveTrip {
         if case .offer(_, let reason) = replan { key = reason.key }
         return SavedTrip(journey: journey, query: query, legIndex: legIndex, log: log, replanWatch: replanWatch,
                          checkedWaits: checkedWaits, arrival: eta, offerKey: key ?? savedOfferKey,
-                         gone: gone, missedSaid: missedSaid, missedSeenFor: missedSeenFor)
+                         gone: gone, missedSaid: missedSaid, missedSeenFor: missedSeenFor,
+                         shut: shutOnTheWay.isEmpty ? nil : shutOnTheWay)
     }
 
-            Task { [weak self] in await self?.checkPermissions() }
     /// Keeps the trip for a relaunch, when something worth keeping has changed: a step, a
     /// boarding, a leg ended, a Switch, a search or a declined offer (not a walk's seconds).
     private func persist() {
@@ -1784,14 +1798,54 @@ final class LiveTrip {
         if gone?.leg == legIndex, !boarded, !missedRide { return }
         guard search != nil, replanTask == nil, offer == nil,
               let reason = Replan.reason(plan: journey, timeline: timeline, log: log, current: legIndex,
-                                         missedRide: missedRide, board: loadedBoard) else { return }
+                                         missedRide: missedRide, shut: shutOnTheWay, board: loadedBoard) else { return }
         ask(reason)
     }
 
     private var replanEvent: [String] {
         // Missing the ride you were at (seen or said) is an event too.
         Replan.fingerprint(timeline, from: legIndex) + ["leg \(legIndex)", "on \(log.boardings.count)", "off \(log.ended.count)",
-                                                        "missed \(missedRide)"]
+                                                        "missed \(missedRide)", "shut \(shutOnTheWay.count)"]
+    }
+
+    /// Asks TfL about its lines as you get on a ride, and as you set off for the next one, while a
+    /// line it reports on is still ahead: there's time to go another way. Once each, never by the
+    /// clock; with no signal it waits for some.
+    private func checkLines() {
+        guard let lineStatus, lineTask == nil, !isUpcoming else { return }
+        let reported: Set<LegMode> = [.tube, .dlr, .elizabeth, .overground, .tram, .rail]
+        guard boarded || (legIndex > 0 && nextRide != nil),
+              journey.legs.dropFirst(legIndex + 1).contains(where: { reported.contains($0.mode) }) else { return }
+        let event = "\(boarded ? "on" : "to") \(leg.id)"
+        guard event != lastLineCheck, isOnline() else { return }
+        lastLineCheck = event
+        lineTask = Task { [weak self] in
+            let status = await lineStatus()
+            guard let self else { return }
+            self.lineTask = nil
+            if let status { self.heard(status) }
+        }
+    }
+
+    /// Puts TfL's word on the rides still ahead, and notes any it has shut on the way.
+    private func heard(_ status: NetworkStatus) {
+        guard !arrived, !abandoned else { return }
+        now = clock()
+        for index in journey.legs.indices.dropFirst(boarded ? legIndex + 1 : legIndex) where journey.legs[index].mode.isTransit {
+            let ride = journey.legs[index].id
+            // By when it leaves now: a closure can start or end between.
+            let notices = status.notices(for: timeline.journey.legs[index])
+            let wasShut = journey.notices.contains { $0.leg == ride && $0.severity == .closed }
+            if !notices.contains(where: { $0.severity == .closed }) {
+                shutOnTheWay.remove(ride)
+            } else if !wasShut {
+                shutOnTheWay.insert(ride)
+            }
+            journey.notices.removeAll { $0.leg == ride }
+            journey.notices += notices
+        }
+        retime()
+        publish()
     }
 
     private func ask(_ reason: Replan.Reason) {
@@ -1827,13 +1881,22 @@ final class LiveTrip {
                 : .idle
             return
         }
-        if case .overshot = reason {
+        // The trip as it was can't be kept to, so the way that gets there first is the one, later or not.
+        let isWayRound = switch reason {
+        case .overshot: true
+        case .shut: log.boardings[origin.resumeAt] == nil
+        default: false
+        }
+        if isWayRound {
             if legIndex <= origin.resumeAt,
                var offer = Replan.recoveryOffer(timeline, from: origin, candidates: answer.journeys) {
                 offer.statusChecked = answer.statusChecked
                 replan = .offer(offer, reason: reason)
                 savedOfferKey = nil
                 alerts.offer(Replan.message(offer, reason: reason, timeline: timeline))
+            } else if case .shut = reason {
+                // The card already says it's shut.
+                replan = .idle
             } else {
                 replan = .said(Replan.Message(title: "No route found from here",
                                               detail: "Get off at the next stop and end Go to plan a fresh route.",
@@ -1873,6 +1936,7 @@ final class LiveTrip {
            arriveAtOrigin > first.addingTimeInterval(30) {
             return false
         }
+        if case .shut(let index) = reason { return journey.legs[safe: index].map { shutOnTheWay.contains($0.id) } ?? false }
         return offer.journey.arrival < timeline.arrival
     }
 

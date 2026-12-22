@@ -17,6 +17,24 @@ struct ReplanAnswer: Sendable {
 enum ReplanSearch {
     typealias Search = @MainActor (JourneyQuery, Replan.Watch) async -> ReplanAnswer
 
+    /// TfL's network status for Go, which asks as rides start and changes come up: the one searches
+    /// share, kept 3 minutes, or else its two requests, where there's room for both. Nil where
+    /// there isn't, or TfL is turned off.
+    static func lineStatus(settings: AppSettings, budget: TfLRequestBudget = .shared,
+                           fetch: @escaping @MainActor (String?) async -> NetworkStatus? = { await SearchModel.networkStatus(appKey: $0) })
+        -> @MainActor () async -> NetworkStatus? {
+        {
+            #if DEBUG
+            if Demo.offline { return nil }
+            #endif
+            guard settings.isEnabled(.tfl) else { return nil }
+            let key = settings.tflKey
+            if let kept = SearchModel.networkForBoards(), SearchModel.isFresh(checked: kept.checked, now: .now) { return kept.status }
+            guard budget.remaining(appKey: key) >= 2, budget.take(appKey: key), budget.take(appKey: key) else { return nil }
+            return await fetch(key)
+        }
+    }
+
     static func live(settings: AppSettings, usage: GoogleUsage = .shared) -> Search {
         { query, watch in
             let now = Date.now

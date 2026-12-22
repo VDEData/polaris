@@ -75,6 +75,7 @@ struct RootView: View {
         let trip = LiveTrip(resuming: saved, location: location, departures: departures, buses: buses,
                             busAppKey: { [settings] in settings.tflKey },
                             search: ReplanSearch.live(settings: settings), store: .shared)
+        trip.lineStatus = ReplanSearch.lineStatus(settings: settings)
         router.resume(trip)
         trip.start()
         // Switch or Keep my route tapped on the notification that opened Polaris.

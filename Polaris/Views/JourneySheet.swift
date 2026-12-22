@@ -334,6 +334,7 @@ struct JourneySheet: View {
                             busAppKey: { [settings] in settings.tflKey },
                             search: ReplanSearch.live(settings: settings), store: .shared)
         #endif
+        trip.lineStatus = ReplanSearch.lineStatus(settings: settings)
         router.trip = trip
         trip.start()
         #if DEBUG
