@@ -16,6 +16,16 @@ class StopNameTest {
         assertEquals("Newington Green", StopName.short("Newington Green"))
     }
 
+    @Test fun tflsPaddingComesOutOfAName() {
+        assertEquals("King's Cross Station / York Way", StopName.tidy("King's Cross Station   / York Way "))
+        assertEquals("Oxford Circus Station / Great Titchfield Street", TfLProvider.cleanName("Oxford Circus Station  / Great Titchfield Street"))
+        // A bus stop on the map is named by the same rule as the page it opens.
+        val stops = TfLBusStops.parseStops(
+            """{"stopPoints":[{"id":"490000129A","commonName":"King's Cross Station   / York Way ","lat":51.53,"lon":-0.12,"lines":[{"id":"390","name":"390"}]}]}""".encodeToByteArray(),
+        )
+        assertEquals(listOf("King's Cross Station / York Way"), stops.map { it.name })
+    }
+
     @Test fun oneEndingComesOffATfLName() {
         assertEquals("Battersea Power Station", TfLProvider.cleanName("Battersea Power Station Underground Station"))
         assertEquals("Battersea Power Station", TfLProvider.cleanName("Battersea Power Station"))

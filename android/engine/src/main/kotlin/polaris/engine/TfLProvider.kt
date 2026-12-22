@@ -112,7 +112,7 @@ class TfLProvider(private val http: HTTP, val appKey: String? = null) : JourneyP
         }
 
         fun cleanName(name: String?): String {
-            val full = name ?: ""
+            val full = StopName.tidy(name ?: "")
             val short = StopName.short(full)
             // One ending comes off: "Battersea Power Station Underground Station" keeps its own
             // "Station", and a bus or coach station is its whole name.
