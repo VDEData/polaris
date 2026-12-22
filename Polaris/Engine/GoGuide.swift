@@ -318,10 +318,12 @@ extension LiveTrip {
 
     /// At the stop, another line's bus that comes before the one Go counts down to and gets there
     /// sooner, with how many minutes sooner. A word, not a switch: letting it go isn't missing yours.
-    /// Only with a fix there, as the clock alone can put you at a stop you're still walking to.
+    /// Only with a fix there, as the clock alone can put you at a stop you're still walking to. The
+    /// last one will do, however old: standing still sends no more, and walking off does.
     var soonerBus: (bus: Departure, sooner: Int)? {
         guard phase == .waiting, leg.mode == .bus, let start = leg.start,
-              let fix = trustedFix, (fix.accuracy ?? 0) <= 65, (fix.speed ?? 0) < 3,
+              let fix = latestFix, (fix.accuracy ?? 0) <= 65, (fix.speed ?? 0) < 3,
+              fix.at >= (log.ended[legIndex - 1] ?? log.began).addingTimeInterval(-30),
               fix.coordinate.distance(to: start) < TripProgress.atStartDistance(for: leg),
               let board = board(for: leg), let bus = board.earlierThanPlanned(after: now), otherLine(bus) != nil,
               let gain = board.arrivalDifference(bus), gain < -30 else { return nil }

@@ -422,6 +422,17 @@ struct GoBusTests {
         #expect(trip.banner.then == nil)
     }
 
+    /// Standing still, the phone sends no new fix: the last one at the stop still has you there.
+    @Test func aSoonerBusIsStillSaidStandingStill() {
+        let (drive, _) = Self.drive(Self.board([Self.bus("tfl-Z", "205", at: 420), Self.bus("tfl-X", at: 660)], planned: "tfl-X"), others: ["205"])
+        #expect(drive.trip.banner.then == "205 in 3 min, 4 min sooner")
+        Self.tick(drive, 330)
+        #expect(drive.trip.banner.then == "205 in 1 min, 4 min sooner")
+        // Walking off sends fixes again.
+        Self.tick(drive, 340, at: T.a)
+        #expect(drive.trip.banner.then == nil)
+    }
+
     /// Its own stop is said when it leaves from another one.
     @Test func aSoonerBusFromAcrossTheRoadSaysItsStop() {
         let across = Coordinate(latitude: T.b.latitude + 0.0013, longitude: T.b.longitude)
