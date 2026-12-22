@@ -896,7 +896,8 @@ struct SourcesPanel: View {
         switch status {
         case .loading: "Searching…"
         case .done(let count): provider == .apple ? estimate.map { "Estimates \($0.travelTime.minutesText)" } ?? "Done" : "\(count) found"
-        case .failed(let reason), .off(let reason): reason
+        case .failed(let failure): failure.words
+        case .off(let reason): reason
         }
     }
 

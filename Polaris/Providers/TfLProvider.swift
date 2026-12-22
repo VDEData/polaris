@@ -17,10 +17,17 @@ struct TfLProvider: JourneyProvider {
         Variant(preference: "leastwalking", label: "Less walking"),
     ]
 
-    func journeys(for query: JourneyQuery, deep: Bool) async throws -> [Journey] {
-        try await fanOut(deep ? Self.variants : [Self.variants[0]]) { variant in
-            try Self.parse(try await HTTP.data(for: request(query, preference: variant.preference)), variant: variant.label)
+    func journeys(for query: JourneyQuery, deep: Bool, onAnswer: @escaping @Sendable ([Journey]) async -> Void) async throws -> [Journey] {
+        try await fanOut(deep ? Self.variants : [Self.variants[0]], onAnswer: onAnswer) { variant in
+            let data: Data
+            do { data = try await HTTP.data(for: request(query, preference: variant.preference)) } catch { throw Self.answered(error) }
+            return try Self.parse(data, variant: variant.label)
         }
+    }
+
+    /// TfL answers 404 where it has no journey between the two places: an answer, not a failure.
+    static func answered(_ error: any Error) -> any Error {
+        error as? ProviderError == .http(404) ? ProviderError.noRoutes : error
     }
 
     func request(_ query: JourneyQuery, preference: String) -> URLRequest {
