@@ -166,8 +166,12 @@ data class TripCard(
         /**
          * "[line] to [to]", "On the 06:30, get off at [to]" or "[stops] stops, get off at [to]". [stops] is
          * a guess when [estimated]. [next]: a fix or the vehicle itself shows your stop is the next one.
+         * [passed]: it has carried on past your stop with you.
          */
-        data class Riding(val to: String, val yours: Instant?, val stops: Int?, val estimated: Boolean = false, val next: Boolean = false) : Step
+        data class Riding(
+            val to: String, val yours: Instant?, val stops: Int?,
+            val estimated: Boolean = false, val next: Boolean = false, val passed: Boolean = false,
+        ) : Step
         /** "Walk to [stop]", "[line] from platform 2" or "[line] towards [towards]"; [change] when it's all inside one station. */
         data class WalkToRide(val stop: String, val platform: String?, val towards: String, val bus: Boolean = false, val change: Boolean = false) : Step
         /** "Walk to [destination]", with the distance left (or the walk's minutes when there's no fix). */

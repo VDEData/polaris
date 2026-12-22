@@ -138,8 +138,11 @@ class LiveTrip(
         private set
 
     private val _version = MutableStateFlow(0)
-    /** Bumped whenever something on screen may have changed, for the app to read again. */
+    /** Bumped at every look and every tap. */
     val version: StateFlow<Int> = _version.asStateFlow()
+    private val _shown = MutableStateFlow(0)
+    /** Bumped when something a page shows has changed, for the app to read again. */
+    val shown: StateFlow<Int> = _shown.asStateFlow()
 
     private var checkedWaits: Set<String> = emptySet()
     private var lastReplanEvent: List<String>? = null
@@ -177,6 +180,7 @@ class LiveTrip(
     private var lookedForFix = false
     private var quietSince: Instant? = null
     private var alertsMayBePending = false
+    private var lastShowing: List<Any?>? = null
     private var quietLegs: Set<String> = emptySet()
     private var savedOfferKey: String? = null
     private var started = false
@@ -198,6 +202,12 @@ class LiveTrip(
             alertsMayBePending = true
             quietLegs = saved.journey.legs.drop(saved.legIndex).filter { it.mode.isTransit }.map { it.id }.toSet()
             savedOfferKey = saved.offerKey
+            // Running late when last seen, it still is: by its planned time alone it would have ended. On
+            // the last ride the trip's own arrival says as much.
+            lateArrival = saved.log.boardings[legIndex]?.takeIf { leg.mode.isTransit }?.let { boarding ->
+                val due = boarding.departure?.arrivalThere ?: (boarding.departure?.expected ?: boarding.at).plusSeconds(leg.duration)
+                (saved.rideArrival ?: saved.arrival.takeIf { isLastLeg })?.takeIf { (it since due) >= 60 }?.let { legIndex to it }
+            }
         } else {
             isResumed = false
             log = TripLog(began = start)
@@ -1089,6 +1099,35 @@ class LiveTrip(
 
     private fun bump() {
         _version.value += 1
+        val showing = showing()
+        if (showing == lastShowing) return
+        lastShowing = showing
+        _shown.value += 1
+    }
+
+    /**
+     * What a page shows of the trip, as finely as it shows it: minutes, tens of metres, whole answers.
+     * A look that leaves all of it as it was is no reason to draw the page again.
+     */
+    private fun showing(): List<Any?> {
+        fun minute(at: Instant?) = at?.let { Math.floorDiv(it.epochSecond, 60L) }
+        fun tens(metres: Double?) = metres?.let { Math.round(it / 10) }
+        val place = if (stopped) null else estimatedPosition
+        val connection = connection
+        return listOf(
+            stopped, journey, legIndex, card(), minute(now), minute(eta), log.boardings, log.ended.keys,
+            timeline.steps.map { listOf(minute(it.departure), minute(it.arrival), it.service?.id, it.isEstimate) },
+            replan, replanStatus, offerMessage, isSearching, canFindFaster,
+            gone, missedRide, overshot, undo, manualStep, rideProgress,
+            guidance?.let { it.first to tens(it.second) }, tens(remainingWalk),
+            connection?.let { listOf(it.verdict, Strip.roundAway(kotlin.math.abs(it.spare) / 60), Math.floorDiv(it.ready.epochSecond, 10L)) },
+            // Waiting, it's simply now: what matters is which departures are still to come.
+            if (isWaiting) board(leg)?.departures?.count { it.expected > now } else reachableBy?.let { Math.floorDiv(it.epochSecond, 10L) },
+            // The last two minutes count down in seconds, which the page starts by itself.
+            isWaiting && (rideDeparture since now) < SECONDS_FROM,
+            place?.let { Math.round(it.latitude * 10_000) to Math.round(it.longitude * 10_000) }, position == null, locationAllowed(),
+            board, if (leg.mode.isTransit) board(leg) else null,
+        )
     }
 
     /** The trip as it would be saved now. */
@@ -1099,6 +1138,7 @@ class LiveTrip(
                 journey = journey, query = query, legIndex = legIndex, log = log, replanWatch = replanWatch,
                 checkedWaits = checkedWaits, arrival = eta, offerKey = key ?: savedOfferKey,
                 gone = gone, missedSaid = missedSaid, missedSeen = missedSeenFor, waitingFor = waitingFor,
+                rideArrival = lateArrival?.takeIf { it.first == legIndex }?.second,
             )
         }
 
@@ -1452,9 +1492,13 @@ class LiveTrip(
             } else {
                 val going = rideProgress
                 card = card.copy(
-                    step = TripCard.Step.Riding(leg.toName, yourDeparture?.expected, going?.stopsLeft, going?.isEstimated ?: false, going?.approachingIsLive ?: false),
-                    countdown = TripCard.Countdown.getOff, countdownTo = rideArrival,
+                    step = TripCard.Step.Riding(
+                        leg.toName, yourDeparture?.expected, going?.stopsLeft, going?.isEstimated ?: false,
+                        next = !overshot && going?.approachingIsLive == true, passed = overshot,
+                    ),
                 )
+                // Past your stop there's no getting off left to count to.
+                if (!overshot) card = card.copy(countdown = TripCard.Countdown.getOff, countdownTo = rideArrival)
             }
         } else if (ride != null) {
             card = card.copy(
@@ -1497,6 +1541,8 @@ class LiveTrip(
     companion object {
         /** Longer than this between two looks, the trip is caught up as after a relaunch. */
         const val GAP_SECONDS = 60.0
+        /** A ride leaving sooner than this is counted down in seconds. */
+        const val SECONDS_FROM = 125.0
         /** How long a change can be taken back. */
         const val UNDO_SECONDS = 10.0
         /** How long after Go took you for off the bus early a vehicle's pace puts you back on it. */

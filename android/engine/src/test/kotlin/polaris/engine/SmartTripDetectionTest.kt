@@ -248,6 +248,8 @@ class SmartTripDetectionTest {
         assertEquals(1, drive.trip.legIndex, "still cruising past the stop")
         drive.see(s(885), Go.east(Go.c, 320.0), 9.0, 90.0)
         assertTrue(drive.trip.overshot)
+        assertTrue(assertIs<TripCard.Step.Riding>(drive.trip.card().step).passed)
+        assertEquals(TripCard.Countdown.arrive, drive.trip.card().countdown)
         assertEquals(LiveTrip.Step.GotOff(drive.trip.leg), drive.trip.manualStep)
         val told = drive.alerts.immediate.single { it.id == "overshot.1" }
         assertEquals(TripAlert.Kind.Passed("C"), told.kind)
@@ -458,6 +460,22 @@ class SmartTripDetectionTest {
         assertEquals(seen.sorted(), seen)
         assertTrue(drive.trip.rideArrival > s(960), "1.3 km short of the stop at the time it was due in")
         assertTrue(seen.toSet().size < 14, "it moves by the minute, not with every fix")
+    }
+
+    /** Android lets Polaris go while the bus is held up: opened again before there's a fix, it's as late as it was, not finished on time. */
+    @Test fun aBusHeldUpIsStillLateAfterARelaunch() = runTest {
+        val drive = aboard()
+        for (second in 400..900 step 10) drive.see(s(second), alongRide(400.0 + (second - 400) * 0.2), 2.0, 90.0)
+        val late = drive.trip.rideArrival
+        assertTrue(late > s(960))
+        val back = assertNotNull(SavedTrip.decode(SavedTrip.encode(drive.trip.saved)))
+        val again = Drive(this, drive.trip.journey, s(930), emptyMap(), null, saved = back)
+        again.start()
+        again.clock = s(932)
+        again.refresh()
+        assertEquals(1, again.trip.legIndex)
+        assertTrue(again.trip.isRiding)
+        assertEquals(late, again.trip.rideArrival)
     }
 
     @Test fun undergroundLockScreenDoesNotAssertLiveNextStop() = runTest {

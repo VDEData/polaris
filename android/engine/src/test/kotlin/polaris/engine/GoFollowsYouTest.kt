@@ -512,6 +512,35 @@ class GoFollowsYouTest {
             leg(LegMode.bus, "Canary Wharf Station", "Crossharbour", Island.busStop, Island.crossharbour)))
     }
 
+    /** Go looks every two seconds; a page is drawn again only when what it shows has changed, and at once for a tap. */
+    @Test fun onlyALookThatChangesSomethingIsShown() = runTest {
+        val drive = go(bakerloo, "06:36:00", Go.paddington)
+        val trip = drive.trip
+        drive.tick("06:36:02", Go.paddington)
+        val shown = trip.shown.value
+        val looks = trip.version.value
+        repeat(60) {
+            drive.clock = drive.clock.plusSeconds(2)
+            drive.fix = LiveTrip.Fix(Go.paddington, drive.clock)
+            drive.refresh()
+        }
+        assertEquals(60, trip.version.value - looks)
+        // Two minutes: the clock's own minutes, and nothing else.
+        assertEquals(2, trip.shown.value - shown)
+        val before = trip.shown.value
+        trip.take(LiveTrip.Step.Boarded(ride))
+        assertEquals(before + 1, trip.shown.value)
+        trip.undoLast()
+        assertEquals(before + 2, trip.shown.value)
+        // Its last two minutes are counted in seconds: the page has to know they've begun.
+        drive.steady("06:38:50")
+        val far = trip.shown.value
+        drive.tick("06:38:56")
+        assertEquals(far + 1, trip.shown.value)
+        trip.stop()
+        assertEquals(far + 2, trip.shown.value)
+    }
+
     // Arrived
 
     @Test fun arrivingEndsTheTrip() = runTest {
