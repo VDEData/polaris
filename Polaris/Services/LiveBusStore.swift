@@ -370,7 +370,7 @@ final class LiveBusStore {
     ) {
         let feed = TfLBusFeed(transport: transport, budget: budget, clock: clock)
         self.feed = feed
-        self.rides = RideTimes(feed: feed, clock: clock, sleeper: sleeper)
+        self.rides = RideTimes(feed: feed, clock: clock)
         self.clock = clock
         self.sleeper = sleeper
         self.now = clock()

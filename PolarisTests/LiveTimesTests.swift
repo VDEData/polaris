@@ -47,7 +47,7 @@ struct LiveTimesTests {
     }
 
     private func rides(_ feed: TfLBusFeed) -> RideTimes {
-        RideTimes(feed: feed, clock: { [clock] in clock.now }, sleeper: { _ in })
+        RideTimes(feed: feed, clock: { [clock] in clock.now })
     }
 
     private var watch: BusWatch {
@@ -68,6 +68,19 @@ struct LiveTimesTests {
         #expect(!answers.0.predictions.isEmpty)
         #expect(server.count("/Arrivals") == 1)
         #expect(server.count("/Route/") == 2)
+    }
+
+    /// The page hears TfL's next times when the map does, not half a minute after it last looked.
+    @Test func theNextAnswerIsDueByTheLastOneWhoeverAsked() async throws {
+        let feed = feed(), rides = rides(feed), watch = try watch
+        _ = try await feed.arrivals(["244"], appKey: nil)
+        let heard = clock.now
+        clock.now += 20
+        await rides.refresh([watch], appKey: nil)
+        #expect(rides.due([watch], asked: clock.now) == heard + 30)
+        // An old answer says nothing about when to ask: half a minute after it was last tried.
+        clock.now += 60
+        #expect(rides.due([watch], asked: clock.now) == clock.now + 30)
     }
 
     @Test func aLineIsAskedAboutAtMostEveryHalfMinute() async throws {

@@ -171,14 +171,16 @@ final class TripPlanner {
 
     private func keepLive(appKey: @escaping @MainActor () -> String?, watching: @MainActor () -> [BusWatch]) async {
         var asked: [BusWatch] = []
-        var askedAt = Date.distantPast
+        var due = Date.distantPast
         while !Task.isCancelled {
             let watches = watching()
-            // Again each half minute, or as soon as the departures name another line you could take.
-            if !watches.isEmpty, watches != asked || clock().timeIntervalSince(askedAt) >= TfLBusFeed.refreshEvery {
+            // Again when TfL's answer is half a minute old, as the map does, so the page's minutes and
+            // the bus's change together; or as soon as the departures name another line you could take.
+            let now = clock()
+            if !watches.isEmpty, watches != asked || now >= due {
                 asked = watches
-                askedAt = clock()
                 await buses.rides.refresh(watches, appKey: appKey())
+                due = buses.rides.due(watches, asked: now)
             }
             await sleeper(1.5)
         }

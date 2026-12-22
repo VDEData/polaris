@@ -34,12 +34,10 @@ final class RideTimes {
     private var elsewhere: Set<Key> = []
     @ObservationIgnored private let feed: TfLBusFeed
     @ObservationIgnored private let clock: @Sendable () -> Date
-    @ObservationIgnored private let sleeper: @Sendable (TimeInterval) async -> Void
 
-    init(feed: TfLBusFeed, clock: @escaping @Sendable () -> Date, sleeper: @escaping @Sendable (TimeInterval) async -> Void) {
+    init(feed: TfLBusFeed, clock: @escaping @Sendable () -> Date) {
         self.feed = feed
         self.clock = clock
-        self.sleeper = sleeper
     }
 
     /// TfL looks about half an hour ahead, so there's nothing to ask about a ride further off.
@@ -60,13 +58,9 @@ final class RideTimes {
         return known.map { $0.failed.isEmpty } ?? true && (loading.contains(key) || known == nil) ? .loading : .unavailable
     }
 
-    /// Keeps these rides' times fresh until cancelled.
-    func follow(_ watches: [BusWatch], appKey: String?) async {
-        guard !watches.isEmpty else { return }
-        while !Task.isCancelled {
-            await refresh(watches, appKey: appKey)
-            await sleeper(TfLBusFeed.refreshEvery)
-        }
+    /// When there will be newer times for these rides than were had by asking at `asked`.
+    func due(_ watches: [BusWatch], asked: Date) -> Date {
+        feed.due(unique(watches.flatMap { $0.allLines.map(\.lineID) }), asked: asked)
     }
 
     /// One look at TfL for these rides. The planned line's buses show as soon as they're in; the other

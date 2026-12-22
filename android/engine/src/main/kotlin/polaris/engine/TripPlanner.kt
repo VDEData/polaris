@@ -180,15 +180,16 @@ class TripPlanner(
 
     private suspend fun keepLive(appKey: () -> String?, watching: (Instant) -> List<BusWatch>) {
         var asked = emptyList<BusWatch>()
-        var askedAt = Instant.MIN
+        var due = Instant.MIN
         while (currentCoroutineContext().isActive) {
             val now = clock()
             val watches = watching(now)
-            // Again each half minute, or as soon as the departures name another line you could take.
-            if (watches.isNotEmpty() && (watches != asked || askedAt.plusSeconds(TfLBusFeed.ASK_EVERY_SECONDS) <= now)) {
+            // Again when TfL's answer is half a minute old, as the map does, so the page's minutes and
+            // the bus's change together; or as soon as the departures name another line you could take.
+            if (watches.isNotEmpty() && (watches != asked || due <= now)) {
                 asked = watches
-                askedAt = now
                 rides.refresh(watches, appKey(), now)
+                due = clock().plusSeconds(rides.waitSeconds(watches))
             }
             sleeper(LIVE_LOOK_MS)
         }

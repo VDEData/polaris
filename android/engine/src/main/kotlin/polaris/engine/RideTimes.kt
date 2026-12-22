@@ -57,6 +57,9 @@ class RideTimes(private val feed: TfLBusFeed) {
         return if (ride.problem == null && (times.value.asking > 0 || ride.isLoading)) State.loading else State.unavailable
     }
 
+    /** Seconds until there will be newer times for these rides than [refresh] just had. */
+    fun waitSeconds(watches: List<BusWatch>): Double = feed.waitSeconds(watches.flatMap { watch -> watch.allLines.map { it.lineID } }.distinct())
+
     /**
      * One look at TfL for these rides. The planned lines' buses show as soon as they're in; the other
      * lines you could take join as each one's route is found.

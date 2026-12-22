@@ -287,6 +287,33 @@ struct TripPlannerTests {
         #expect(asked.count >= 3 && Array(asked.prefix(3)) == [0, 60, 120], "once a minute until it answers, though it isn't the next ride")
     }
 
+    /// The map asked 20 seconds before the page opened: from then on both hear TfL's times together,
+    /// so a bus on the map never says other minutes than the page.
+    @Test func thePageHearsTfLsTimesWhenTheMapDoes() async throws {
+        let clock = Clock()
+        let journey = Plan.bus()
+        let buses = LiveBusStore(transport: { request in
+            let path = request.url?.path ?? ""
+            if path.contains("/Arrivals") { return Self.arrivals([("LTZ244", "244", 8)]) }
+            guard path.contains("outbound") else { throw ProviderError.http(404) }
+            return Self.route("244")
+        }, budget: TfLRequestBudget(limit: 100), clock: { clock.now })
+        let planner = TripPlanner(departures: DepartureStore(clock: { clock.now }) { _ in throw URLError(.notConnectedToInternet) },
+                                  buses: buses, clock: { clock.now }, sleeper: { seconds in
+                                      guard seconds == 1.5, clock.now < Plan.t0 + 40 else { return await Self.pause() }
+                                      await MainActor.run { clock.now += seconds }
+                                      await Task.yield()
+                                  })
+        let watch = try #require(planner.watch(journey.legs[1]))
+        await buses.rides.refresh([watch], appKey: nil)
+        clock.now += 20
+        let following = Task { await planner.follow(journey, leaving: .leaveNow) { nil } }
+        for _ in 0..<400 where clock.now < Plan.t0 + 40 { try await Task.sleep(for: .milliseconds(5)) }
+        following.cancel()
+        let heard = try #require(buses.rides.snapshot(watch)?.updatedAt)
+        #expect((30...32).contains(heard.timeIntervalSince(Plan.t0)))
+    }
+
     private nonisolated static func pause() async { try? await Task.sleep(for: .seconds(3600)) }
 
     @Test func busesStopWhenTfLStopsAnswering() {

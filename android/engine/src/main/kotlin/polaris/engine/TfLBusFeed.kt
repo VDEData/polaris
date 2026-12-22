@@ -89,6 +89,17 @@ class TfLBusFeed(
 
     fun reader(): Reader = Reader()
 
+    /**
+     * Seconds until asking about these lines again would bring anything new: half a minute after TfL
+     * was last asked, whoever asked. Screens that go by this change together.
+     */
+    fun waitSeconds(lineIDs: List<String>): Double = synchronized(lock) {
+        val now = clock()
+        val wait = lineIDs.maxOfOrNull { lines[normal(it)]?.waitSeconds(now) ?: 0.0 } ?: 0.0
+        // None of them could be asked about: not again at once.
+        if (wait > 0.0) wait.coerceAtLeast(1.0) else ASK_EVERY_SECONDS
+    }
+
     /** The routes already known for a line, without asking. */
     fun knownRoutes(lineID: String): List<TfLBuses.Route> {
         val id = normal(lineID)

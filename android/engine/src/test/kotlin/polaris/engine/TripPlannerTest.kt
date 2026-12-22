@@ -217,6 +217,26 @@ class TripPlannerTest {
         watching.cancelAndJoin()
     }
 
+    /**
+     * The map asked 20 seconds before the page opened: from then on both hear TfL's times together,
+     * so a bus on the map never says other minutes than the page.
+     */
+    @Test fun thePageHearsTfLsTimesWhenTheMapDoes() = runTest {
+        val world = World(this)
+        val map = LiveBusStore(HTTP(HttpTransport { error("asks through the feed") }, "test"), clock = { world.now },
+            dispatcher = StandardTestDispatcher(testScheduler), feed = world.feed)
+        val watching = launch { map.run(watch) { null } }
+        advanceTimeBy(20_000)
+        val page = launch { world.planner.follow(journey, TimeMode.LeaveNow) { null } }
+        for (seconds in 1..70) {
+            advanceTimeBy(1_000)
+            // A look at the clock every second or two is as far apart as they get.
+            if (seconds % 30 == 13) assertEquals(map.ride.value?.updatedAt, world.rides.snapshot(watch)?.updatedAt, "after ${20 + seconds} s")
+        }
+        page.cancelAndJoin()
+        watching.cancelAndJoin()
+    }
+
     // How often
 
     @Test fun boardsAreAskedForEachMinuteAndBusesEachHalfMinute() = runTest {

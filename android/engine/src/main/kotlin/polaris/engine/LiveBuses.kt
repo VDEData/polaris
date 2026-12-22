@@ -23,18 +23,19 @@ class LiveBuses(
     private var yours: Triple<String, String?, String>? = null
     private var worked: Pair<List<Any?>, Pair<BusSnapshot.Line, TfLBuses.Bus>?>? = null
     private var asking = false
+    /** What was last asked about, and when there's more to hear: as the map does, so the sign's minutes and the bus's change together. */
     private var asked: Pair<BusWatch, Instant>? = null
 
     private fun snapshot(ride: Leg, now: Instant): BusSnapshot? = BusWatch.fromLeg(ride)?.let(rides::snapshot)?.takeIf { it.isFresh(now) }
 
     override suspend fun follow(ride: Leg, now: Instant) {
         val watch = BusWatch.fromLeg(ride, isGoMode = true, extraLines = timetable(ride)?.alternativeBusLines(ride).orEmpty()) ?: return
-        if (asking || asked?.let { (last, at) -> last == watch && (now since at) < TfLBusFeed.ASK_EVERY_SECONDS } == true) return
+        if (asking || asked?.let { (last, due) -> last == watch && now < due } == true) return
         asking = true
-        asked = watch to now
         try {
             rides.refresh(listOf(watch), appKey(), now)
         } finally {
+            asked = watch to now.plusSeconds(rides.waitSeconds(listOf(watch)))
             asking = false
         }
     }

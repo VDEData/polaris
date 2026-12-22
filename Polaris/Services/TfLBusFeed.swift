@@ -92,6 +92,13 @@ final class TfLBusFeed {
         return joined(lineIDs, known: known, at: oldest)
     }
 
+    /// When asking about these lines again would bring anything new: half a minute after TfL's last
+    /// answer, whoever asked for it. Two screens that go by this change together.
+    func due(_ lineIDs: [String], asked: Date) -> Date {
+        let known = lineIDs.compactMap { arrivals[$0]?.at }.filter { asked.timeIntervalSince($0) < Self.refreshEvery }
+        return (known.min() ?? asked).addingTimeInterval(Self.refreshEvery)
+    }
+
     private func joined(_ lineIDs: [String], known: [Arrivals], at: Date) -> Arrivals {
         Arrivals(predictions: known.flatMap(\.predictions), at: at, answered: known.reduce(into: [:]) { $0.merge($1.answered) { $1 } })
     }

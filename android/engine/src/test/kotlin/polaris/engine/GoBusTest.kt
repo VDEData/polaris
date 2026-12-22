@@ -71,6 +71,19 @@ class GoBusTest {
 
     // From the page to Go
 
+    /** The map asked 20 seconds before Go did: Go's times are new when the map's are, not half a minute after it last looked. */
+    @Test fun goHearsTfLsTimesWhenTheMapDoes() = runTest {
+        val road = Road(this)
+        road.buses = bus("LTZ244", "244", 1 to 480, 3 to 1200)
+        road.hear(ride)
+        road.now = after(20)
+        road.live.follow(ride, road.now)
+        assertEquals(1, road.asked, "the answer it has is new enough")
+        road.now = after(31)
+        road.live.follow(ride, road.now)
+        assertEquals(2, road.asked)
+    }
+
     @Test fun goStartsWithThePagesBus() = runTest {
         val road = Road(this)
         road.buses = bus("LTZ380", "380", 1 to 180, 3 to 900) + bus("LTZ244", "244", 1 to 480, 3 to 1200) + bus("LTZ999", "244", 1 to 1140, 3 to 1860)
