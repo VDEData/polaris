@@ -349,7 +349,7 @@ struct LiveTripTests {
         var trip: LiveTrip!
 
         init(_ journey: Journey, at start: Date, boards: [UUID: DepartureBoard], fix: Coordinate?,
-             search: ReplanSearch.Search? = nil) {
+             search: ReplanSearch.Search? = nil, picks: [UUID: DeparturePick] = [:]) {
             clock = start
             self.boards = boards
             self.fix = fix.map { LiveTrip.Fix(coordinate: $0, at: start) }
@@ -359,7 +359,7 @@ struct LiveTripTests {
                             clock: { [weak self] in self?.clock ?? start }, fix: { [weak self] in self?.fix },
                             boards: { [weak self] in self?.boards[$0.id] }, loadBoard: { [weak self] in self?.loaded.append($0.id) },
                             routeWalk: { [weak self] _, end in self?.walks.append(end); return nil }, alerts: alerts,
-                            search: search, isOnline: { [weak self] in self?.online ?? false })
+                            search: search, isOnline: { [weak self] in self?.online ?? false }, picks: picks)
         }
 
         /// The clock moves on to `time`; a fix there if given (else the last one, ageing).

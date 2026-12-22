@@ -240,6 +240,23 @@ class RoutePageTest {
         assertNull(rows.getValue("off").arrives)
     }
 
+    /** Sooner or later at the stop off says nothing of when you get there with a ride after it, and that's what the words mean. */
+    @Test fun aRideWithAnotherAfterItComparesOnlyWholeRoutes() {
+        val change = journey(walk("walk", "Home", "Stop A", 1, 6), ride("bus", "244", LegMode.bus, "Stop A", "Abbey Wood", 6, 18), ride("train", "Mildmay", LegMode.rail, "Abbey Wood", "Work", 22, 32))
+        // The train's departures are in, and all of them go before the bus gets there.
+        val plan = PlannedTrip.make(change, TimeMode.LeaveNow, now = at(0), comparing = true) {
+            if (it.id == "bus") DepartureBoard("Stop A", listOf(departure("yours", 6), departure("next", 15)), "yours")
+            else DepartureBoard("Abbey Wood", listOf(departure("gone", 12, line = "Mildmay").copy(mode = LegMode.rail)))
+        }
+        val next = RideDepartures.of(plan, change.legs[1], at(0)).rows.single { it.departure.id == "next" }
+        assertNull(next.change)
+        assertNull(next.arrives)
+        assertEquals(at(27), next.stopOff, "said as when it gets to the stop, which is known")
+        // On the last ride the stop off is as good as there.
+        val board = DepartureBoard("Stop A", listOf(departure("yours", 6), departure("next", 15)), "yours")
+        assertEquals(listOf(null, 9), RideDepartures.of(board, bus.legs[1], null, emptyMap(), arrival = null, at(0)).rows.map { it.change })
+    }
+
     /** The last two gone stay, dimmed and not to be taken. */
     @Test fun theLastTwoGoneStayOnTheList() {
         val plan = plan(departure("a", 1), departure("b", 3), departure("c", 5), departure("d", 16), now = 8)

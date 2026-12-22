@@ -143,13 +143,15 @@ extension RouteOption {
         return option
     }
 
-    /// Each card's "+N min" against the soonest there as the cards now stand, between the clock times
-    /// they show. The order of the list doesn't change under your finger.
-    static func compared(_ options: [RouteOption]) -> [RouteOption] {
-        guard let soonest = options.filter({ !$0.journey.isBlocked }).map(\.journey.arrival).min() else { return options }
+    /// Each card's "+N min" against the soonest there of those you can still take, as the cards now
+    /// stand, between the clock times they show. The order of the list doesn't change under your finger.
+    static func compared(_ options: [RouteOption], now: Date) -> [RouteOption] {
+        let isOpen = { (option: RouteOption) in !option.journey.isBlocked && !StaleResults.isGone(option.journey, now: now) }
+        guard let soonest = options.filter(isOpen).map(\.journey.arrival).min() else { return options }
         return options.map { option in
             guard !option.journey.isBlocked else { return option }
             var option = option
+            guard isOpen(option) else { option.minutesLater = 0; return option }
             option.minutesLater = max(0, JourneyRanker.minute(option.journey.arrival) - JourneyRanker.minute(soonest))
             return option
         }

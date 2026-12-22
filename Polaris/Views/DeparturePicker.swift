@@ -18,18 +18,18 @@ struct DeparturePicker: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @ScaledMetric(relativeTo: .subheadline) private var segment = 62
     @ScaledMetric(relativeTo: .subheadline) private var height = 46
-    @ScaledMetric(relativeTo: .subheadline) private var liveOffset = 9
+    @ScaledMetric(relativeTo: .subheadline) private var liveOffset = 8
+    /// The button for them all.
+    @ScaledMetric(relativeTo: .subheadline) private var more = 52
     @State private var width: CGFloat = 320
     @Namespace private var namespace
 
     /// How many times fit beside the button for them all with their words whole. None are cut: fewer show instead.
-    static func room(width: CGFloat, segment: CGFloat) -> Int {
+    static func room(width: CGFloat, segment: CGFloat, more: CGFloat = 52) -> Int {
         max(1, min(6, Int((width - 2 * inset - more) / segment)))
     }
 
     static let inset: CGFloat = 3
-    /// The button for them all.
-    static let more: CGFloat = 52
     /// One or two times don't stretch across the page.
     private static let widest: CGFloat = 132
 
@@ -48,7 +48,7 @@ struct DeparturePicker: View {
     // MARK: One control
 
     private var control: some View {
-        let shown = DepartureChoices.make(board, for: ride, ready: ready, now: now, differences: differences, room: Self.room(width: width, segment: segment))
+        let shown = DepartureChoices.make(board, for: ride, ready: ready, now: now, differences: differences, room: Self.room(width: width, segment: segment, more: more))
         let mixed = isShared || shown.choices.contains { $0.line != nil }
         return HStack(spacing: 0) {
             ForEach(shown.choices) { choice in
@@ -67,7 +67,7 @@ struct DeparturePicker: View {
                 .foregroundStyle(Self.quiet)
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
-                .frame(width: Self.more - 1)
+                .frame(width: more - 1)
                 .frame(maxHeight: .infinity)
                 .contentShape(.rect)
             }
@@ -113,6 +113,7 @@ struct DeparturePicker: View {
             .lineLimit(1)
             .minimumScaleFactor(0.8)
             .padding(.vertical, 5)
+            .padding(.horizontal, 2)
             .frame(maxWidth: Self.widest, maxHeight: .infinity)
             .background {
                 if choice.isYours, !choice.isOff {
@@ -124,10 +125,10 @@ struct DeparturePicker: View {
             }
             .contentShape(.rect)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(SteadyButtonStyle())
         .disabled(choice.isOff)
-        .accessibilityLabel(DepartureChoices.spoken(choice, ride: ride, now: now))
-        .accessibilityAddTraits(choice.isYours ? .isSelected : [])
+        .accessibilityLabel(DepartureChoices.spoken(choice, ride: ride, now: now, isShared: mixed))
+        .accessibilityAddTraits(choice.isYours && !choice.isOff ? .isSelected : [])
         .accessibilityHint(choice.isYours || choice.isOff ? "" : "Takes this one")
     }
 
@@ -140,40 +141,51 @@ struct DeparturePicker: View {
     /// Side by side they would be cut off: one under another, yours ticked.
     private var rows: some View {
         let shown = DepartureChoices.make(board, for: ride, ready: ready, now: now, differences: differences, room: 4)
+        let mixed = isShared || shown.choices.contains { $0.line != nil }
         return VStack(alignment: .leading, spacing: 0) {
             ForEach(shown.choices) { choice in
                 Button { if !choice.isYours { onPick(choice.departure) } } label: {
                     HStack(alignment: .firstTextBaseline, spacing: 10) {
                         VStack(alignment: .leading, spacing: 0) {
-                            Text([choice.line, choice.departure.expected.clock].compactMap { $0 }.joined(separator: " · "))
-                                .font(.body.weight(choice.isYours ? .bold : .medium))
-                                .monospacedDigit()
-                                .strikethrough(choice.isOff)
-                                .foregroundStyle(choice.isOff || choice.departure.isLate && !choice.isTooSoon ? Theme.warning : choice.isTooSoon ? Self.faint : Theme.ink)
-                            Text(choice.caption).font(.subheadline).foregroundStyle(.secondary)
+                            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                Text(choice.departure.expected.clock)
+                                    .font(.body.weight(choice.isYours ? .bold : .medium))
+                                    .monospacedDigit()
+                                    .strikethrough(choice.isOff)
+                                    .foregroundStyle(choice.isOff || choice.departure.isLate && !choice.isTooSoon ? Theme.warning : choice.isTooSoon ? Self.faint : Theme.ink)
+                                if choice.departure.isRealtime, !choice.isOff, !choice.isTooSoon { LiveDot() }
+                            }
+                            Text([mixed ? choice.line ?? LinePill.shortName(ride.line ?? "") : nil, choice.caption].compactMap { $0 }.joined(separator: ", "))
+                                .font(.subheadline)
+                                .foregroundStyle(Self.quiet)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                         Spacer(minLength: 0)
-                        if choice.isYours { Image(systemName: "checkmark").font(.body.weight(.semibold)).foregroundStyle(Theme.tint) }
+                        if choice.isYours, !choice.isOff { Image(systemName: "checkmark").font(.body.weight(.semibold)).foregroundStyle(Theme.tint) }
                     }
                     .padding(.vertical, 8)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(.rect)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(SteadyButtonStyle())
                 .disabled(choice.isOff)
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel(DepartureChoices.spoken(choice, ride: ride, now: now))
-                .accessibilityAddTraits(choice.isYours ? [.isButton, .isSelected] : .isButton)
+                .accessibilityLabel(DepartureChoices.spoken(choice, ride: ride, now: now, isShared: mixed))
+                .accessibilityAddTraits(choice.isYours && !choice.isOff ? [.isButton, .isSelected] : .isButton)
                 .accessibilityHint(choice.isYours || choice.isOff ? "" : "Takes this one")
                 Divider()
             }
             if shown.choices.isEmpty { Text("No more listed").font(.body).foregroundStyle(.secondary).padding(.vertical, 8) }
             Button(action: onAll) {
-                Text("All departures")
-                    .font(.body)
-                    .padding(.vertical, 10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(.rect)
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text("All departures").fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right").font(.subheadline.weight(.semibold))
+                }
+                .font(.body)
+                .foregroundStyle(Theme.tintInk)
+                .padding(.vertical, 10)
+                .contentShape(.rect)
             }
             .buttonStyle(.plain)
         }

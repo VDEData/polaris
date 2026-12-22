@@ -109,6 +109,9 @@ internal object PolarisBusLayers {
     private const val BUS_RED_NIGHT = 0xFFEF4444.toInt()
     /** How far a bus's colour fades to the map's paper once TfL has gone quiet. */
     private const val STALE_FADE = 0.45f
+    private const val ETA_TEXT_DP = 10.5f
+    /** How far below a bus's middle its minutes start, in lines of them, by [etaClearanceTier]. */
+    private val ETA_OFFSETS = floatArrayOf(1.45f, 2.05f, 2.65f)
     private const val GROUP_STOPS = "stops"
     private const val GROUP_BUSES = "buses"
     private const val GROUP_SHARED = "shared"
@@ -246,15 +249,15 @@ internal object PolarisBusLayers {
                 .withProperties(
                     PropertyFactory.textField(Expression.get("eta")),
                     PropertyFactory.textFont(arrayOf("Noto Sans Bold")),
-                    PropertyFactory.textSize(10.5f),
+                    PropertyFactory.textSize(ETA_TEXT_DP),
                     PropertyFactory.textAnchor(Property.TEXT_ANCHOR_TOP),
                     PropertyFactory.textOffset(
                         Expression.switchCase(
                             Expression.eq(Expression.get("etaTier"), Expression.literal(2)),
-                            Expression.literal(arrayOf(0f, 2.65f)),
+                            Expression.literal(arrayOf(0f, ETA_OFFSETS[2])),
                             Expression.eq(Expression.get("etaTier"), Expression.literal(1)),
-                            Expression.literal(arrayOf(0f, 2.05f)),
-                            Expression.literal(arrayOf(0f, 1.45f)),
+                            Expression.literal(arrayOf(0f, ETA_OFFSETS[1])),
+                            Expression.literal(arrayOf(0f, ETA_OFFSETS[0])),
                         ),
                     ),
                     PropertyFactory.textColor(if (colors.isNight) Color.WHITE else PolarisColors.Navy.toArgb()),
@@ -372,8 +375,8 @@ internal object PolarisBusLayers {
 
         val features = prepared.map { (bus, highlighted, key) ->
             val coord = positions[bus.id] ?: bus.coordinate
-            val heading = bus.heading?.takeIf { !bus.waiting && !bus.isDot }
-            val etaLabel = if (bus.isDot || !bus.saysDue) "" else formatEtaLabel(context, bus.etaSeconds(now))
+            val heading = headingShown(bus)
+            val etaLabel = if (bus.isDot || !bus.saysDue || minutesCoverYours(bus, shown, positions, degreesPerDp)) "" else formatEtaLabel(context, bus.etaSeconds(now))
             cache.ensure(style, key) {
                 if (bus.isDot) liveBusDotBitmap(context, colors, bus.isStale)
                 else liveBusPillBitmap(
@@ -421,6 +424,25 @@ internal object PolarisBusLayers {
         return buses.mapNotNull { bus ->
             val mark = marks[bus.id] ?: return@mapNotNull null
             bus.copy(isDot = mark == LiveBusStore.Mark.dot, saysDue = mark == LiveBusStore.Mark.due)
+        }
+    }
+
+    private fun headingShown(bus: LiveBusStore.DrawnBus): Double? = bus.heading?.takeIf { !bus.waiting && !bus.isDot }
+
+    /**
+     * Whether the minutes under this bus would print over the pill of yours, or of the one you tapped:
+     * every bus's minutes are drawn above every pill, and "476" with "3 min" on it says neither.
+     */
+    internal fun minutesCoverYours(bus: LiveBusStore.DrawnBus, buses: List<LiveBusStore.DrawnBus>, positions: Map<String, Coordinate>, degreesPerDp: Double): Boolean {
+        if (bus.isYours || bus.isSelected || degreesPerDp <= 0) return false
+        val at = positions[bus.id] ?: bus.coordinate
+        val below = (ETA_OFFSETS[etaClearanceTier(headingShown(bus))] + 0.6f) * ETA_TEXT_DP
+        return buses.any { other ->
+            if (!other.isYours && !other.isSelected) return@any false
+            val pill = positions[other.id] ?: other.coordinate
+            val across = (at.longitude - pill.longitude) * cos(Math.toRadians(pill.latitude)) / degreesPerDp
+            val down = (pill.latitude - at.latitude) / degreesPerDp + below
+            kotlin.math.abs(across) < 42 && kotlin.math.abs(down) < 18
         }
     }
 

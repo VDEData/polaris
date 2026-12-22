@@ -27,7 +27,7 @@ struct GuidanceBanner: View {
                     .monospacedDigit()
                     // Two lines, so a long station ("Get off at Farringdon Underground Station") is
                     // whole; more at the largest sizes.
-                    .lineLimit(typeSize.isAccessibilitySize ? 4 : 2)
+                    .lineLimit(typeSize.isAccessibilitySize ? 3 : 2)
                     .minimumScaleFactor(0.85)
                     .fixedSize(horizontal: false, vertical: true)
                 Text(banner.detail)
@@ -47,7 +47,7 @@ struct GuidanceBanner: View {
                     .foregroundStyle(Theme.tint)
                 } else if let then = banner.then {
                     // Two lines on a narrow window, so the platform at its end isn't cut.
-                    Text(then).font(.subheadline).foregroundStyle(.white.opacity(0.75)).lineLimit(router.isNarrow || typeSize.isAccessibilitySize ? 2 : 1)
+                    Text(then).font(.subheadline).foregroundStyle(.white.opacity(0.75)).lineLimit(router.isNarrow && !typeSize.isAccessibilitySize ? 2 : 1)
                 }
             }
             Spacer(minLength: 0)
@@ -60,8 +60,9 @@ struct GuidanceBanner: View {
         .glassEffect(.regular.tint(.black.opacity(0.55)), in: .rect(cornerRadius: 24))
         .environment(\.colorScheme, .dark)
         .padding(.horizontal, 10)
-        // A sign over the map: past this size it would cover the map it describes.
-        .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+        // A sign over the map: past this size it would cover the map it describes, and push the
+        // map's buttons under the sheet.
+        .dynamicTypeSize(...(router.isShort || router.isNarrow ? DynamicTypeSize.accessibility1 : .accessibility2))
         // With no status bar above (the Duo's cover) the banner would touch the top edge.
         .padding(.top, router.hasNoTopInset ? 10 : 2)
         .accessibilityElement(children: .combine)
@@ -274,7 +275,7 @@ struct LiveGuide: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
             Spacer(minLength: 4)
-            Button { trip.undo() } label: { Text("Undo").tapRoom(horizontal: 12, vertical: 14) }
+            Button { trip.undo() } label: { Text("Undo").foregroundStyle(Theme.tintInk).tapRoom(horizontal: 12, vertical: 14) }
                 .font(.footnote.weight(.semibold))
                 .buttonStyle(.bordered)
                 .buttonBorderShape(.capsule)
@@ -359,7 +360,7 @@ struct LiveGuide: View {
                 }
                 Spacer(minLength: 4)
                 if trip.canFindFaster {
-                    Button { trip.findFaster() } label: { Text("Try again").tapRoom(horizontal: 12, vertical: 14) }
+                    Button { trip.findFaster() } label: { Text("Try again").foregroundStyle(Theme.tintInk).tapRoom(horizontal: 12, vertical: 14) }
                         .font(.footnote.weight(.semibold))
                         .buttonStyle(.bordered)
                         .buttonBorderShape(.capsule)
@@ -370,7 +371,9 @@ struct LiveGuide: View {
             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
         default:
             if trip.canFindFaster {
-                Button("Find a faster way", systemImage: "arrow.triangle.branch") { trip.findFaster() }
+                Button { trip.findFaster() } label: {
+                    Label("Find a faster way", systemImage: "arrow.triangle.branch").foregroundStyle(Theme.tintInk)
+                }
                     .font(.subheadline.weight(.semibold))
                     .buttonStyle(.bordered)
                     .buttonBorderShape(.capsule)
@@ -390,8 +393,7 @@ struct LiveGuide: View {
             Button { trip.take(step) } label: {
                 Label(trip.title(of: step), systemImage: symbol(step))
                     .font(.subheadline.weight(.semibold))
-                    // The tint on its own wash is under 3:1 in daylight.
-                    .foregroundStyle(Theme.ink)
+                    .foregroundStyle(Theme.tintInk)
                     .frame(maxWidth: .infinity, minHeight: 32)
             }
             .buttonStyle(.bordered)
@@ -524,7 +526,7 @@ struct LiveGuideHeader: View {
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .monospacedDigit()
-                .lineLimit(typeSize.isAccessibilitySize ? 5 : 3)
+                .lineLimit(3)
                 .minimumScaleFactor(0.85)
         }
         // Keyed to the title as shown: a walk moves the estimate by seconds every tick.

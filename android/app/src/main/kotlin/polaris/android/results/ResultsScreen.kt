@@ -45,6 +45,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -115,6 +116,7 @@ import polaris.engine.SourceFailure
 import polaris.engine.StaleResults
 import polaris.engine.StopName
 import polaris.engine.TimeMode
+import kotlinx.coroutines.launch
 import java.time.Instant
 import kotlin.math.roundToInt
 
@@ -178,6 +180,15 @@ fun ResultsScreen(
     LaunchedEffect(leads.map { it.id }, ui.isSearching, lifecycle) {
         if (leads.isEmpty() || ui.isSearching) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) { planner.followFirstBuses(leads) { graph.settings.tflKey } }
+    }
+
+    // A route whose time has gone moves on to its next departures, asked for once. Not in the effect's
+    // own scope: the first to come in changes what has gone, which would cancel the rest on their way.
+    val gone = if (ui.isSearching || leaving.isArriveBy) emptyList() else cards.gone(now)
+    val loading = rememberCoroutineScope()
+    LaunchedEffect(gone.map { it.id }, lifecycle) {
+        if (gone.isEmpty()) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) { for (route in gone) loading.launch { planner.loadDepartures(route) } }
     }
 
     // The map: every listed route framed, the shown one in colour, the others faint.
@@ -282,7 +293,7 @@ private fun LazyListScope.routeCards(
 ) {
     val ranked = ui.ranked
     val arriveBy = ui.query.time.isArriveBy
-    val reference = reference(cards, arriveBy)
+    val reference = cards.reference(arriveBy, now)
     val shown = cards.shown(ui.selectedId)?.id
     val openAll: (RouteCards.Card, Leg?) -> Unit = { card, ride ->
         model.open(card)
@@ -322,10 +333,6 @@ private fun LazyListScope.routeCards(
     }
     ui.nothing?.let { why -> item(key = "empty") { NoRouteNote(why, ui.query, ui.resolved, isTight = needsAll, tryAgain = model::searchAgain) } }
 }
-
-/** What each card's "+3 min" is measured against: the earliest arrival (or, arriving by a time, the latest departure). */
-private fun reference(cards: RouteCards, arriveBy: Boolean): Instant? =
-    if (arriveBy) cards.top.maxOfOrNull { it.option.journey.departure } else cards.top.minOfOrNull { it.option.journey.arrival }
 
 @Composable
 private fun moreLabel(more: List<RouteOption>): String {
@@ -788,7 +795,7 @@ private fun RouteSummary(option: RouteOption, isBest: Boolean, reference: Instan
     // Too late to set off on it: greyed, and it says when it was due instead of where to board.
     val gone = if (j.isBlocked || !StaleResults.isGone(j, now)) null else stringResource(R.string.journey_has_gone, Clock.of(j.departure))
     val delta = reference?.let {
-        val minutes = RouteCards.minutesBehind(j, it, arriveBy)
+        val minutes = RouteCards.minutesLater(j, it, arriveBy, now)
         if (minutes > 0) (if (arriveBy) stringResource(R.string.route_leave_earlier, minutes) else stringResource(R.string.route_later, minutes)) else null
     }
     val platformWords = j.transitLegs.firstOrNull()?.let { ride -> ride.platform?.let { standingText(ride, it) } }

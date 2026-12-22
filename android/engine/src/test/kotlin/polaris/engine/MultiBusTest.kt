@@ -214,6 +214,61 @@ class MultiBusTest {
 
     // A route's page
 
+    /**
+     * One line's times kept up don't vouch for another's that stopped coming: its buses leave the
+     * map, and Go doesn't find you on one where it was two minutes ago.
+     */
+    @Test fun aLineTfLStoppedAnsweringForIsNotFreshBecauseAnotherIs() = runTest {
+        fun due(line: String) = arrayOf(prediction("BUS$line", line, 1, 200), prediction("BUS$line", line, 2, 600))
+        var isDown = false
+        val http = http {
+            asked += it.asked
+            val lines = it.arrivalLines
+            when {
+                lines == null -> route(it)
+                "380" in lines && isDown -> throw IOException("timed out")
+                else -> json(arrivalsJson(*lines.flatMap { line -> due(line).toList() }.toTypedArray()))
+            }
+        }
+        val clock = { after(currentTime / 1000.0) }
+        val feed = TfLBusFeed(http, TfLRequestBudget(1000), clock, StandardTestDispatcher(testScheduler))
+        val store = LiveBusStore(http, clock = clock, dispatcher = StandardTestDispatcher(testScheduler), feed = feed)
+        val rides = RideTimes(feed)
+        // The 244 is asked about for a card on the list too, so the 380 is left to be asked about alone.
+        rides.refresh(listOf(watch244), null, clock())
+        passTime(10.0)
+        follow(store, watchBoth)
+        assertEquals(setOf("BUS244", "BUS380"), store.rendered.value.buses.map { it.id }.toSet())
+        isDown = true
+        repeat(4) {
+            passTime(if (it == 0) 21.0 else 30.0)
+            rides.refresh(listOf(watch244), null, clock())
+        }
+        passTime(12.0)
+        assertEquals(listOf("Line/244/Arrivals", "Line/380/Arrivals"), timesAsked.takeLast(2))
+        assertEquals(listOf("BUS244"), store.rendered.value.buses.map { it.id })
+        assertFalse(store.rendered.value.buses.single().isStale)
+        val known = assertNotNull(store.ride.value)
+        assertTrue(known.isFresh(clock()))
+        val there = known.buses(known.lines.last(), clock()).single()
+        assertEquals("BUS380", there.id)
+        assertNull(known.yours(there.coordinate, last = "BUS380", chosen = "BUS380", now = clock())?.takeIf { it.second.id == "BUS380" })
+    }
+
+    /** One that turns before your stop off isn't one of yours coming: it's on the map, with no time on it. */
+    @Test fun aBusThatTurnsBackSaysNoTimeOnTheMap() = runTest {
+        val short = arrayOf(prediction("SHORT", "244", 1, 120), prediction("SHORT", "244", 2, 400))
+        val onItsWay = arrayOf(prediction("BUS244", "244", 1, 200), prediction("BUS244", "244", 3, 920))
+        val store = store { if (it.arrivalLines != null) json(arrivalsJson(*short, *onItsWay)) else route(it) }
+        store.mark(LiveBusStore.Marks(yours = "BUS244", onlyComing = false))
+        follow(store, watch244)
+        val drawn = store.rendered.value.buses.associateBy { it.id }
+        assertEquals(after(200), drawn["BUS244"]?.dueAtBoarding)
+        assertNotNull(drawn["SHORT"])
+        assertNull(drawn["SHORT"]?.dueAtBoarding)
+        assertEquals(listOf("BUS244"), LiveBusStore.coming(store.rendered.value.buses, null, null).map { it.id })
+    }
+
     @Test fun theMapShowsTheNextFewComingYoursAndTheOneYouTapped() {
         fun bus(id: String, due: Int?, waiting: Boolean = false) = LiveBusStore.DrawnBus(id, "244", "244", stopA, null, "",
             dueAtBoarding = due?.let { after(it * 60) }, stopsAway = due?.let { 3 }, isYours = false, isSelected = false, waiting = waiting)

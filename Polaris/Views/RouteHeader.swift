@@ -13,9 +13,18 @@ struct RouteHeader: View {
 
     var body: some View {
         if typeSize.isAccessibilitySize {
+            // Go before the detail, so it's on the first screenful of a short screen too.
             VStack(alignment: .leading, spacing: 12) {
                 words
                 if notRunning == nil { go(fills: true) }
+                if notRunning == nil, !plan.needsAnother {
+                    // No figure left on a line without its unit.
+                    Text(rest(with: [changes, walking]).replacing(" min", with: "\u{A0}min").replacing(" change", with: "\u{A0}change").replacing(" walk", with: "\u{A0}walk"))
+                        .font(.subheadline)
+                        .monospacedDigit()
+                        .foregroundStyle(Theme.quiet)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
         } else {
             HStack(spacing: 12) {
@@ -36,13 +45,13 @@ struct RouteHeader: View {
                     .font(.title2.weight(.bold))
                     .monospacedDigit()
                     .contentTransition(.numericText(countsDown: true))
-                    .foregroundStyle(plan.cancelled != nil ? AnyShapeStyle(Theme.warning) : plan.needsAnother ? AnyShapeStyle(.secondary) : AnyShapeStyle(Theme.ink))
+                    .foregroundStyle(plan.cancelled != nil ? Theme.warning : plan.needsAnother ? Theme.quiet : Theme.ink)
                     .fixedSize(horizontal: false, vertical: true)
                 facts
                     .font(.subheadline)
                     .monospacedDigit()
                     .contentTransition(.numericText())
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Theme.quiet)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -63,7 +72,7 @@ struct RouteHeader: View {
         if plan.needsAnother {
             Text("Go finds another way")
         } else if typeSize.isAccessibilitySize {
-            Text(line(with: []))
+            Text(arrive)
         } else {
             ViewThatFits(in: .horizontal) {
                 Text(line(with: [changes, walking])).lineLimit(1)
@@ -73,13 +82,18 @@ struct RouteHeader: View {
         }
     }
 
-    private func line(with more: [String?]) -> AttributedString {
+    private func line(with more: [String?]) -> AttributedString { arrive + AttributedString(" · \(rest(with: more))") }
+
+    private var arrive: AttributedString {
         // Past what a later ride's departures cover, it's about then.
         var arrive = AttributedString("Arrive \(plan.isGuess ? "about " : "")\(plan.journey.arrival.clock)")
         arrive.foregroundColor = Theme.ink
         arrive.font = .subheadline.weight(.semibold)
-        let rest = ([plan.journey.duration.minutesText] + more + [plan.journey.fare]).compactMap { $0 }.joined(separator: " · ")
-        return arrive + AttributedString(" · \(rest)")
+        return arrive
+    }
+
+    private func rest(with more: [String?]) -> String {
+        ([plan.journey.duration.minutesText] + more + [plan.journey.fare]).compactMap { $0 }.joined(separator: " · ")
     }
 
     private var changes: String? {
@@ -105,14 +119,14 @@ struct RouteHeader: View {
     }
 }
 
-/// Under the route: who found it, and the same trip in another app.
+/// Under the route: the same trip in another app, and who found it.
 struct RouteFoot: View {
     var journey: Journey
     var query: JourneyQuery
     @State private var showSources = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 0) {
             Menu {
                 ForEach(OpenIn.allCases) { app in
                     Button(app.name, systemImage: app.symbol) { app.open(query) }
@@ -130,21 +144,24 @@ struct RouteFoot: View {
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
-            .surface()
+            Divider().padding(.leading, 16)
             Button {
                 withAnimation(.snappy) { showSources.toggle() }
             } label: {
-                HStack(spacing: 5) {
+                HStack(spacing: 8) {
                     Text("Found by \(journey.providers.map(\.name).formatted(.list(type: .and)))")
+                        .foregroundStyle(Theme.ink)
                         .multilineTextAlignment(.leading)
+                    Spacer(minLength: 0)
                     Image(systemName: "chevron.down")
-                        .font(.caption2.weight(.semibold))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
                         .rotationEffect(.degrees(showSources ? 180 : 0))
                 }
-                .font(.footnote)
-                .foregroundStyle(.secondary)
+                .font(.subheadline)
                 .padding(.horizontal, 16)
-                .frame(minHeight: 44)
+                .padding(.vertical, 8)
+                .frame(minHeight: 48)
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
@@ -156,13 +173,15 @@ struct RouteFoot: View {
                             Text(provider.name).font(.footnote.weight(.medium))
                             Text(journey.sources.filter { $0.provider == provider }.map(\.variant).joined(separator: ", "))
                                 .font(.footnote)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(Theme.quiet)
                         }
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 16)
+                .padding(.bottom, 14)
             }
         }
+        .surface()
     }
 }

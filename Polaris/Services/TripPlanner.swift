@@ -65,21 +65,29 @@ final class TripPlanner {
 
     // MARK: In the list of routes
 
-    /// A route on the list, by TfL's live buses: when to leave and when it gets there as its own page
-    /// will say. Or by the departure you chose for it, live or not. Nil otherwise, and the search's
-    /// times stand.
+    /// A route on the list as its own page will say: when to leave and when it gets there by TfL's live
+    /// buses, by any departures already had for it, and by the ones you chose. Nil with none of those,
+    /// and the search's times stand.
     func live(_ journey: Journey, leaving time: TimeMode, at now: Date) -> Journey? {
-        guard !journey.isBlocked, let ride = journey.transitLegs.first else { return nil }
-        let isChosen = picks[ride.id]?.byYou == true
-        guard isChosen || liveState(ride, at: now) == .live else { return nil }
+        guard !journey.isBlocked, let first = journey.transitLegs.first,
+              liveState(first, at: now) == .live || departures.board(first)?.value?.departures.isEmpty == false
+                || journey.transitLegs.contains(where: { picks[$0.id]?.byYou == true }) else { return nil }
         let plan = plan(journey, leaving: time, at: now)
-        guard !plan.needsAnother, let service = plan.service(ride), service.isTracked || isChosen else { return nil }
+        guard !plan.needsAnother, plan.service(first) != nil else { return nil }
         var live = plan.journey
-        if let index = live.legs.firstIndex(where: { $0.id == ride.id }) {
-            live.legs[index] = live.legs[index].taking(service)
+        for (index, ride) in live.legs.enumerated() where ride.mode.isTransit {
+            guard let service = plan.service(ride) else { continue }
+            live.legs[index] = ride.taking(service)
             if service.isRealtime { live.legs[index].isRealtime = true }
         }
         return live
+    }
+
+    /// A route's departures, every ride of it, where they haven't been asked for yet.
+    func loadDepartures(_ journey: Journey) async {
+        await withTaskGroup(of: Void.self) { group in
+            for ride in journey.transitLegs where departures.board(ride) == nil { group.addTask { await self.departures.load(ride) } }
+        }
     }
 
     /// Keeps the first buses of the routes on the list up to date, in one request each half minute.
@@ -148,6 +156,8 @@ final class TripPlanner {
         while !Task.isCancelled {
             await sleeper(15)
             guard !Task.isCancelled else { return }
+            // Any that didn't come: when you'd get there rests on every one of them.
+            for ride in journey.transitLegs where departures.board(ride)?.value == nil { await departures.load(ride) }
             // Only the next ride's, and only once it's near: the store asks at most once a minute.
             let journey = plan(journey, leaving: time, at: clock()).journey
             guard let next = ride ?? journey.transitLegs.first,

@@ -350,6 +350,8 @@ final class MapScene {
     private(set) var busWatch: BusWatch?
     /// The bus a route is going for, by its registration: ringed among the others.
     private(set) var yourBus: String?
+    /// When the soonest bus you could catch is due at the watched ride's stop.
+    private(set) var busesFrom: Date?
     /// The bus stop pressed on the map, showing live buses across its routes.
     private(set) var busStopWatch: BusStopWatch?
     /// Places a search turned up, pinned while the search is a page beside the map.
@@ -391,6 +393,7 @@ final class MapScene {
         }
         content = .journey(journey, destination: destination)
         yourBus = nil
+        busesFrom = nil
         focusedLeg = nil
         busWatch = nil
         busStopWatch = nil
@@ -417,11 +420,13 @@ final class MapScene {
         frame(leg.path, withBus: holdsBus)
     }
 
-    /// The bus ride a route's page is following, and the bus it's going for. The camera stays put.
-    func watch(_ watch: BusWatch?, yours: String?) {
+    /// The bus ride a route's page is following, the bus it's going for, and when the soonest you
+    /// could catch is due. The camera stays put.
+    func watch(_ watch: BusWatch?, yours: String?, from: Date?) {
         guard isJourney, busStopWatch == nil else { return }
         if busWatch != watch { busWatch = watch }
         if yourBus != yours { yourBus = yours }
+        if busesFrom != from { busesFrom = from }
     }
 
     /// Your bus is on the map: a route's page widens to take it in, unless you've moved the map or
@@ -614,6 +619,12 @@ final class MapScene {
     /// enough to hide the end of a route (a map under 400 pt wide). Set by the map.
     var buttonLane: Double = 0
 
+    /// The share of what's showing of the map that its maker's logo and Legal link take along the bottom:
+    /// a bus framed at the edge isn't drawn over them. Set by the map.
+    private var creditLane: Double = 0
+
+    func setCreditLane(_ share: Double) { creditLane = share }
+
     /// What was framed last, to frame again when the window changes shape.
     private var lastFrame: (coordinates: [Coordinate], margin: Double)?
     /// You have panned or zoomed since: a fold or a turn keeps your view then.
@@ -659,6 +670,7 @@ final class MapScene {
         var framed = rect.insetBy(dx: -pad, dy: -pad)
         // Keep the route out from under the map's buttons on a narrow map.
         if buttonLane > 0 { framed.size.width += framed.width * buttonLane / (1 - buttonLane) }
+        if creditLane > 0 { framed.size.height += framed.height * creditLane / (1 - creditLane) }
         withAnimation(.smooth) { position = .rect(framed) }
     }
 }

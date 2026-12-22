@@ -27,6 +27,9 @@ data class DepartureChoices(
 
         /** Struck through: cancelled, or on a line with no service. */
         val isOff: Boolean get() = departure.isCancelled || departure.notRunning != null
+
+        /** The line to say with it: another's always, the ride's own only where more than one serves it ([isShared]), so each says whose it is. */
+        fun lineSaid(ride: Leg, isShared: Boolean = false): String? = line ?: ride.line.takeIf { isShared }
     }
 
     sealed interface Caption {

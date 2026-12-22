@@ -305,24 +305,39 @@ struct AlertLine: View {
     @State private var expanded = false
 
     var body: some View {
-        Button {
-            withAnimation(.snappy) { expanded.toggle() }
-        } label: {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Image(systemName: minor ? "info.circle" : "exclamationmark.triangle.fill")
-                    .foregroundStyle(minor ? AnyShapeStyle(.secondary) : AnyShapeStyle(Theme.warning))
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(alert.header).font(.caption.weight(.semibold))
-                    if expanded, let detail = alert.detail {
-                        Text(detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        // With nothing more to say it's words, not a button.
+        if alert.detail == nil {
+            line.accessibilityElement(children: .combine)
+        } else {
+            Button {
+                withAnimation(.snappy) { expanded.toggle() }
+            } label: {
+                line.tapRoom(above: 8, below: 12)
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint(expanded ? "Hides the full message" : "Shows the full message")
+        }
+    }
+
+    private var line: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Image(systemName: minor ? "info.circle" : "exclamationmark.triangle.fill")
+                .foregroundStyle(minor ? AnyShapeStyle(.secondary) : AnyShapeStyle(Theme.warning))
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    Text(alert.header).font(.caption.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
+                    if alert.detail != nil {
+                        Image(systemName: "chevron.down").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                            .rotationEffect(.degrees(expanded ? 180 : 0))
+                            .accessibilityHidden(true)
                     }
                 }
-                Spacer(minLength: 0)
+                if expanded, let detail = alert.detail {
+                    Text(detail).font(.caption).foregroundStyle(Theme.quiet).fixedSize(horizontal: false, vertical: true)
+                }
             }
-            .multilineTextAlignment(.leading)
-            .tapRoom(vertical: 10)
+            Spacer(minLength: 0)
         }
-        .buttonStyle(.plain)
-        .accessibilityHint(expanded ? "" : "Shows the full message")
+        .multilineTextAlignment(.leading)
     }
 }

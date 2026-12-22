@@ -49,8 +49,16 @@ struct DepartureBoard: Hashable, Sendable {
     var followed: Set<String> = []
     /// No board at all: only the departure you were going for, with nothing else known.
     var isOnlyYours = false
+    /// TfL's live buses with no timetable after them, so nothing past the half hour it looks ahead.
+    var isLiveOnly = false
 
     var planned: Departure? { departures.first { $0.id == plannedID } }
+
+    /// Whether one leaving at `time` would be on it. (A board with nothing on it says nothing: a source
+    /// that spells the stop off another way leaves them all out.)
+    func lists(_ time: Date, at now: Date) -> Bool {
+        !isOnlyYours && !departures.isEmpty && (!isLiveOnly || time < now.addingTimeInterval(Self.liveCover))
+    }
 
     /// What the stop's own feed warns of, unless `notices` on the ride already say it: TfL's word on
     /// the line is the better one, but "Stop closed" is not about the line.

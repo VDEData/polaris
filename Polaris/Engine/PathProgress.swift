@@ -803,17 +803,21 @@ struct TripTimeline: Equatable, Sendable {
     ///   - liveArrival: when the vehicle you're on gets in, where the operator says (TfL's buses).
     ///   - walkLeft: on the walk you're on, seconds of walking left, from a fix.
     ///   - insisted: rides whose board has the departure you chose yourself, kept while you can make it.
+    ///   - held: rides you've been told which departure to go for, worth running for on the way there.
     static func make(_ plan: Journey, log: TripLog, current: Int, now: Date,
-                     liveArrival: Date? = nil, walkLeft: TimeInterval? = nil, insisted: Set<UUID> = [],
+                     liveArrival: Date? = nil, walkLeft: TimeInterval? = nil, insisted: Set<UUID> = [], held: Set<UUID> = [],
                      board: (Leg) -> DepartureBoard?) -> TripTimeline {
         var steps: [Step] = []
         // When you're free to start the next leg.
         var ready: Date?
+        // When the walk you're on could have you at the stop: it may not be time to set off yet.
+        var soonest: Date?
         for (index, leg) in plan.legs.enumerated() {
             let step: Step
             if leg.mode.isTransit {
-                step = ride(plan, index, log: log, current: current, now: now, ready: ready,
-                            liveArrival: index == current ? liveArrival : nil, insisted: insisted.contains(leg.id), board: board)
+                step = ride(plan, index, log: log, current: current, now: now, ready: ready, soonest: soonest,
+                            liveArrival: index == current ? liveArrival : nil, insisted: insisted.contains(leg.id),
+                            held: held.contains(leg.id) || insisted.contains(leg.id), board: board)
                 // Still aboard after it was due: the rest waits on it.
                 ready = index == current && log.boardings[index] != nil && log.ended[index] == nil
                     ? max(step.arrival, now) : step.arrival
@@ -828,6 +832,7 @@ struct TripTimeline: Equatable, Sendable {
                 }
                 step = Step(departure: min(start, end), arrival: end)
                 ready = end
+                soonest = index == current ? min(end, now.addingTimeInterval(walkLeft ?? leg.duration)) : nil
             }
             steps.append(step)
         }
@@ -849,8 +854,8 @@ struct TripTimeline: Equatable, Sendable {
         return TripTimeline(journey: journey, steps: steps)
     }
 
-    private static func ride(_ plan: Journey, _ index: Int, log: TripLog, current: Int, now: Date, ready: Date?,
-                             liveArrival: Date?, insisted: Bool, board: (Leg) -> DepartureBoard?) -> Step {
+    private static func ride(_ plan: Journey, _ index: Int, log: TripLog, current: Int, now: Date, ready: Date?, soonest arrive: Date?,
+                             liveArrival: Date?, insisted: Bool, held: Bool, board: (Leg) -> DepartureBoard?) -> Step {
         let leg = plan.legs[index]
         let ended = log.ended[index]
         // On it: from the departure you got on, or the moment you did.
@@ -870,11 +875,11 @@ struct TripTimeline: Equatable, Sendable {
         let asPlanned = planned.map(timed) ?? Step(departure: leg.departure, arrival: leg.arrival)
         // At a change, one from the next stop along is a longer walk away. (The walk to a first ride is
         // the plan's, which already goes to the stop its departure leaves from.)
-        let isChange = index > current && plan.legs[..<index].contains(where: \.mode.isTransit)
+        let isChange = plan.legs[..<index].contains(where: \.mode.isTransit)
         let further = { (departure: Departure?) -> TimeInterval in isChange ? departure?.extraWalk(from: leg) ?? 0 : 0 }
         // Whatever leaves from `from` and gets there first (consistently comparing arrivals).
-        let soonest = { (from: Date) -> Step? in
-            running.filter { $0.expected >= from.addingTimeInterval(further($0)) }
+        let first = { (departures: [Departure]) -> Step? in
+            departures
                 .min {
                     let a = $0.arrivalThere ?? $0.expected.addingTimeInterval(leg.duration)
                     let b = $1.arrivalThere ?? $1.expected.addingTimeInterval(leg.duration)
@@ -882,6 +887,7 @@ struct TripTimeline: Equatable, Sendable {
                 }
                 .map(timed)
         }
+        let soonest = { (from: Date) in first(running.filter { $0.expected >= from.addingTimeInterval(further($0)) }) }
         // Nothing known leaves late enough: at least as late as the board reaches. A guess, so to
         // the next whole minute: it moves once a minute while you wait with no board, not with
         // every look at the clock (each one an update to the Lock Screen).
@@ -891,6 +897,15 @@ struct TripTimeline: Equatable, Sendable {
             return Step(departure: departure, arrival: departure.addingTimeInterval(leg.duration), isEstimate: true)
         }
         let plannedCancelled = known?.plannedID != nil && planned == nil
+        // Its departures are listed past the plan's time and none of them is the plan's: that time is
+        // the plan's word alone, so one that is listed comes before it, and without one it's a guess.
+        let unlisted = known.map { $0.plannedID == nil && $0.lists(leg.departure, at: now) } ?? false
+        let offPlan = plannedCancelled || unlisted
+        let unsure = { () -> Step in
+            var step = asPlanned
+            step.isEstimate = true
+            return step
+        }
 
         var step: Step
         if index < current {
@@ -901,8 +916,20 @@ struct TripTimeline: Equatable, Sendable {
             // has gone, then the next one you can still catch. Never one that has left: Go
             // doesn't know you're on it, so it can't promise the arrival it gives (underground,
             // where it can't see you, "I'm on it" times the trip from the train you're on).
-            if plannedCancelled || now > asPlanned.departure.addingTimeInterval(catchGrace) {
-                step = soonest(now.addingTimeInterval(-catchGrace)) ?? beyond(now)
+            let isGone = now > asPlanned.departure.addingTimeInterval(catchGrace)
+            // Off the ride before, one from the next stop along is as far a walk as it was before you got here.
+            let canMake = { (departure: Departure) -> Bool in
+                guard isChange, let ready else { return true }
+                return departure.expected >= ready.addingTimeInterval(further(departure) - PlannedTrip.hurry)
+            }
+            let isTooFar = planned.map { !canMake($0) } ?? false
+            if offPlan || isGone || isTooFar {
+                step = first(running.filter { departure in
+                    guard departure.expected >= now.addingTimeInterval(-catchGrace), canMake(departure) else { return false }
+                    // Yours has gone from one stop: another stop's is a walk from there, since it left.
+                    guard isGone, !isTooFar, let planned else { return true }
+                    return departure.expected >= planned.expected.addingTimeInterval(departure.extraWalk(from: planned) - PlannedTrip.hurry)
+                }) ?? (unlisted && !isGone ? unsure() : beyond(now))
             } else {
                 step = asPlanned
             }
@@ -911,8 +938,15 @@ struct TripTimeline: Equatable, Sendable {
             // it's gone, then the next you'll reach. You get on earlier ones by saying so. A
             // change you walk to after a ride is timed from that ride, below.
             let reach = max(now, ready ?? now)
-            if plannedCancelled || now > asPlanned.departure.addingTimeInterval(catchGrace) {
-                step = soonest(reach) ?? beyond(reach)
+            // One you've been going for is worth a run, at twice a walking pace; one that leaves before
+            // you could be there however you hurry is no use to anybody.
+            let there = max(now, arrive ?? reach)
+            let run = held ? there.timeIntervalSince(now) / 2 : 0
+            let isTooFar = planned.map { $0.expected < there.addingTimeInterval(-run - PlannedTrip.hurry) } ?? false
+            let isGone = now > asPlanned.departure.addingTimeInterval(catchGrace)
+            if offPlan || isTooFar || isGone {
+                let from = isTooFar ? there : reach
+                step = soonest(from) ?? (unlisted && !isGone ? unsure() : beyond(from))
             } else {
                 step = asPlanned
             }
@@ -927,7 +961,9 @@ struct TripTimeline: Equatable, Sendable {
             let shift = at.timeIntervalSince(plannedAt)
             // As tight as the plan had it is fine; running early, it can go before you're there.
             let leaves = min(from, leg.departure).addingTimeInterval(walkOn - 30)
-            if abs(shift) < onPlan, !plannedCancelled, asPlanned.departure >= leaves {
+            if unlisted {
+                step = soonest(from) ?? (asPlanned.departure >= leaves ? unsure() : beyond(from))
+            } else if abs(shift) < onPlan, !plannedCancelled, asPlanned.departure >= leaves {
                 step = asPlanned
             } else if insisted, !plannedCancelled, asPlanned.departure >= at.addingTimeInterval(walkOn - PlannedTrip.hurry) {
                 // The one you chose, even if you'd have to hurry.

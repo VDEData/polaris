@@ -215,15 +215,30 @@ struct SectionHeader<Trailing: View>: View {
 /// Taps land this far outside a view too: room for a finger around something drawn small, with
 /// nothing around it moved.
 private struct TapRoom: Shape {
-    var horizontal: CGFloat
-    var vertical: CGFloat
-    func path(in rect: CGRect) -> Path { Path(rect.insetBy(dx: -horizontal, dy: -vertical)) }
+    var horizontal: CGFloat = 0
+    var top: CGFloat
+    var bottom: CGFloat
+    func path(in rect: CGRect) -> Path {
+        Path(CGRect(x: rect.minX - horizontal, y: rect.minY - top, width: rect.width + 2 * horizontal, height: rect.height + top + bottom))
+    }
+}
+
+/// A plain button that keeps its words' own colours when it can't be tapped: the system fades them
+/// by half, and what's gone or cancelled is already as quiet as can be read.
+struct SteadyButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.opacity(configuration.isPressed ? 0.5 : 1)
+    }
 }
 
 extension View {
     /// For a button's label: see `TapRoom`.
     func tapRoom(horizontal: CGFloat = 0, vertical: CGFloat = 0) -> some View {
-        contentShape(TapRoom(horizontal: horizontal, vertical: vertical))
+        contentShape(TapRoom(horizontal: horizontal, top: vertical, bottom: vertical))
+    }
+    /// More room on one side than the other, where another button is close.
+    func tapRoom(above: CGFloat, below: CGFloat) -> some View {
+        contentShape(TapRoom(top: above, bottom: below))
     }
 }
 

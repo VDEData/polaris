@@ -750,7 +750,8 @@ class LiveBusStore(
         val drawn = mutableListOf<DrawnBus>()
         val approaching = mutableListOf<ApproachingSummary>()
         if (snapshot != null && !isLost) {
-            val placed = snapshot.lines.map { line -> line to snapshot.buses(line, placedAt) }
+            // One line's times gone old while another's were kept up say nothing about where its buses are.
+            val placed = snapshot.lines.filter { snapshot.isFresh(it, placedAt) }.map { line -> line to snapshot.buses(line, placedAt) }
             val yoursID = placed.firstOrNull { it.first.line.lineID == watch.lineID }
                 ?.let { (line, buses) -> yours(watch, line.stop?.id, buses) }
             val shown = placed.map { (line, buses) -> line to if (watch.isMultiLine) worthDrawing(buses, line, placedAt, selID) else buses }
@@ -767,6 +768,8 @@ class LiveBusStore(
                 val stopIndex = line.stopIndex
                 for (bus in buses) {
                     if (!seen.add(bus.id)) continue
+                    // One that turns before your stop off isn't one of yours coming, so it says no time.
+                    val isSaid = !isStale && !snapshot.finishesShort(bus, line)
                     drawn += DrawnBus(
                         id = bus.id,
                         lineID = line.line.lineID,
@@ -774,8 +777,8 @@ class LiveBusStore(
                         coordinate = bus.coordinate,
                         heading = bus.heading,
                         destination = bus.destination,
-                        dueAtBoarding = line.stop?.let { bus.due[it.id] }.takeIf { !isStale },
-                        stopsAway = if (!isStale && stopIndex != null && bus.nextStop <= stopIndex) stopIndex - bus.nextStop + 1 else null,
+                        dueAtBoarding = line.stop?.let { bus.due[it.id] }.takeIf { isSaid },
+                        stopsAway = if (isSaid && stopIndex != null && bus.nextStop <= stopIndex) stopIndex - bus.nextStop + 1 else null,
                         isYours = bus.id == yoursID,
                         isSelected = false,
                         waiting = bus.waiting,

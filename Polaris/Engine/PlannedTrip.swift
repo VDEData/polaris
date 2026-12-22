@@ -84,8 +84,8 @@ struct PlannedTrip: Equatable, Sendable {
         var reach = Reach.forRide(first, of: plan, leaving: time)
         if let walkLeft { reach.leadIn = walkLeft }
         let ready = reach.earliest(at: now)
-        // Never setting off before the time you asked to leave at.
-        let start = max(now, min(reach.notBefore ?? now, plan.departure))
+        // Never setting off before the time you asked to leave at, though a planner may have.
+        let start = max(now, reach.notBefore ?? now)
 
         var boards: [UUID: DepartureBoard] = [:]
         var lost: [UUID: Lost] = [:]
@@ -102,9 +102,7 @@ struct PlannedTrip: Equatable, Sendable {
             case .unseen:
                 // Nothing says it isn't coming, so it stays yours, by the last time it had.
                 yours = pick
-                var last = pick.departure
-                last.isRealtime = false
-                kept.departures = (kept.departures + [last]).sorted { $0.expected < $1.expected }
+                kept = kept.keeping(pick, at: now) ?? kept
             case .lost(let reason):
                 lost[leg.id] = Lost(pick: pick, reason: reason)
                 continue
@@ -172,8 +170,11 @@ struct PlannedTrip: Equatable, Sendable {
             atStop[leg.id] = timeline.steps[index - 1].arrival
         }
         var differences: [UUID: [String: TimeInterval]] = [:]
+        // With no saying when yours gets there, there's no saying what another would change.
+        let isGuess = timeline.steps.contains(where: \.isEstimate)
         for (index, leg) in plan.legs.enumerated() where comparing && !passed && cancelled == nil && leg.mode.isTransit {
             guard let known = boards[leg.id], let ready = atStop[leg.id] else { continue }
+            guard !isGuess else { differences[leg.id] = [:]; continue }
             let open = known.departures.filter { !$0.isCancelled && $0.id != known.plannedID && $0.expected >= ready.addingTimeInterval($0.extraWalk(from: leg) - hurry) }
             differences[leg.id] = open.prefix(24).reduce(into: [:]) { found, departure in
                 var all = asked
@@ -182,6 +183,9 @@ struct PlannedTrip: Equatable, Sendable {
                 let other = TripTimeline.make(leaving, log: TripLog(began: now), current: 0, now: now, insisted: insisted.union([leg.id])) { all[$0.id] }
                 // Past what a later ride's departures cover it would be a guess.
                 guard !other.steps.contains(where: \.isEstimate) else { return }
+                // Earlier, with a later ride's departures still to come in: what it could meet there isn't known.
+                if departure.expected < timeline.steps[index].departure,
+                   plan.legs[(index + 1)...].contains(where: { $0.mode.isTransit && boards[$0.id] == nil }) { return }
                 found[departure.id] = DepartureBoard.shown(other.arrival, after: timeline.arrival)
             }
         }
@@ -264,11 +268,13 @@ extension Departure {
 
     /// Metres from the ride's own stop to the one this leaves from, where it's another stop. The
     /// letters on their flags settle it; without them, sources put one stop up to 60 m apart.
-    func otherStop(from ride: Leg) -> Double? {
-        guard let start = ride.start, mode == .bus else { return nil }
+    func otherStop(from ride: Leg) -> Double? { ride.start.flatMap { otherStop(from: $0, platform: ride.platform) } }
+
+    private func otherStop(from start: Coordinate, platform own: String?) -> Double? {
+        guard mode == .bus else { return nil }
         let metres = start.distance(to: stopCoordinate)
         guard metres < 1_000 else { return nil }
-        if let own = ride.platform.flatMap(Self.flag), let other = platform.flatMap(Self.flag) {
+        if let own = own.flatMap(Self.flag), let other = platform.flatMap(Self.flag) {
             return own == other ? nil : metres
         }
         return metres > 60 ? metres : nil
@@ -281,7 +287,10 @@ extension Departure {
     }
 
     /// The walk on to that stop, at a walking pace along streets.
-    func extraWalk(from ride: Leg) -> TimeInterval { otherStop(from: ride).map { $0 * 1.3 / Connection.walkingSpeed } ?? 0 }
+    func extraWalk(from ride: Leg) -> TimeInterval { otherStop(from: ride).map(Self.walk) ?? 0 }
+    /// The walk from the stop another one leaves from.
+    func extraWalk(from other: Departure) -> TimeInterval { otherStop(from: other.stopCoordinate, platform: other.platform).map(Self.walk) ?? 0 }
+    private static func walk(_ metres: Double) -> TimeInterval { metres * 1.3 / Connection.walkingSpeed }
 }
 
 extension Journey {

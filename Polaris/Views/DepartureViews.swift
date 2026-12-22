@@ -47,8 +47,8 @@ struct BoardSheet: View {
                 .navigationTitle(StopName.short(shown.board?.stopName ?? leg.fromName))
                 .navigationSubtitle(shared(by: shown, now: context.date).heading ?? "Calling at \(StopName.short(leg.toName))")
                 // A train's departures leave the buses you're waiting for on the map.
-                .onChange(of: watching(shown.board), initial: true) { _, watching in
-                    if trip == nil, leg.mode == .bus { scene.watch(watching.watch, yours: watching.yours) }
+                .onChange(of: watching(shown), initial: true) { _, watching in
+                    if trip == nil, leg.mode == .bus { scene.watch(watching.watch, yours: watching.yours, from: watching.from) }
                 }
         }
         .lowRestBar()
@@ -63,9 +63,10 @@ struct BoardSheet: View {
         }
         // During Go the map is following you.
         .onAppear { if trip == nil { scene.showBoarding(leg) } }
-        // Opened out wide, this page is the panel beside its route.
+        // Opened out wide, this page is the panel beside its route. During Go it stays a page: the map
+        // half has the way to go.
         .onChange(of: router.isPane) { _, isPane in
-            guard isPane, paneClose == nil, case .board? = router.path.last else { return }
+            guard isPane, trip == nil, paneClose == nil, case .board? = router.path.last else { return }
             router.boardForPanel = leg
             router.path.removeLast()
         }
@@ -99,11 +100,13 @@ struct BoardSheet: View {
     private struct Watching: Equatable {
         var watch: BusWatch?
         var yours: String?
+        var from: Date?
     }
 
-    private func watching(_ board: DepartureBoard?) -> Watching {
+    private func watching(_ shown: Shown) -> Watching {
         Watching(watch: TripPlanner.isSoon(leg, at: .now) ? planner.watch(leg) : nil,
-                 yours: board?.planned.flatMap { BusSnapshot.vehicle($0.id) })
+                 yours: shown.board?.planned.flatMap { BusSnapshot.vehicle($0.id) },
+                 from: shown.ready.map(BusRenderState.from(ready:)))
     }
 
     private func list(_ shown: Shown, now: Date) -> some View {
@@ -119,7 +122,7 @@ struct BoardSheet: View {
                         switch departures.board(leg) {
                         case .loading, nil: ProgressView().frame(maxWidth: .infinity, minHeight: 120)
                         case .failed(let reason): note(reason)
-                        case .loaded: note("Nothing stops at \(leg.toName) from here around \(leg.departure.clock).")
+                        case .loaded: note("Nothing stops at \(StopName.short(leg.toName)) from here around \(leg.departure.clock).")
                         }
                     }
                 }
@@ -145,17 +148,19 @@ struct BoardSheet: View {
         let common = Shared(open)
         return VStack(spacing: 0) {
             ForEach(Array(open.enumerated()), id: \.element.id) { index, departure in
-                let isYours = departure.id == board.plannedID && departure.notRunning == nil
+                let isYours = departure.id == board.plannedID && departure.notRunning == nil && !departure.isCancelled
                 if index > 0 { RowDivider() }
                 Button { take(departure, isYours: isYours) } label: {
                     BoardRow(departure: departure, isPlanned: isYours, now: now,
                              // Of the whole route, as the arrival beside it is; at the stop off where that's all there is.
-                             difference: isYours ? nil : shown.differences[departure.id] ?? (shown.arrival == nil ? board.shownDifference(departure) : nil),
+                             // With a ride after this one, that says nothing about when you get there.
+                             difference: isYours ? nil : shown.differences[departure.id]
+                                 ?? (shown.arrival == nil && journey.transitLegs.last?.id == leg.id ? board.shownDifference(departure) : nil),
                              isTooSoon: shown.ready.map { departure.isTooSoon(for: leg, ready: $0) } ?? false,
                              destination: StopName.short(leg.toName), shared: common, arrival: arrival(on: departure, isYours: isYours, shown),
                              platform: common.isOnePlatform ? nil : departure.platform.map { leg.standing(at: $0) })
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(SteadyButtonStyle())
                 .disabled(departure.isCancelled || departure.notRunning != nil || departure.hasGone(at: now))
                 .accessibilityAddTraits(isYours ? .isSelected : [])
                 .accessibilityHint(isYours || departure.hasGone(at: now) ? "" : "Takes this one")
@@ -253,7 +258,7 @@ private struct BoardRow: View {
     /// Under 400 pt for its row: the window is narrow, or the board is in a panel.
     private var isNarrow: Bool { router.isNarrow || boardIsNarrow }
 
-    private var isGone: Bool { departure.expected < now }
+    private var isGone: Bool { departure.hasGone(at: now) }
 
     var body: some View {
         Group {
@@ -277,9 +282,9 @@ private struct BoardRow: View {
         VStack(alignment: .leading, spacing: 4) {
             ViewThatFits(in: .horizontal) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    clock
+                    clock.fixedSize()
                     Spacer(minLength: 8)
-                    wait(alignment: .trailing)
+                    wait(alignment: .trailing).fixedSize()
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     clock
@@ -288,10 +293,13 @@ private struct BoardRow: View {
             }
             if !(shared.heading != nil && shared.isOneLine) { pill }
             if shared.heading == nil { headsign.fixedSize(horizontal: false, vertical: true) }
-            Text(detail(naming: false))
-                .font(.caption)
-                .foregroundStyle(Theme.quiet)
-                .fixedSize(horizontal: false, vertical: true)
+            let detail = detail(naming: false)
+            if !detail.isEmpty {
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(Theme.quiet)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.vertical, 8)
@@ -327,6 +335,7 @@ private struct BoardRow: View {
                 Text("Too soon").font(.caption).foregroundStyle(Theme.quiet)
             } else if let difference, !departure.isCancelled {
                 Text(DepartureChoices.change(difference)).font(.caption).foregroundStyle(Theme.quiet)
+                    .accessibilityLabel(DepartureChoices.spokenChange(DepartureChoices.change(difference)))
             }
         }
     }

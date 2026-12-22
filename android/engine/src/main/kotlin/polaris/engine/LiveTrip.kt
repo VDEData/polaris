@@ -327,7 +327,10 @@ class LiveTrip(
      */
     private fun knownBoard(ride: Leg): DepartureBoard? {
         val planned = journey.legs.firstOrNull { it.id == ride.id } ?: ride
-        return live.board(planned, timetable(planned), now)?.going(picks[ride.id])
+        val pick = picks[ride.id]
+        val board = live.board(planned, timetable(planned), now)?.going(pick) ?: return null
+        // The one you chose stays through an answer that misses it out, as on the route's page.
+        return pick?.let { board.keeping(it, now) } ?: board
     }
 
     /** When you can be at the stop of a ride still ahead, at the soonest. */
@@ -353,6 +356,8 @@ class LiveTrip(
         val index = journey.legs.indexOfFirst { it.id == ride.id }
         if (index < 0 || index < legIndex || (index == legIndex && boarded)) return emptyMap()
         val yours = timeline.steps.getOrNull(index)?.service?.id ?: return emptyMap()
+        // With no saying when yours gets there, there's no saying what another would change.
+        if (timeline.steps.any { it.isEstimate }) return emptyMap()
         val boards = journey.legs.map { if (it.mode.isTransit) rawBoard(it) else null }
         val from = Compared(timeline, boards, legIndex, Math.floorDiv(now.epochSecond, 60L))
         compared[ride.id]?.let { (known, differences) -> if (known == from) return differences }
@@ -360,12 +365,15 @@ class LiveTrip(
         val open = boards[index]?.departures.orEmpty().filter {
             !it.isCancelled && it.id != yours && it.expected >= ready.plusSeconds(it.extraWalk(ride) - PlannedTrip.HURRY_SECONDS)
         }
+        // A later ride's departures are still to come in: what an earlier one could meet there isn't known.
+        val isWaiting = journey.legs.indices.drop(index + 1).any { journey.legs[it].mode.isTransit && boards[it] == null }
         val differences = open.take(PlannedTrip.COMPARED).mapNotNull { departure ->
             val other = timed { leg ->
                 val at = journey.legs.indexOfFirst { it.id == leg.id }
                 boards.getOrNull(at)?.let { if (at == index) it.copy(plannedId = departure.id, isInsisted = true) else it }
             }
-            if (other.steps.any { it.isEstimate }) null else departure.id to Strip.shownMinutes(timeline.arrival, other.arrival)
+            if (other.steps.any { it.isEstimate } || (isWaiting && departure.expected < timeline.steps[index].departure)) null
+            else departure.id to Strip.shownMinutes(timeline.arrival, other.arrival)
         }.toMap()
         compared[ride.id] = from to differences
         return differences
@@ -969,7 +977,11 @@ class LiveTrip(
         val ride = nextRide ?: leg.takeIf { isWaiting } ?: return
         val planned = knownBoard(ride)?.planned?.takeIf { it.isLive } ?: return
         val held = picks[ride.id]
-        picks = picks + (ride.id to DeparturePick(planned, byYou = held?.byYou == true && (held.id == planned.id || !held.departure.isLive), seen = now))
+        // Not one Go has found you can't be there for: with nothing picked, it's the timeline that picks.
+        if (held == null && timeline.steps.getOrNull(journey.legs.indexOfFirst { it.id == ride.id })?.service?.id != planned.id) return
+        // Kept through an answer that missed it out, it isn't live and was last seen when it was.
+        val seen = if (planned.isRealtime) now else held?.seen
+        picks = picks + (ride.id to DeparturePick(planned, byYou = held?.byYou == true && (held.id == planned.id || !held.departure.isLive), seen = seen))
     }
 
     /**
@@ -1258,7 +1270,7 @@ class LiveTrip(
     }
 
     private fun timed(board: (Leg) -> DepartureBoard?): TripTimeline {
-        fun make(journey: Journey) = TripTimeline.make(journey, log, legIndex, now, arrivalTimed, walkLeftTimed, board)
+        fun make(journey: Journey) = TripTimeline.make(journey, log, legIndex, now, arrivalTimed, walkLeftTimed, held = picks.keys, board = board)
         val timeline = make(journey)
         // Not at the first ride yet: the walk there is for the departure you're going for, which may not
         // be the plan's. When to leave, and the alert that says so, go by it.
@@ -1266,7 +1278,7 @@ class LiveTrip(
         val service = timeline.steps.getOrNull(first)?.service
         if (legIndex >= first || service == null) return timeline
         val asked = Reach.forRide(first, journey, query.time).notBefore
-        return make(journey.leaving(service, first, walk = null, notBefore = maxOf(log.began, minOf(asked ?: log.began, journey.departure))))
+        return make(journey.leaving(service, first, walk = null, notBefore = maxOf(log.began, asked ?: log.began)))
     }
 
     /** The card and the alerts follow the timeline, and Go looks for a reason to re-plan. */
@@ -1336,8 +1348,19 @@ class LiveTrip(
                 journey = journey, query = query, legIndex = legIndex, log = log, replanWatch = replanWatch,
                 checkedWaits = checkedWaits, arrival = eta, offerKey = key ?: savedOfferKey,
                 gone = gone, missedSaid = missedSaid, missedSeen = missedSeenFor, waitingFor = waitingFor,
-                rideArrival = lateArrival?.takeIf { it.first == legIndex }?.second, picks = picks, nudged = nudged.toSet(),
+                rideArrival = lateArrival?.takeIf { it.first == legIndex }?.second, picks = picksToKeep, nudged = nudged.toSet(),
             )
+        }
+
+    /**
+     * The departures to go by should Polaris be picked up again with no signal. One cancelled since it
+     * was picked (or planned) gives way to the one Go moved to, or stays as cancelled where there's
+     * none: nothing else would say so then.
+     */
+    private val picksToKeep: Map<String, DeparturePick>
+        get() = picks + journey.legs.withIndex().drop(legIndex).filter { (index, leg) -> leg.mode.isTransit && log.boardings[index] == null }.mapNotNull { (index, ride) ->
+            val planned = knownBoard(ride)?.planned?.takeIf { it.isCancelled } ?: return@mapNotNull null
+            ride.id to DeparturePick(timeline.steps.getOrNull(index)?.service ?: planned)
         }
 
     /** Keeps the trip for a relaunch when something worth keeping has changed (not a walk's seconds). */

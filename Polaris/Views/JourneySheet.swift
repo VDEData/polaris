@@ -65,7 +65,7 @@ struct JourneySheet: View {
             } else if let plan, !typeSize.isAccessibilitySize {
                 RouteHeader(plan: plan, notRunning: notRunning, now: now, onGo: start)
                     .padding(.horizontal, 16)
-                    .padding(.bottom, 8)
+                    .padding(.bottom, 7)
                 Divider()
             }
             ScrollView {
@@ -77,7 +77,6 @@ struct JourneySheet: View {
                     }
                     RouteSteps(query: query, journey: trip?.journey ?? journey, plan: plan, trip: trip, now: now, boardLeg: $boardLeg,
                                notRunningShown: notRunning != nil)
-                        .padding(.top, trip == nil && !typeSize.isAccessibilitySize ? 2 : 0)
                     if trip == nil { RouteFoot(journey: journey, query: query) }
                 }
                 .padding(.horizontal, 16)
@@ -92,7 +91,7 @@ struct JourneySheet: View {
         .onChange(of: plan?.lost, initial: true) { if let plan { planner.settle(plan) } }
         // The map follows the bus this route is going for.
         .onChange(of: plan.map { watching($0, at: now) }, initial: true) { _, watching in
-            if let watching { scene.watch(watching.watch, yours: watching.yours) }
+            if let watching { scene.watch(watching.watch, yours: watching.yours, from: watching.from) }
         }
         .scrollIndicators(.hidden)
         // On the Duo's cover during Go the column beside the sheet holds nothing (Go has no bar),
@@ -140,7 +139,7 @@ struct JourneySheet: View {
         }
         .sensoryFeedback(.start, trigger: trip != nil) { _, live in live }
         // A pushed page on a phone; wide open, the picked leg's departures sit under its
-        // map, beside the legs.
+        // map, beside the legs, until Go needs that half.
         .mapPanel(item: $boardLeg, id: "board", height: 340, sheetWhenFolded: false) { BoardPanel(leg: $0, journey: journey, time: query.time) }
         // Folded or turned tall the board is a page, as on a phone: keep it in view as one.
         .onChange(of: router.foldX == nil) { _, notWide in
@@ -162,7 +161,7 @@ struct JourneySheet: View {
         scene.showJourney(journey, to: query.destination)
         // Back from a ride's departures, which put their own stop's buses on the map.
         let watching = watching(planner.plan(journey, leaving: query.time, at: .now), at: .now)
-        scene.watch(watching.watch, yours: watching.yours)
+        scene.watch(watching.watch, yours: watching.yours, from: watching.from)
     }
 
     /// During Go on the Duo's cover, below full height: the column beside the sheet is free.
@@ -185,13 +184,15 @@ struct JourneySheet: View {
     private struct Watching: Equatable {
         var watch: BusWatch?
         var yours: String?
+        var from: Date?
     }
 
     /// The bus ride the map follows: the one picked out on the page, or the next one leaving soon.
     private func watching(_ plan: PlannedTrip, at now: Date) -> Watching {
         let rides = journey.transitLegs.filter { $0.mode == .bus && TripPlanner.isSoon($0, at: now) }
         guard let ride = rides.first(where: { $0.id == scene.focusedLeg }) ?? rides.first else { return Watching() }
-        return Watching(watch: planner.watch(ride), yours: plan.service(ride).flatMap { BusSnapshot.vehicle($0.id) })
+        return Watching(watch: planner.watch(ride), yours: plan.service(ride).flatMap { BusSnapshot.vehicle($0.id) },
+                        from: plan.ready[ride.id].map(BusRenderState.from(ready:)))
     }
 
     /// Each ride's board, as loaded.
@@ -281,7 +282,8 @@ struct JourneySheet: View {
         #endif
         // Go follows you on the map half; a board left open from planning would sit over it.
         boardLeg = nil
-        router.settle(router.goRest)
+        // At the largest text sizes Go's own rest holds no more than when you'll arrive.
+        router.settle(typeSize.isAccessibilitySize ? .medium : router.goRest)
         // After the sheet has shrunk and the banner is in: MapKit drops a follow
         // that starts while the map's insets are still moving.
         Task {

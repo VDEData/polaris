@@ -104,8 +104,11 @@ internal data class RideDepartures(val board: DepartureBoard?, val list: Departu
          * @param ready when you can be at the stop at the soonest.
          * @param differences what each would do to when the whole route gets there, in minutes.
          * @param arrival when it gets there now; null where it isn't worked out.
+         * @param isLastRide no ride comes after it, so sooner at the stop off is sooner there.
          */
-        fun of(board: DepartureBoard?, ride: Leg, ready: Instant?, differences: Map<String, Int>, arrival: Instant?, now: Instant): RideDepartures {
+        fun of(
+            board: DepartureBoard?, ride: Leg, ready: Instant?, differences: Map<String, Int>, arrival: Instant?, now: Instant, isLastRide: Boolean = true,
+        ): RideDepartures {
             val list = DepartureList.of(board, now)
             return RideDepartures(board, list, list.departures.map { departure ->
                 val state = choiceState(departure, isYours = departure.id == board?.plannedId, isTooSoon = ready != null && departure.isTooSoon(ride, ready), now)
@@ -117,7 +120,7 @@ internal data class RideDepartures(val board: DepartureBoard?, val list: Departu
                     stopOff = if (arrival == null) departure.arrivalThere else null,
                     named = if (arrival != null && arrives == null && state == ChoiceState.open) departure.arrivalThere else null,
                     // Of the whole route, as the arrival beside it is; at the stop off where that's all there is.
-                    change = if (isYours) null else difference ?: if (arrival == null) board?.arrivalMinutes(departure) else null,
+                    change = if (isYours) null else difference ?: if (arrival == null && isLastRide) board?.arrivalMinutes(departure) else null,
                 )
             })
         }
@@ -125,14 +128,16 @@ internal data class RideDepartures(val board: DepartureBoard?, val list: Departu
         /** As the route's page has it, before Go. */
         fun of(plan: PlannedTrip, ride: Leg, now: Instant): RideDepartures {
             val differences = plan.differences[ride.id].orEmpty()
-            return of(plan.board(ride), ride, plan.ready[ride.id], differences, plan.journey.arrival.takeUnless { plan.needsAnother || differences.isEmpty() }, now)
+            return of(plan.board(ride), ride, plan.ready[ride.id], differences, plan.journey.arrival.takeUnless { plan.needsAnother || differences.isEmpty() }, now, plan.journey.isLastRide(ride))
         }
 
         /** During Go. */
         fun of(trip: LiveTrip, ride: Leg, now: Instant): RideDepartures {
             val differences = trip.differences(ride)
-            return of(trip.board(ride)?.asOf(now), ride, trip.ready(ride), differences, trip.timeline.arrival.takeIf { differences.isNotEmpty() }, now)
+            return of(trip.board(ride)?.asOf(now), ride, trip.ready(ride), differences, trip.timeline.arrival.takeIf { differences.isNotEmpty() }, now, trip.journey.isLastRide(ride))
         }
+
+        private fun Journey.isLastRide(ride: Leg): Boolean = transitLegs.lastOrNull()?.id == ride.id
     }
 }
 

@@ -182,20 +182,64 @@ final class BusRenderState {
     /// TfL hasn't answered for a while: these are where the buses last were, not where they are.
     var isStale = false
 
-    /// While a route is being planned, the buses that matter: the next few coming to your stop, the
-    /// one you're going for, and one you've tapped. Not the ones already past it.
-    static func coming(_ buses: [Bus], yours: String?, selected: String?) -> [Bus] {
-        let next = Set(buses.lazy.filter { $0.dueAtStop != nil && !$0.waiting }.prefix(3).map(\.id))
+    /// While a route is being planned, the buses that matter: the next few coming to your stop that
+    /// you could be there for, the one you're going for, and one you've tapped. Not the ones already
+    /// past it, nor one a minute away from a stop you're half an hour from.
+    static func coming(_ buses: [Bus], yours: String?, selected: String?, from: Date? = nil) -> [Bus] {
+        let next = Set(buses.lazy.filter { bus in bus.dueAtStop.map { $0 >= from ?? .distantPast } ?? false && !bus.waiting }.prefix(3).map(\.id))
         return buses.filter { next.contains($0.id) || $0.id == yours || $0.id == selected }
+    }
+
+    /// During Go, on the way to a bus: without those that will have left before you're at its stop.
+    static func catchable(_ buses: [Bus], yours: String?, selected: String?, from: Date?) -> [Bus] {
+        guard let from else { return buses }
+        return buses.filter { bus in bus.id == yours || bus.id == selected || bus.dueAtStop.map { $0 >= from } ?? true }
+    }
+
+    /// The soonest due bus worth showing, for someone at the stop at `ready`: one you'd have to hurry
+    /// for counts. To the half minute, so the map isn't told of every second.
+    static func from(ready: Date) -> Date {
+        Date(timeIntervalSinceReferenceDate: ((ready.timeIntervalSinceReferenceDate - PlannedTrip.hurry) / 30).rounded(.down) * 30)
+    }
+
+    /// How much a bus on a route's map says: when it's due, which line it is, or only that it's there.
+    enum Mark: Equatable, Sendable { case due, line, dot }
+
+    /// What each bus on a route's map is drawn as. With one you're going for, only that one and one
+    /// you've tapped say when they're due: the page has the rest's times, and on a street with a bus a
+    /// minute the minutes ran into each other. The others are their line's name, or a dot where a name
+    /// would sit on another; with the whole route in view (`isWholeRoute`), dots. One that would
+    /// cover yours isn't drawn.
+    static func marks(_ buses: [Bus], yours: String?, selected: String?, isWholeRoute: Bool, degreesPerPoint: Double) -> [String: Mark] {
+        let named = buses.filter { $0.id == yours || $0.id == selected }
+        var marks = Dictionary(named.map { ($0.id, Mark.due) }, uniquingKeysWith: { a, _ in a })
+        var words = named
+        let others = buses.filter { marks[$0.id] == nil }.sorted { ($0.dueAtStop ?? .distantFuture, $0.id) < ($1.dueAtStop ?? .distantFuture, $1.id) }
+        let own: Mark = named.contains { $0.id == yours } ? (isWholeRoute ? .dot : .line) : .due
+        for bus in others where !named.contains(where: { isUnder($0.coordinate, bus.coordinate, degreesPerPoint: degreesPerPoint) }) {
+            let isClear = !words.contains { isUnder($0.coordinate, bus.coordinate, across: 58, degreesPerPoint: degreesPerPoint) }
+            marks[bus.id] = isClear ? own : .dot
+            if isClear, own != .dot { words.append(bus) }
+        }
+        return marks
     }
 
     /// Whether this bus's dot would land on the pill and minutes of a named one. MapKit draws
     /// whatever is further south in front, so the bus behind yours would cover when yours is due.
-    static func isUnder(_ named: Coordinate, _ dot: Coordinate, degreesPerPoint: Double) -> Bool {
+    static func isUnder(_ named: Coordinate, _ dot: Coordinate, across reach: Double = 32, degreesPerPoint: Double) -> Bool {
         guard degreesPerPoint > 0 else { return false }
         let across = (dot.longitude - named.longitude) * cos(named.latitude * .pi / 180) / degreesPerPoint
         let down = (named.latitude - dot.latitude) / degreesPerPoint
-        return abs(across) < 32 && down > -20 && down < 40
+        return abs(across) < reach && down > -max(20, reach / 2) && down < 40
+    }
+
+    /// Whether a stop is where a bus's minutes would hang, under it: its ring, and you beside it,
+    /// would cover them.
+    static func isMinutesPlace(of bus: Coordinate, _ stop: Coordinate, degreesPerPoint: Double) -> Bool {
+        guard degreesPerPoint > 0 else { return false }
+        let across = (stop.longitude - bus.longitude) * cos(bus.latitude * .pi / 180) / degreesPerPoint
+        let down = (bus.latitude - stop.latitude) / degreesPerPoint
+        return abs(across) < 40 && down > -6 && down < 40
     }
 
     func clear() {
@@ -340,8 +384,9 @@ final class LiveBusStore {
         var seen = Set<String>()
         var all: [TfLBuses.Bus] = []
         for watched in watch.allLines {
-            guard let resolved = resolvedLines[watched.lineID] else { continue }
-            for var bus in TfLBuses.buses(on: resolved.route, from: predictions, at: queryNow, observedAt: lastObservedAt)
+            // One line's times gone old while another's were kept up say nothing about where its buses are.
+            guard let resolved = resolvedLines[watched.lineID], isFresh(watched.lineID, at: queryNow) || !isFresh(at: queryNow) else { continue }
+            for var bus in TfLBuses.buses(on: resolved.route, from: predictions, at: queryNow, observedAt: lineAnswers[watched.lineID] ?? lastObservedAt)
             where seen.insert(bus.id).inserted {
                 bus.lineID = watched.lineID
                 bus.lineName = watched.lineName
@@ -355,6 +400,11 @@ final class LiveBusStore {
     func isFresh(at queryNow: Date) -> Bool {
         guard let updatedAt else { return false }
         return queryNow.timeIntervalSince(updatedAt) <= Self.maxFreshness
+    }
+
+    /// The same for one line of it.
+    private func isFresh(_ lineID: String, at queryNow: Date) -> Bool {
+        lineAnswers[lineID].map { queryNow.timeIntervalSince($0) <= Self.maxFreshness } ?? isFresh(at: queryNow)
     }
 
     /// What the map's own watch knows, as the plain values every answer is worked out from.
@@ -1214,20 +1264,22 @@ final class LiveBusStore {
         let age = lastObservedAt.map { tick.timeIntervalSince($0) } ?? 0
         guard age <= Self.maxFreshness else { return render.hold(for: age) }
         render.isStale = false
-        // Due since TfL's last answer, by our clock alone: at the stop until TfL says it has left.
-        let placedAt = max(lastObservedAt ?? tick, tick.addingTimeInterval(-TripTimeline.catchGrace))
         var rendered: [BusRenderState.Bus] = []
         var seen = Set<String>()
         let multi = watch.isMultiLine
+        let known = snapshot
 
         for item in watch.allLines {
-            guard let entry = resolvedLines[item.lineID] else { continue }
+            guard let entry = resolvedLines[item.lineID], isFresh(item.lineID, at: tick) else { continue }
+            let observedAt = lineAnswers[item.lineID] ?? lastObservedAt
+            // Due since TfL's last answer, by our clock alone: at the stop until TfL says it has left.
+            let placedAt = max(observedAt ?? tick, tick.addingTimeInterval(-TripTimeline.catchGrace))
             let boardingID = entry.route.stops[entry.stopIndex].id
             let held = placedAt >= tick ? [:] : Dictionary(
-                TfLBuses.buses(on: entry.route, from: predictions, at: placedAt, observedAt: lastObservedAt)
+                TfLBuses.buses(on: entry.route, from: predictions, at: placedAt, observedAt: observedAt)
                     .filter { $0.nextStop <= entry.stopIndex && $0.due[boardingID].map { $0 <= tick } ?? false }
                     .map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-            let rawAll = TfLBuses.buses(on: entry.route, from: predictions, at: tick, observedAt: lastObservedAt).map { held[$0.id] ?? $0 }
+            let rawAll = TfLBuses.buses(on: entry.route, from: predictions, at: tick, observedAt: observedAt).map { held[$0.id] ?? $0 }
             // On multi-bus journey watches, show buses approaching your stop (or currently on your leg
             // / selected) so distant buses miles past your destination don't clutter the map.
             let candidate = multi
@@ -1239,7 +1291,9 @@ final class LiveBusStore {
 
             for rawBus in raw where seen.insert(rawBus.id).inserted {
                 let bus = motion.smooth(rawBus, on: entry.route, routeKey: routeKey, at: tick)
-                let due: Date? = if bus.nextStop <= entry.stopIndex, let d = bus.due[boardingID], d > tick.addingTimeInterval(-TripTimeline.catchGrace) {
+                // One that turns before your stop off isn't one of yours coming, so it says no time.
+                let due: Date? = if bus.nextStop <= entry.stopIndex, let d = bus.due[boardingID], d > tick.addingTimeInterval(-TripTimeline.catchGrace),
+                                    !(known?.finishesShort(rawBus, on: entry) ?? false) {
                     d
                 } else {
                     nil

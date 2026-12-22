@@ -29,7 +29,9 @@ struct GoBusTests {
         var journey = T.busJourney(startingAt: T.t0)
         if !others.isEmpty { journey.legs[1].alternativeLines = others.map { Leg.AlternativeLine(line: $0) } }
         let boards = board.map { [journey.legs[1].id: $0] } ?? [:]
-        let drive = T.Drive(journey, at: after(seconds), boards: boards, fix: place)
+        // Go starts with the departure the route's page was going for.
+        let picks = board?.planned.map { [journey.legs[1].id: DeparturePick($0)] } ?? [:]
+        let drive = T.Drive(journey, at: after(seconds), boards: boards, fix: place, picks: picks)
         tick(drive, seconds, at: place)
         return (drive, journey)
     }
@@ -38,6 +40,24 @@ struct GoBusTests {
         drive.clock = after(seconds)
         if let place { drive.fix = LiveTrip.Fix(coordinate: place, at: drive.clock) }
         drive.trip.refresh()
+    }
+
+    // MARK: The buses on the map
+
+    /// On the way to the stop only the buses you could be there for; at it every one still to come;
+    /// on the bus the map is left as it is.
+    @Test func theMapShowsOnlyBusesYouCouldCatch() throws {
+        let board = Self.board([Self.bus("tfl-X", at: 400), Self.bus("tfl-Y", at: 960)], planned: "tfl-X")
+        let (walking, _) = Self.drive(from: 0, at: T.a, board)
+        #expect(walking.trip.legIndex == 0)
+        let from = try #require(walking.trip.busesFrom)
+        #expect(from > Self.after(60) && from <= Self.after(300), "\(from)")
+        let (there, journey) = Self.drive(board)
+        #expect(there.trip.isWaiting)
+        #expect(try #require(there.trip.busesFrom) <= Self.after(240))
+        there.trip.take(.boarded(journey.legs[1]))
+        Self.tick(there, 410, at: T.b)
+        #expect(there.trip.busesFrom == nil)
     }
 
     // MARK: A late bus

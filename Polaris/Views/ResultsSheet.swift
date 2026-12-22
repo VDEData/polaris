@@ -198,7 +198,10 @@ struct ResultsSheet: View {
     }
 
     private func list(_ ranked: JourneyRanker.Ranked, reference: Date?, now: Date) -> some View {
-        let cards = cards(ranked.top, now: now)
+        let all = cards(ranked.top + ranked.more, now: now)
+        let cards = Array(all.prefix(ranked.top.count)), more = Array(all.dropFirst(ranked.top.count))
+        let gone = isOnTop && scenePhase == .active && !isAsking && !query.time.isArriveBy
+            ? cards.filter { StaleResults.isGone($0.option.journey, now: now) && !$0.planned.isBlocked }.map(\.planned) : []
         let stale = staleness(lead: cards.first?.option.journey, now: now)
         return VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 8) {
@@ -215,7 +218,7 @@ struct ResultsSheet: View {
             if !notices.isEmpty { NoticeList(notices: notices) }
             ForEach(Array(zip(cards, ranked.top).dropFirst()), id: \.1.id) { routeCard($0.0, isLead: false, now: now) }
             appleHintIfQuicker(reference)
-            if !ranked.more.isEmpty { moreSection(ranked.more, now: now) }
+            if !more.isEmpty { moreSection(ranked.more, cards: more, now: now) }
             if ranked.hidden > 0 { hiddenNote(ranked.hidden, all: ranked.top.isEmpty && ranked.more.isEmpty) }
             let isEmpty = ranked.top.isEmpty && ranked.hidden == 0 && !isAsking && !model.alreadyThere
             let nothing: SearchWords.Nothing? = isEmpty ? (ranked.more.isEmpty ? SearchWords.nothing(model.statuses) : .noneRunning) : nil
@@ -223,6 +226,11 @@ struct ResultsSheet: View {
             // How many and from whom, with the sources behind it: always at the foot, so nothing
             // above moves as it changes. No signal and no answer have said all there is.
             if !model.alreadyThere, nothing?.speaksForSources != true { statusLine(ranked) }
+        }
+        // A route whose time has gone moves on to its next departures, asked for once: "Gone" beside a
+        // line with a train every two minutes is no use to anybody.
+        .task(id: gone.map(\.id)) {
+            for route in gone.prefix(3) { await planner.loadDepartures(route) }
         }
     }
 
@@ -271,6 +279,7 @@ struct ResultsSheet: View {
             Button { refresh(reason) } label: {
                 Text(reason == .timePassed ? "Leave now" : "Refresh")
                     .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Theme.tintInk)
                     .frame(minHeight: 30)
             }
             .buttonStyle(.bordered)
@@ -338,16 +347,18 @@ struct ResultsSheet: View {
     }
 
     private var swapButton: some View {
-        Button {
+        let isSame = query.destination.isCurrentLocation && query.origin.isCurrentLocation
+        return Button {
             withAnimation(.snappy) { (query.origin, query.destination) = (query.destination, query.origin) }
         } label: {
             Image(systemName: "arrow.up.arrow.down").font(.subheadline.weight(.semibold))
+                .foregroundStyle(isSame ? AnyShapeStyle(.tertiary) : AnyShapeStyle(Theme.tintInk))
                 .frame(width: 30, height: 30)
         }
         .buttonStyle(.bordered)
         .buttonBorderShape(.circle)
         .tint(Theme.tint)
-        .disabled(query.destination.isCurrentLocation && query.origin.isCurrentLocation)
+        .disabled(isSame)
         .accessibilityLabel("Swap start and destination")
     }
 
@@ -497,6 +508,7 @@ struct ResultsSheet: View {
         Button { openOptions() } label: {
             Label("Options", systemImage: "slider.horizontal.3")
                 .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Theme.tintInk)
                 .frame(minHeight: 30)
                 .contentShape(.capsule)
         }
@@ -550,7 +562,8 @@ struct ResultsSheet: View {
                     DeparturePickerWaiting().padding(.horizontal, 16).padding(.bottom, 14)
                 }
             }
-            .task(id: ride.id) { await departures.load(ride) }
+            // The rides after it too: what another departure does to when you get there is up to them.
+            .task(id: card.planned.id) { await planner.loadDepartures(card.planned) }
         }
     }
 
@@ -568,27 +581,26 @@ struct ResultsSheet: View {
     private func card(_ option: RouteOption, now: Date) -> Card {
         let time = run.listed(query).time
         if let live = planner.live(option.journey, leaving: time, at: now) {
-            return Card(option: option.moved(to: live), planned: option.journey, isLive: true)
+            return Card(option: option.moved(to: live), planned: option.journey)
         }
         let leading = StaleResults.leading(option, in: journeys, now: now)
         guard leading.journey.id != option.journey.id, let live = planner.live(leading.journey, leaving: time, at: now) else {
             return Card(option: leading, planned: leading.journey)
         }
-        return Card(option: leading.moved(to: live), planned: leading.journey, isLive: true)
+        return Card(option: leading.moved(to: live), planned: leading.journey)
     }
 
     private struct Card {
         var option: RouteOption
         var planned: Journey
-        var isLive = false
     }
 
-    /// The cards at the top. The "+N min" on each was worked out between the times the search found:
-    /// once a live bus has moved one of them, it's worked out again. The order stays.
+    /// The cards as they stand. The "+N min" on each was worked out between the times the search found:
+    /// as live times move them, and the quickest goes, it's worked out again. The order stays.
     private func cards(_ options: [RouteOption], now: Date) -> [Card] {
         let cards = options.map { card($0, now: now) }
-        guard cards.contains(where: \.isLive), !query.time.isArriveBy else { return cards }
-        let moved = RouteOption.compared(cards.map(\.option))
+        guard !query.time.isArriveBy else { return cards }
+        let moved = RouteOption.compared(cards.map(\.option), now: now)
         return zip(cards, moved).map { card, option in
             var card = card
             card.option = option
@@ -638,7 +650,7 @@ struct ResultsSheet: View {
         .buttonStyle(.plain)
     }
 
-    private func moreSection(_ more: [RouteOption], now: Date) -> some View {
+    private func moreSection(_ more: [RouteOption], cards: [Card], now: Date) -> some View {
         VStack(spacing: 12) {
             Button {
                 withAnimation(.snappy) { showMore.toggle() }
@@ -654,7 +666,7 @@ struct ResultsSheet: View {
             .buttonStyle(.borderless)
             .tint(Theme.tint)
             if showMore {
-                ForEach(more) { routeCard(card($0, now: now), isLead: false, now: now) }
+                ForEach(Array(zip(cards, more)), id: \.1.id) { routeCard($0.0, isLead: false, now: now) }
             }
         }
     }
@@ -931,19 +943,16 @@ struct RouteRow: View {
                     .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
             }
 
-            // The facts and the sources on one line; at the largest sizes the sources get their own.
-            let factsLayout = typeSize.isAccessibilitySize
-                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6)) : AnyLayout(HStackLayout(spacing: 6))
-            factsLayout {
-                JourneyMetrics(journey: journey, showsTimes: false)
-                    .font(.footnote)
-                if !typeSize.isAccessibilitySize { Spacer(minLength: 8) }
-                // Wrapping where they have a line of their own (the largest sizes); in a row beside
-                // the facts they keep their own width.
-                if typeSize.isAccessibilitySize {
-                    FlowLayout(spacing: 6) { ForEach(option.providers, id: \.self) { SourceBadge(provider: $0) } }
-                } else {
-                    HStack(spacing: 6) { ForEach(option.providers, id: \.self) { SourceBadge(provider: $0) } }.fixedSize()
+            // The facts and the sources on one line, or the sources on their own where both don't fit:
+            // two of them on a narrow card, and at the largest sizes.
+            let facts = JourneyMetrics(journey: journey, showsTimes: false).font(.footnote)
+            let sources = FlowLayout(spacing: 6) { ForEach(option.providers, id: \.self) { SourceBadge(provider: $0) } }
+            if typeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 6) { facts; sources }
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 6) { facts.fixedSize(); Spacer(minLength: 8); sources.fixedSize() }
+                    VStack(alignment: .leading, spacing: 8) { facts; sources }
                 }
             }
 
@@ -956,7 +965,7 @@ struct RouteRow: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 14)
         // Gone: greyed as Go greys a step done, still there to open.
-        .opacity(isGone ? 0.45 : 1)
+        .opacity(isGone ? 0.6 : 1)
         .contentShape(.rect)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(spoken)
