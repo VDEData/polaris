@@ -1,0 +1,262 @@
+import Foundation
+import Testing
+@testable import Polaris
+
+/// Go at a bus stop, where TfL's times come and go: a late bus is still the same bus, the one you
+/// got on is the one Go times you by, and every time on screen has its own bus's number beside it.
+@MainActor
+struct GoBusTests {
+    typealias T = LiveTripTests
+
+    /// Walk to B for 10:05, the 25 from B at 10:05, at C at 10:15, then five minutes on foot.
+    static func after(_ seconds: TimeInterval) -> Date { T.t0.addingTimeInterval(seconds) }
+
+    /// A bus from B, `seconds` after ten o'clock, ten minutes to C.
+    static func bus(_ id: String, _ line: String = "25", at seconds: TimeInterval, runs: TimeInterval = 600,
+                    from stop: (name: String, at: Coordinate) = ("B", T.b)) -> Departure {
+        Departure(id: id, line: line, mode: .bus, headsign: "Ilford", stopName: stop.name, stopCoordinate: stop.at,
+                  scheduled: after(seconds), expected: after(seconds), isRealtime: id.hasPrefix("tfl-"), isCancelled: false,
+                  arrivalThere: after(seconds + runs))
+    }
+
+    static func board(_ departures: [Departure], planned: String?) -> DepartureBoard {
+        DepartureBoard(stopName: "B", departures: departures, plannedID: planned)
+    }
+
+    /// The 25 journey, at the stop from `seconds`, with `board` on show.
+    static func drive(from seconds: TimeInterval = 240, at place: Coordinate? = T.b, _ board: DepartureBoard?,
+                      others: [String] = []) -> (T.Drive, Journey) {
+        var journey = T.busJourney(startingAt: T.t0)
+        if !others.isEmpty { journey.legs[1].alternativeLines = others.map { Leg.AlternativeLine(line: $0) } }
+        let boards = board.map { [journey.legs[1].id: $0] } ?? [:]
+        let drive = T.Drive(journey, at: after(seconds), boards: boards, fix: place)
+        tick(drive, seconds, at: place)
+        return (drive, journey)
+    }
+
+    static func tick(_ drive: T.Drive, _ seconds: TimeInterval, at place: Coordinate? = nil) {
+        drive.clock = after(seconds)
+        if let place { drive.fix = LiveTrip.Fix(coordinate: place, at: drive.clock) }
+        drive.trip.refresh()
+    }
+
+    // MARK: A late bus
+
+    /// The timetable's 10:05 turns out to be TfL's bus at 10:08: one bus, three minutes late. It
+    /// isn't missed at 10:06, and it is asked about once it has really gone.
+    @Test func aLateBusIsTheSameBusWhenItsLiveTimeComesIn() {
+        let (drive, journey) = Self.drive(Self.board([Self.bus("t-5", at: 300), Self.bus("t-15", at: 900)], planned: "t-5"))
+        let trip = drive.trip!
+        #expect(trip.legIndex == 1 && trip.isWaiting)
+        drive.boards[journey.legs[1].id] = Self.board([Self.bus("tfl-X", at: 480), Self.bus("tfl-Y", at: 960)], planned: "tfl-X")
+        Self.tick(drive, 270, at: T.b)
+        Self.tick(drive, 370, at: T.b)
+        #expect(trip.gone == nil, "the 10:05 is on its way as TfL's 10:08")
+        #expect(trip.card == nil)
+        #expect(trip.rideDeparture == Self.after(480))
+        // It leaves at 10:08 with you still at the stop.
+        drive.boards[journey.legs[1].id] = Self.board([Self.bus("tfl-Y", at: 960)], planned: "tfl-Y")
+        Self.tick(drive, 490, at: T.b)
+        Self.tick(drive, 545, at: T.b)
+        #expect(trip.gone?.departure == Self.after(480))
+        #expect(trip.missedRide)
+    }
+
+    /// Go opened at the stop with no board in yet: the plan's own time stands in, and the first
+    /// board to come in moves that bus, it doesn't replace it.
+    @Test func aBoardComingInLateMovesTheSameBus() {
+        for (id, isLive) in [("tfl-X", true), ("t-5", false)] {
+            let (drive, journey) = Self.drive(nil)
+            drive.boards[journey.legs[1].id] = Self.board([Self.bus(id, at: 420), Self.bus(isLive ? "tfl-Y" : "t-15", at: 900)], planned: id)
+            Self.tick(drive, 280, at: T.b)
+            Self.tick(drive, 370, at: T.b)
+            #expect(drive.trip.gone == nil, "\(id)")
+            #expect(drive.trip.card == nil, "\(id)")
+        }
+    }
+
+    /// Another line's bus, or one much later, isn't the bus you were waiting for running late.
+    @Test func aDifferentBusIsNotTheLateOne() {
+        for next in [Self.bus("tfl-Z", "205", at: 480), Self.bus("tfl-Y", at: 900)] {
+            let (drive, journey) = Self.drive(Self.board([Self.bus("t-5", at: 300)], planned: "t-5"))
+            drive.boards[journey.legs[1].id] = Self.board([next], planned: next.id)
+            Self.tick(drive, 270, at: T.b)
+            Self.tick(drive, 370, at: T.b)
+            #expect(drive.trip.gone?.departure == Self.after(300), "\(next.id)")
+        }
+    }
+
+    /// TfL's times drop out just before the live bus comes, and the board is the timetable's again:
+    /// Go keeps the live bus until its own time is past, and asks about that one, not about the
+    /// timetable's 10:05 it already knew was late.
+    @Test func liveTimesDroppingOutKeepTheLiveBus() {
+        let (drive, journey) = Self.drive(Self.board([Self.bus("tfl-X", at: 480), Self.bus("tfl-Y", at: 960)], planned: "tfl-X"))
+        let trip = drive.trip!
+        drive.boards[journey.legs[1].id] = Self.board([Self.bus("t-5", at: 300), Self.bus("t-24", at: 1440)], planned: "t-5")
+        Self.tick(drive, 330, at: T.b)
+        Self.tick(drive, 370, at: T.b)
+        #expect(trip.gone == nil)
+        Self.tick(drive, 470, at: T.b)
+        #expect(trip.gone == nil)
+        Self.tick(drive, 545)
+        #expect(trip.gone?.departure == Self.after(480))
+        #expect(trip.card?.title == "Did you get on the \(Self.after(480).clock)?")
+    }
+
+    // MARK: The bus you're going for
+
+    /// TfL's answer for the 25: a bus due at B and at C at these times.
+    nonisolated static func arrivals(_ buses: [(id: String, due: TimeInterval)]) -> Data {
+        let rows = buses.flatMap { bus in
+            [("s1", "B", bus.due), ("s2", "C", bus.due + 600)].map { stop, name, due in
+                """
+                {"vehicleId":"\(bus.id)","lineId":"25","lineName":"25","direction":"outbound","naptanId":"\(stop)",
+                 "stationName":"\(name)","destinationName":"Ilford","expectedArrival":"\(Time.isoString(T.t0.addingTimeInterval(due)))"}
+                """
+            }
+        }
+        return Data("[\(rows.joined(separator: ","))]".utf8)
+    }
+
+    nonisolated static let route = Data("""
+    {"lineId":"25","direction":"outbound","lineStrings":["[[[-0.1400,51.5300],[-0.1260,51.5300],[-0.1000,51.5300]]]"],
+     "stopPointSequences":[{"direction":"outbound","stopPoint":[
+       {"id":"s0","name":"Before B","lat":51.5300,"lon":-0.1400},
+       {"id":"s1","name":"B","stopLetter":"K","lat":51.5300,"lon":-0.1260},
+       {"id":"s2","name":"C","lat":51.5300,"lon":-0.1000}]}]}
+    """.utf8)
+
+    /// What TfL says and when it's asked.
+    final class Feed: @unchecked Sendable {
+        var now: Date
+        var buses: [(id: String, due: TimeInterval)]
+        init(now: Date, buses: [(id: String, due: TimeInterval)]) {
+            self.now = now
+            self.buses = buses
+        }
+    }
+
+    /// The bus you're going for is held at the lights: its time passes, and TfL's next answer, up
+    /// to 45 seconds later, still has it coming. It's still yours, not the one behind it.
+    @Test func aBusHeldAtTheLightsIsStillYours() async throws {
+        let feed = Feed(now: Self.after(240), buses: [("X", 300), ("Y", 660)])
+        let store = LiveBusStore(transport: { request in
+            request.url!.path.contains("/Arrivals") ? Self.arrivals(feed.buses) : Self.route
+        }, budget: TfLRequestBudget(limit: 100), clock: { feed.now })
+        let journey = T.busJourney(startingAt: T.t0)
+        let query = JourneyQuery(origin: Place(name: "Start", coordinate: T.a), destination: Place(name: "D", coordinate: T.d), time: .leaveNow)
+        let trip = LiveTrip(journey: journey, query: query, location: LocationService(), departures: DepartureStore(), buses: store,
+                            clock: { feed.now }, fix: { LiveTrip.Fix(coordinate: T.b, at: feed.now) }, boards: { _ in nil },
+                            loadBoard: { _ in }, routeWalk: { _, _ in nil }, alerts: T.RecordedAlerts(), isOnline: { true })
+        let watch = try #require(BusWatch(leg: journey.legs[1]))
+        await store.refreshForGo(watch, appKey: nil)
+        trip.refresh()
+        #expect(trip.timeline.steps[1].service?.id == "tfl-X")
+        // Ten seconds past its time, with nothing new from TfL.
+        feed.now = Self.after(310)
+        trip.refresh()
+        // TfL's next answer: a minute and a half late, and still coming.
+        feed.now = Self.after(315)
+        feed.buses = [("X", 390), ("Y", 660)]
+        await store.refreshForGo(watch, appKey: nil)
+        trip.refresh()
+        #expect(trip.timeline.steps[1].service?.id == "tfl-X")
+        #expect(trip.rideDeparture == Self.after(390))
+        // Gone from TfL's next answer, it has left: the one behind is yours.
+        feed.now = Self.after(400)
+        feed.buses = [("Y", 660)]
+        await store.refreshForGo(watch, appKey: nil)
+        trip.refresh()
+        #expect(trip.timeline.steps[1].service?.id == "tfl-Y")
+    }
+
+    // MARK: The bus you got on
+
+    /// TfL's board drops a bus the moment its time passes, so by the time you say "I'm on it" only
+    /// the one behind is on it. The answer is still about the bus that left.
+    @Test func onItIsTheBusThatLeftNotTheOneBehind() {
+        let (drive, journey) = Self.drive(Self.board([Self.bus("tfl-X", at: 300, runs: 480), Self.bus("tfl-Y", at: 450)], planned: "tfl-X"))
+        let trip = drive.trip!
+        drive.boards[journey.legs[1].id] = Self.board([Self.bus("tfl-Y", at: 450)], planned: "tfl-Y")
+        Self.tick(drive, 330)
+        Self.tick(drive, 365)
+        #expect(trip.card?.title == "Did you get on the \(Self.after(300).clock)?")
+        drive.clock = Self.after(370)
+        trip.take(.boarded(journey.legs[1]))
+        #expect(trip.yourDeparture?.id == "tfl-X")
+        #expect(trip.rideArrival == Self.after(780), "timed by its own run, not the one behind's")
+    }
+
+    /// The same with a plain tap seconds after it leaves, at the stop or still down as walking to it.
+    @Test func aTapJustAfterItLeavesIsThatBus() {
+        for place in [T.b, T.a] {
+            let (drive, journey) = Self.drive(at: place, Self.board([Self.bus("tfl-X", at: 300), Self.bus("tfl-Y", at: 420)], planned: "tfl-X"))
+            let trip = drive.trip!
+            #expect(trip.legIndex == (place == T.b ? 1 : 0))
+            drive.boards[journey.legs[1].id] = Self.board([Self.bus("tfl-Y", at: 420)], planned: "tfl-Y")
+            Self.tick(drive, 310, at: place)
+            drive.clock = Self.after(330)
+            trip.take(.boarded(journey.legs[1]))
+            #expect(trip.yourDeparture?.id == "tfl-X")
+            // Taken back and tapped again, it's the same bus.
+            trip.undo()
+            trip.take(.boarded(journey.legs[1]))
+            #expect(trip.yourDeparture?.id == "tfl-X")
+        }
+    }
+
+    /// Any acceptable bus counts, not only the one you were going for.
+    @Test func aTapJustAfterAnotherLineLeavesIsThatBus() {
+        let (drive, journey) = Self.drive(Self.board([Self.bus("tfl-Z", "205", at: 260), Self.bus("tfl-X", at: 450)], planned: "tfl-X"), others: ["205"])
+        drive.boards[journey.legs[1].id] = Self.board([Self.bus("tfl-X", at: 450)], planned: "tfl-X")
+        Self.tick(drive, 265, at: T.b)
+        drive.clock = Self.after(280)
+        drive.trip.take(.boarded(journey.legs[1]))
+        #expect(drive.trip.yourDeparture?.id == "tfl-Z")
+        #expect(drive.trip.activeLeg(at: 1).line == "205")
+    }
+
+    /// "I missed it" rules out the one you missed, and one TfL stopped reporting before its time never came.
+    @Test func aBusYouMissedOrThatNeverCameIsNotTheOneYouGotOn() {
+        let (drive, journey) = Self.drive(Self.board([Self.bus("tfl-X", at: 300), Self.bus("tfl-Y", at: 450)], planned: "tfl-X"))
+        drive.boards[journey.legs[1].id] = Self.board([Self.bus("tfl-Y", at: 450)], planned: "tfl-Y")
+        Self.tick(drive, 330)
+        Self.tick(drive, 365)
+        drive.clock = Self.after(368)
+        drive.trip.missedIt()
+        drive.clock = Self.after(372)
+        drive.trip.take(.boarded(journey.legs[1]))
+        #expect(drive.trip.yourDeparture?.id == "tfl-Y")
+
+        let (other, trip) = Self.drive(Self.board([Self.bus("tfl-X", at: 300), Self.bus("tfl-Y", at: 450)], planned: "tfl-X"))
+        other.boards[trip.legs[1].id] = Self.board([Self.bus("tfl-Y", at: 450)], planned: "tfl-Y")
+        Self.tick(other, 250, at: T.b)
+        other.clock = Self.after(400)
+        other.trip.take(.boarded(trip.legs[1]))
+        #expect(other.trip.yourDeparture?.id == "tfl-Y")
+    }
+
+    /// The bus that left is kept with the trip, so the answer is the same after Polaris was closed;
+    /// a trip saved before it was kept still opens.
+    @Test func theBusThatLeftIsKeptForARelaunch() throws {
+        let (drive, journey) = Self.drive(Self.board([Self.bus("tfl-X", at: 300), Self.bus("tfl-Y", at: 450)], planned: "tfl-X"))
+        let next = Self.board([Self.bus("tfl-Y", at: 450)], planned: "tfl-Y")
+        drive.boards[journey.legs[1].id] = next
+        Self.tick(drive, 330)
+        Self.tick(drive, 365)
+        let data = try JSONEncoder().encode(drive.trip.saved)
+        let saved = try JSONDecoder().decode(SavedTrip.self, from: data)
+        let again = TripRestoreTests.Reopened(saved, at: Self.after(380), boards: [journey.legs[1].id: next], fix: nil, store: TripRestoreTests.store())
+        again.trip.catchUp()
+        #expect(again.trip.gone == drive.trip.gone)
+        again.trip.take(.boarded(journey.legs[1]))
+        #expect(again.trip.yourDeparture?.id == "tfl-X")
+
+        var object = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        var gone = try #require(object["gone"] as? [String: Any])
+        gone["service"] = nil
+        object["gone"] = gone
+        let older = try JSONDecoder().decode(SavedTrip.self, from: JSONSerialization.data(withJSONObject: object))
+        #expect(older.gone?.departure == Self.after(300))
+    }
+}

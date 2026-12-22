@@ -28,7 +28,28 @@ final class LiveTrip {
         var leg: Int
         var departure: Date
         var serviceID: String?
+        /// The departure itself: TfL's board drops a bus as it leaves, and "I'm on it" comes after.
+        /// Optional, so a trip saved before it was kept still opens.
+        var service: Departure? = nil
+
+        init(leg: Int, departure: Date, service: Departure?) {
+            self.leg = leg
+            self.departure = departure
+            self.serviceID = service?.id
+            self.service = service
+        }
+
+        /// One of TfL's live buses, not the timetable's or the plan's own time.
+        var isLive: Bool { serviceID?.hasPrefix(LiveTrip.liveBusPrefix) == true }
+
+        /// The same departure, whatever has been learned since about when it gets in.
+        static func == (a: Waited, b: Waited) -> Bool {
+            a.leg == b.leg && a.departure == b.departure && a.serviceID == b.serviceID
+        }
     }
+
+    /// What a live bus's departure id starts with, before TfL's id for the vehicle.
+    nonisolated static let liveBusPrefix = "tfl-"
 
     /// The departure you were at the stop for that left with no sign you're on it (no tap, not
     /// seen riding). Go asks whether you got on rather than guess either way: it never says "get
@@ -171,6 +192,11 @@ final class LiveTrip {
     /// The bus you're going for, by ride, so two about as near the timetable's time
     /// don't take turns being it as TfL's times shift.
     private var chosenBus: (ride: UUID, vehicle: String)?
+    /// When that bus is due, and TfL's answer that last had it coming.
+    private var chosenBusSeen: (vehicle: String, due: Date, answer: Date?)?
+    /// TfL's buses seen at the next ride's stop: those still coming and those that have left in the
+    /// last few minutes, which its board no longer has.
+    private var liveBusesSeen: (ride: UUID, buses: [String: Departure])?
     private let activity: any TripActivityDriving
     /// Where the trip is kept for a relaunch; nil keeps it in memory only (tests).
     private let store: TripStore?
@@ -282,9 +308,9 @@ final class LiveTrip {
         // saved trip already marked the earlier departure as gone.
         if leg.mode.isTransit, log.boardings[legIndex] == nil {
             if gone?.leg == legIndex, let step = timeline.steps[safe: legIndex] {
-                waitingFor = Waited(leg: legIndex, departure: step.departure, serviceID: step.service?.id)
+                waitingFor = Waited(leg: legIndex, departure: step.departure, service: step.service)
             } else {
-                waitingFor = Waited(leg: legIndex, departure: plannedRideDeparture, serviceID: rawBoard(for: leg)?.planned?.id)
+                waitingFor = Waited(leg: legIndex, departure: plannedRideDeparture, service: rawBoard(for: leg)?.planned)
             }
         }
     }
@@ -694,10 +720,11 @@ final class LiveTrip {
             captureUndo("On \(GoWords.service(ride))")
             let left = gone?.leg == index ? gone : nil
             let asked = left != nil && !missedRide, said = left != nil && saidMissed
+            noteLiveBuses()
             if index != legIndex { moveTo(index, publish: false) }
             if let left, asked {
                 // "Did you get on the 06:48?" Yes: that one, when it left.
-                recordBoarding(index, at: left.departure)
+                recordBoarding(index, at: left.departure, on: left.service)
             } else if let left, said {
                 // Not the one you said you missed.
                 recordBoarding(index, notBefore: left.departure.addingTimeInterval(TripTimeline.catchGrace))
@@ -838,19 +865,25 @@ final class LiveTrip {
     /// Notices when the departure you were at the stop for leaves with no sign you're on it. The
     /// same train running late isn't gone (it keeps its service); the timeline moves on only a
     /// minute after a departure. Keeps tracking a TfL bus that drops off `approaching` right as it
-    /// leaves your stop until `catchGrace` elapses.
+    /// leaves your stop until `catchGrace` elapses. The timetable's bus and the one TfL has coming a
+    /// few minutes later are one bus running late, not one gone and another in its place.
     private func watchDeparture() {
         guard leg.mode.isTransit, !boarded, !arrived, let step = timeline.steps[safe: legIndex] else {
             waitingFor = nil
             return
         }
-        let current = Waited(leg: legIndex, departure: step.departure, serviceID: step.service?.id)
+        let current = Waited(leg: legIndex, departure: step.departure, service: step.service)
         if let was = waitingFor, was.leg == legIndex {
             let pastGrace = now > was.departure.addingTimeInterval(TripTimeline.catchGrace)
             let movedOn = current.departure > was.departure && (was.serviceID == nil || was.serviceID != current.serviceID)
-            if movedOn, !pastGrace {
-                // Bus just passed the stop and vanished from TfL's approaching list before grace ended:
-                // hold `was` until grace passes so we still notice it left.
+            if movedOn, isLate(was, as: current) {
+                waitingFor = current
+                return
+            }
+            if !pastGrace, movedOn || (was.isLive && !current.isLive) {
+                // Bus just passed the stop and vanished from TfL's approaching list before grace ended,
+                // or TfL's times have dropped out and the board is the timetable's again: hold `was`
+                // until grace passes so we still notice it left.
                 return
             }
             if pastGrace, movedOn, gone != was, gone?.leg != legIndex || missedRide {
@@ -859,6 +892,56 @@ final class LiveTrip {
             }
         }
         waitingFor = current
+    }
+
+    /// A live bus this much later than the timetable's is still that bus, as the live board has it.
+    static let lateBusWindow: TimeInterval = 6 * 60
+
+    /// `now` is the departure you were waiting for, known by another name: the timetable's bus once
+    /// TfL has it, or the plan's own time once a board has come in with that departure on it.
+    private func isLate(_ was: Waited, as now: Waited) -> Bool {
+        guard !was.isLive, let service = now.service else { return false }
+        if let line = was.service?.line ?? journey.legs[was.leg].line, !service.line.isEmpty,
+           Journey.normalise(line) != Journey.normalise(service.line) { return false }
+        if now.isLive { return now.departure.timeIntervalSince(was.departure) <= Self.lateBusWindow }
+        return was.serviceID == nil && service.id == rawBoard(for: leg)?.plannedID
+    }
+
+    /// Keeps hold of the bus you're going for while it's still coming. Its time passing isn't it
+    /// leaving (held at the lights, say): the one behind takes its place only once TfL has answered
+    /// again without it, or its minute's grace is up.
+    private func holdChosenBus() {
+        guard let ride = nextRide ?? (isWaiting ? leg : nil), ride.mode == .bus,
+              let planned = rawBoard(for: ride)?.planned, planned.id.hasPrefix(Self.liveBusPrefix) else { return }
+        let vehicle = String(planned.id.dropFirst(Self.liveBusPrefix.count))
+        if let chosen = chosenBus, chosen.ride == ride.id, chosen.vehicle != vehicle,
+           let seen = chosenBusSeen, seen.vehicle == chosen.vehicle, seen.answer == buses.updatedAt,
+           now <= seen.due.addingTimeInterval(TripTimeline.catchGrace) { return }
+        chosenBus = (ride.id, vehicle)
+        chosenBusSeen = (vehicle, planned.expected, buses.updatedAt)
+    }
+
+    /// Remembers TfL's buses at the next ride's stop for a few minutes after they leave, for a tap
+    /// that comes after one has gone. One TfL stops reporting before its time isn't coming.
+    private func noteLiveBuses() {
+        guard let ride = nextRide ?? (isWaiting ? leg : nil), ride.mode == .bus else { return }
+        var seen = (liveBusesSeen?.ride == ride.id ? liveBusesSeen?.buses : nil) ?? [:]
+        seen = seen.filter { $0.value.expected <= now && now.timeIntervalSince($0.value.expected) <= TripLog.snapWindow }
+        for bus in rawBoard(for: ride)?.departures ?? [] where bus.id.hasPrefix(Self.liveBusPrefix) && !bus.isCancelled {
+            seen[bus.id] = bus
+        }
+        liveBusesSeen = (ride.id, seen)
+    }
+
+    /// A ride's board with the live buses that have just left it put back, to say which you got on.
+    private func boardWithBusesJustLeft(for ride: Leg) -> DepartureBoard? {
+        let board = rawBoard(for: ride)
+        guard let seen = liveBusesSeen, seen.ride == ride.id else { return board }
+        let shown = Set(board?.departures.map(\.id) ?? [])
+        let left = seen.buses.values.filter { !shown.contains($0.id) && $0.expected <= now }.sorted { $0.expected < $1.expected }
+        guard !left.isEmpty else { return board }
+        return DepartureBoard(stopName: board?.stopName ?? ride.fromName, departures: left + (board?.departures ?? []),
+                              plannedID: board?.plannedID, alerts: board?.alerts ?? [])
     }
 
     func start() {
@@ -938,7 +1021,7 @@ final class LiveTrip {
         for (ride, at) in rides.sorted(by: { $0.key < $1.key }) { recordBoarding(ride, at: at) }
         retime()
         waitingFor = leg.mode.isTransit && !boarded
-            ? Waited(leg: index, departure: plannedRideDeparture, serviceID: rawBoard(for: leg)?.planned?.id) : nil
+            ? Waited(leg: index, departure: plannedRideDeparture, service: rawBoard(for: leg)?.planned) : nil
         watchDeparture()
         if saidMissed { missedSaid = gone }
         if arrived { arrive() } else { publish() }
@@ -1141,11 +1224,8 @@ final class LiveTrip {
             }
         }
 
-        // Hold on to the bus you're going for while it's still coming.
-        if let ride = nextRide ?? (isWaiting ? leg : nil), ride.mode == .bus,
-           let id = rawBoard(for: ride)?.plannedID, id.hasPrefix("tfl-") {
-            chosenBus = (ride.id, String(id.dropFirst(4)))
-        }
+        holdChosenBus()
+        noteLiveBuses()
         retime()
         watchDeparture()
         if missedSeen, let gone, gone.leg == legIndex { missedSeenFor = gone }
@@ -1292,12 +1372,15 @@ final class LiveTrip {
     }
 
     /// Stamps which departure you got on, once: at `moment`, or now (a tap). `notBefore`: none
-    /// that left before then (the one you said you missed).
-    private func recordBoarding(_ index: Int, at moment: Date? = nil, notBefore: Date? = nil) {
+    /// that left before then (the one you said you missed). `on`: the very departure you said you
+    /// got on, which needs no working out.
+    private func recordBoarding(_ index: Int, at moment: Date? = nil, on known: Departure? = nil, notBefore: Date? = nil) {
         guard log.boardings[index] == nil, journey.legs.indices.contains(index) else { return }
         let at = moment ?? now
         let ride = journey.legs[index]
-        let departure = TripLog.departure(boardedAt: at, on: rawBoard(for: ride), notBefore: notBefore, preferredLine: ride.line)
+        let board = boardWithBusesJustLeft(for: ride)
+        let departure = known.map { known in board?.departures.first { $0.id == known.id } ?? known }
+            ?? TripLog.departure(boardedAt: at, on: board, notBefore: notBefore, preferredLine: ride.line)
         log.boardings[index] = TripLog.Boarding(at: at, departure: departure)
         if index == legIndex, ride.mode == .bus, let dep = departure {
             captureAlternativeBus(lineName: dep.line, destination: dep.headsign, stopName: dep.stopName, stopCoordinate: dep.stopCoordinate)
