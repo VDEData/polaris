@@ -159,7 +159,7 @@ class SearchModel(
                 launch(http.reading) {
                     // Without it the routes still show, just unchecked.
                     val status = networkCache.status(http, tflKey)
-                    write(mine) { state -> (if (status == null) state else publish(state.copy(network = status))).copy(checkingNetwork = false) }
+                    write(mine) { state -> publish(state.copy(network = status, checkingNetwork = false)) }
                 }
             }
         }
@@ -200,8 +200,7 @@ class SearchModel(
         gathering?.cancel()
         gathering = null
         val merged = keepingIDs(state.journeys, JourneyMerger.merge(found))
-        val network = state.network
-        return state.copy(journeys = if (network == null) merged else merged.map { it.copy(notices = network.notices(it)) })
+        return state.copy(journeys = merged.map { noticed(it, state.network, linesChecked = !state.checkingNetwork) })
     }
 
     sealed interface GooglePlan {
@@ -237,6 +236,25 @@ class SearchModel(
 
         /** Why a source gave nothing, in its words ([SourceFailure]). */
         fun describe(error: Throwable): String = SourceFailure.of(error).words
+
+        /** Rides TfL's network status says nothing about: what came with the journey is the only word there is. */
+        private val outsideStatus = setOf(LegMode.bus, LegMode.coach, LegMode.ferry, LegMode.cableCar, LegMode.other)
+
+        /**
+         * The journey with what TfL says about it: the network's status, then what came with its own
+         * rides, as information. That is the only word there is on a bus. For the Tube and trains the
+         * status knows which stretch of a line is hit, so what the journey says of a whole line is
+         * used only when the status was asked for and never came ([linesChecked], with no [network]).
+         */
+        fun noticed(journey: Journey, network: NetworkStatus?, linesChecked: Boolean): Journey {
+            val fromStatus = network?.notices(journey) ?: emptyList()
+            val said = fromStatus.map { it.title + it.detail }.toSet()
+            val fromRides = journey.legs.flatMap { leg ->
+                leg.reports.filter { !(it.isLine && leg.mode !in outsideStatus && (network != null || !linesChecked)) }
+                    .map { ServiceNotice(it.title, it.detail, ServiceNotice.Severity.minor, ProviderID.tfl, leg.id) }
+            }
+            return journey.copy(notices = fromStatus + fromRides.filter { it.title + it.detail !in said })
+        }
 
         /**
          * The journeys as merged now, each with the id its copy on screen already has: another

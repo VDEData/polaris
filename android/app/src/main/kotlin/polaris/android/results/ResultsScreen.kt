@@ -793,11 +793,6 @@ fun RouteCard(option: RouteOption, isBest: Boolean, isShown: Boolean, reference:
         otherStops?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = c.inkSoft) }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp), itemVerticalAlignment = Alignment.CenterVertically) {
             Text(details, style = MaterialTheme.typography.bodySmall, color = c.inkSoft)
-            if (j.hasDisruption && j.notices.isEmpty()) {
-                // The source said something is wrong on this route without saying what.
-                Symbol(R.drawable.sym_warning, null, Modifier.size(14.dp), tint = c.warning)
-                Text(stringResource(R.string.route_disruption), style = MaterialTheme.typography.bodySmall, color = c.warning)
-            }
             option.providers.forEach { SourceBadge(it) }
         }
         if (later.isNotEmpty()) {

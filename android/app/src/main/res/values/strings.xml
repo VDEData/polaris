@@ -170,7 +170,6 @@
     <string name="route_live_times">live times</string>
     <string name="route_show">Show this route</string>
     <string name="route_time_range">%1$s – %2$s</string>
-    <string name="route_disruption">Disruption reported</string>
     <!-- Another bus that would do, and the stop it leaves from: "380 from Belmarsh Road". -->
     <string name="route_line_from">%1$s from %2$s</string>
     <string name="route_or_leave_at">Or leave at %1$s</string>

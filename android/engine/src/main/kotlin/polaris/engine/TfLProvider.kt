@@ -98,7 +98,27 @@ class TfLProvider(private val http: HTTP, val appKey: String? = null) : JourneyP
                 platform = l.departurePoint?.platformName?.takeIf { it.isNotEmpty() },
                 // stopPoints ends with the alighting stop.
                 intermediateStops = if (mode.isTransit) (l.path?.stopPoints ?: emptyList()).mapNotNull { p -> p.name?.let(::cleanName) }.dropLast(1) else emptyList(),
+                reports = if (mode.isTransit) reports(l, line ?: mode.label) else emptyList(),
             ).withAlternatives(others)
+        }
+
+        /** TfL's words about a ride, each message once. A flag with no words gives nothing to say. */
+        private fun reports(l: Response.Leg, line: String): List<Leg.Report> {
+            val seen = mutableSetOf<String>()
+            return l.disruptions.orEmpty().mapNotNull { d ->
+                val detail = d.description?.trim()?.takeIf { it.isNotEmpty() && seen.add(it) } ?: return@mapNotNull null
+                val what = when (d.category) {
+                    "PlannedWork" -> "Planned work"
+                    "RealTime" -> "Disruption"
+                    else -> "Notice"
+                }
+                val isLine = d.type != "stopInfo"
+                // "BANK AND MONUMENT STATIONS: …": which end of the ride it's about, if either.
+                val opening = detail.substringBefore(':').lowercase()
+                val stop = listOf(l.departurePoint, l.arrivalPoint).map { cleanName(it?.commonName) }.firstOrNull { it.isNotEmpty() && it.lowercase() in opening }
+                if (!isLine && stop != null) Leg.Report("$what at $stop", detail, isLine = false)
+                else Leg.Report("$what ${if (what == "Notice") "for" else "on"} the $line", detail, isLine)
+            }
         }
 
         fun mode(id: String?): LegMode = when (id) {
@@ -151,8 +171,12 @@ class TfLProvider(private val http: HTTP, val appKey: String? = null) : JourneyP
             val routeOptions: List<RouteOption>? = null,
             val mode: Identifier? = null,
             val isDisrupted: Boolean? = null,
+            val disruptions: List<Disruption>? = null,
             val distance: Double? = null,
         )
+
+        @Serializable
+        data class Disruption(val category: String? = null, val type: String? = null, val description: String? = null)
 
         @Serializable
         data class Point(val commonName: String? = null, val platformName: String? = null)

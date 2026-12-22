@@ -112,6 +112,9 @@ object Snapshot {
     }
 
     @Serializable
+    internal data class ReportDTO(val title: String, val detail: String, val isLine: Boolean = true)
+
+    @Serializable
     internal data class LegDTO(
         val id: String,
         val mode: String,
@@ -131,6 +134,8 @@ object Snapshot {
         val calls: List<String> = emptyList(),
         /** Missing from files written before a ride knew its other buses. */
         val alternatives: List<AlternativeDTO> = emptyList(),
+        /** Missing from files written before a ride carried what was said about it. */
+        val reports: List<ReportDTO> = emptyList(),
     ) {
         fun model() = Leg(
             id = id, mode = LegMode.entries.firstOrNull { it.name == mode } ?: LegMode.other, line = line,
@@ -140,6 +145,7 @@ object Snapshot {
             path = path.chunked(2).filter { it.size == 2 }.map { Coordinate(it[0], it[1]) },
             isRealtime = realtime, platform = platform, intermediateStops = calls,
             alternativeLines = alternatives.map { it.model() },
+            reports = reports.map { Leg.Report(it.title, it.detail, it.isLine) },
         )
 
         companion object {
@@ -147,7 +153,7 @@ object Snapshot {
                 l.id, l.mode.name, l.line, l.lineColor?.let(JourneyMap::hex), l.headsign, l.fromName, l.toName,
                 l.departure.toEpochMilli(), l.arrival.toEpochMilli(), l.stopCount, l.distanceMeters,
                 l.path.flatMap { listOf(it.latitude, it.longitude) }, l.isRealtime, l.platform, l.intermediateStops,
-                l.alternativeLines.map(AlternativeDTO::of),
+                l.alternativeLines.map(AlternativeDTO::of), l.reports.map { ReportDTO(it.title, it.detail, it.isLine) },
             )
         }
     }

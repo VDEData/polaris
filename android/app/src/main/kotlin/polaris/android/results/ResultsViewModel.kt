@@ -293,9 +293,14 @@ class ResultsViewModel(
 
         private val JourneyQuery.usesHere get() = origin.isCurrentLocation || destination.isCurrentLocation
 
+        /** What came with one ride (`Leg.reports`) is about that route alone: its card and its page say it. */
         fun notices(ranked: JourneyRanker.Ranked): List<ServiceNotice> {
             val seen = mutableSetOf<String>()
-            return (ranked.top + ranked.more).flatMap { it.journey.notices }
+            return (ranked.top + ranked.more).map { it.journey }
+                .flatMap { j ->
+                    val reported = j.legs.flatMap { it.reports }.map { it.detail }.toSet()
+                    j.notices.filter { it.severity != ServiceNotice.Severity.minor || it.detail !in reported }
+                }
                 .filter { seen.add(it.title + it.detail) }
                 .sortedWith(compareByDescending<ServiceNotice> { it.severity }.thenBy { it.title })
         }
