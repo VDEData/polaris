@@ -30,7 +30,29 @@ data class RouteCards(val top: List<Card>, val more: List<Card>) {
     /** What the map draws in colour: the picked route if it is still listed, else the best. */
     fun shown(selectedId: String?): Card? = (top + more).firstOrNull { it.id == selectedId } ?: best
 
+    /**
+     * What each card's "+3 min" is measured against: of all the routes you can still take, the
+     * soonest there (arriving by a time, the last to leave). Null when there are none.
+     */
+    fun reference(arriveBy: Boolean, now: Instant): Instant? {
+        val open = (top + more).map { it.option.journey }.filter { canTake(it, now) }
+        return if (arriveBy) open.maxOfOrNull { it.departure } else open.minOfOrNull { it.arrival }
+    }
+
+    /** The routes at the top whose time has gone, as they were found: the first few, whose next departures are worth asking for. */
+    fun gone(now: Instant): List<Journey> =
+        top.filter { StaleResults.isGone(it.option.journey, now) && !it.planned.isBlocked }.map { it.planned }.take(GONE_ASKED)
+
     companion object {
+        /** How many routes that have gone are asked for again: each is a request for every ride of it. */
+        private const val GONE_ASKED = 3
+
+        private fun canTake(journey: Journey, now: Instant) = !journey.isBlocked && !StaleResults.isGone(journey, now)
+
+        /** How far a card is behind [reference], in the minutes shown: none for a route you can't take any more, or ahead of it. */
+        fun minutesLater(journey: Journey, reference: Instant, arriveBy: Boolean, now: Instant): Int =
+            if (canTake(journey, now)) maxOf(0, minutesBehind(journey, reference, arriveBy)) else 0
+
         /** [live] is a route by TfL's buses (`TripPlanner.live`), or null where its own times stand. */
         fun at(now: Instant, ranked: JourneyRanker.Ranked, journeys: List<Journey>, live: (Journey) -> Journey? = { null }): RouteCards {
             fun card(option: RouteOption): Card {

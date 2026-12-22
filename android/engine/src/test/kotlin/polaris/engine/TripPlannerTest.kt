@@ -50,9 +50,14 @@ class TripPlannerTest {
         var buses = listOf(Triple("LTZ244", "244", 8.0), Triple("LTZ380", "380", 3.0))
         /** Trains or buses off the timetable, in minutes from t0. */
         var timetable = listOf<Pair<String, Double>>()
+        /** Asked for a train's departures: a board to answer with, or a failure. */
+        var trains: (() -> HttpResponse)? = null
 
         private val http = HTTP(HttpTransport { request ->
-            if ("transitous" in request.url) { boards += request.url; return@HttpTransport json(stopTimes()) }
+            if ("transitous" in request.url) {
+                boards += request.url
+                return@HttpTransport trains?.takeIf { "mode=BUS" !in request.url }?.invoke() ?: json(stopTimes())
+            }
             asked += request.asked
             failing?.invoke(request.asked)?.let { throw it }
             val lines = request.arrivalLines
@@ -150,19 +155,22 @@ class TripPlannerTest {
         assertNull(planner.live(later, TimeMode.LeaveNow, t0))
     }
 
-    /** The one you chose stays yours on the list, whether or not anything is following it. */
+    /** The card says what the route's page does: by its departures once they're had, and by the one you chose, whether or not anything is following it. */
     @Test fun aCardGoesByTheOneYouChose() = runTest {
         val world = World(this).apply { timetable = listOf("244" to 6.0, "244" to 16.0) }
         val planner = world.planner
+        fun page() = planner.plan(journey, TimeMode.LeaveNow, world.now).journey
+        assertNull(planner.live(journey, TimeMode.LeaveNow, world.now), "none had: the search's times")
         world.departures.load(ride)
-        assertNull(planner.live(journey, TimeMode.LeaveNow, world.now))
+        assertEquals(page().arrival, planner.live(journey, TimeMode.LeaveNow, world.now)?.arrival)
         val (a, b) = assertNotNull(planner.plan(journey, TimeMode.LeaveNow, world.now).board(ride)).departures
         planner.take(b, ride, journey, TimeMode.LeaveNow)
         val card = assertNotNull(planner.live(journey, TimeMode.LeaveNow, world.now))
         assertEquals(planner.plan(journey, TimeMode.LeaveNow, world.now).journey.arrival, card.arrival)
         assertEquals(b.expected, card.legs[1].departure)
         planner.take(a, ride, journey, TimeMode.LeaveNow)
-        assertNull(planner.live(journey, TimeMode.LeaveNow, world.now), "its own again: the search's times")
+        val own = assertNotNull(planner.live(journey, TimeMode.LeaveNow, world.now))
+        assertEquals(a.expected to page().arrival, own.legs[1].departure to own.arrival)
     }
 
     /** The best route follows every line you could take, the rest their own alone: each new line is two more requests. */
@@ -226,6 +234,39 @@ class TripPlannerTest {
         val after = world.asked.size + world.boards.size
         advanceTimeBy(120_000)
         assertEquals(after, world.asked.size + world.boards.size, "nothing more once the page is left")
+    }
+
+    /** When you'd get there rests on every ride's departures, so one that didn't come is asked for again though it isn't the next. */
+    @Test fun aBoardThatDidntComeIsAskedForAgainByItself() = runTest {
+        val asked = mutableListOf<Long>()
+        val world = World(this).apply {
+            timetable = listOf("244" to 6.0)
+            trains = {
+                asked += (now since t0).toLong()
+                if (asked.size < 3) throw IOException("timed out")
+                json("""{"stopTimes":[]}""")
+            }
+        }
+        val journey = PlannedTripFixture.busThenTrain(22.0, 32.0)
+        val page = launch { world.planner.follow(journey, TimeMode.LeaveNow) { null } }
+        advanceTimeBy(6 * 60_000)
+        assertEquals(listOf(0L, 60L, 120L), asked, "once a minute until it answers")
+        assertNotNull(world.departures.board(journey.legs[2])?.value)
+        page.cancelAndJoin()
+    }
+
+    /** A source that stays down is asked for them less and less often. */
+    @Test fun aBoardThatNeverComesIsNotAskedForEveryMinute() = runTest {
+        val asked = mutableListOf<Long>()
+        val world = World(this).apply {
+            timetable = listOf("244" to 6.0)
+            trains = { asked += (now since t0).toLong(); throw IOException("timed out") }
+        }
+        val page = launch { world.planner.follow(PlannedTripFixture.busThenTrain(22.0, 32.0), TimeMode.LeaveNow) { null } }
+        advanceTimeBy(10 * 60_000)
+        page.cancelAndJoin()
+        assertTrue(asked.zipWithNext().all { (a, b) -> b - a >= 60 }, "$asked")
+        assertTrue(asked.size in 5..7, "$asked")
     }
 
     @Test fun aRouteForTomorrowIsAskedForOnceAndNotKeptUp() = runTest {

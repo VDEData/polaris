@@ -97,17 +97,25 @@ data class BusSnapshot(
     /**
      * A bus TfL has no time for where you get off, though it would be well inside the half hour TfL
      * looks ahead: it turns or finishes before then. One with none past your own stop finishes there
-     * if that's where it says it's going, or if TfL does list the stops after it for another of the
-     * line. (Further on, where it says it's going doesn't settle it: "City Thameslink" is on the front
-     * of a bus that goes on beyond it.)
+     * if that's where it says it's going, or if TfL does list the stops after it for another of the line.
      */
+    fun finishesShort(bus: TfLBuses.Bus, line: Line): Boolean {
+        val answered = answered(line) ?: return false
+        val calls = line.route.stops.mapIndexedNotNull { index, stop -> bus.due[stop.id]?.let { index to it } }
+        return finishesShort(bus.id, bus.destination, calls, line, answered)
+    }
+
     private fun finishesShort(vehicle: String, destination: String, calls: List<Pair<Int, Instant>>, line: Line, answered: Instant): Boolean {
         val end = line.endIndex ?: return false
         val stopIndex = line.stopIndex ?: return false
         val (last, due) = calls.lastOrNull() ?: return false
-        if (last < stopIndex || last >= end || (due since answered) >= SURELY_LISTED_SECONDS) return false
-        if (last > stopIndex || isPlace(destination, line.route.stops[last].name)) return true
-        val later = line.route.stops.subList(last + 1, end + 1).map { it.id }.toSet()
+        if (last < stopIndex || last >= end) return false
+        val stops = line.route.stops
+        // It says so on the front, however far off it is: the name fits its last stop and none after it.
+        if (isPlace(destination, stops[last].name) && stops.drop(last + 1).none { isPlace(destination, it.name) }) return true
+        if ((due since answered) >= SURELY_LISTED_SECONDS) return false
+        if (last > stopIndex) return true
+        val later = stops.subList(last + 1, end + 1).map { it.id }.toSet()
         return line.route.own(predictions).any { it.vehicleID != vehicle && it.stopID in later }
     }
 

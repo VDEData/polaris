@@ -62,8 +62,17 @@ data class DepartureBoard(
     val followed: Set<String> = emptySet(),
     /** No board at all: only the departure you were going for, with nothing else known. */
     val isOnlyYours: Boolean = false,
+    /** TfL's live buses with no timetable after them, so nothing past the half hour it looks ahead. */
+    val isLiveOnly: Boolean = false,
 ) {
     val planned: Departure? get() = departures.firstOrNull { it.id == plannedId }
+
+    /**
+     * Whether one leaving at [time] would be on it. (A board with nothing on it says nothing: a source
+     * that spells the stop off another way leaves them all out.)
+     */
+    fun lists(time: Instant, now: Instant): Boolean =
+        !isOnlyYours && departures.isNotEmpty() && (!isLiveOnly || time < now.plusSeconds(LIVE_COVER_SECONDS))
 
     /**
      * The board as it reads at [now]: a departure struck on TfL's word goes back to the timetable,
@@ -584,6 +593,9 @@ class DepartureStore(
             inFlight -= key
         }
     }
+
+    /** Asked for within the last minute, however that went. */
+    fun isJustAsked(leg: Leg): Boolean = tooSoon(asked[key(leg)], clock(), FRESH_SECONDS)
 
     /** The last request for [leg]'s board failed (a board already held is kept, so its state alone doesn't say). */
     fun boardFailed(leg: Leg): Boolean = failures.containsKey(key(leg))

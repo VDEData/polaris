@@ -88,19 +88,25 @@ fun Departure.isTooSoon(ride: Leg, ready: Instant): Boolean = expected < ready.p
  * Metres from [ride]'s own stop to the one this leaves from, where it's another stop. The letters
  * on their flags settle it; without them, sources put one stop up to 60 m apart.
  */
-fun Departure.otherStop(ride: Leg): Double? {
-    val start = ride.start
-    if (start == null || mode != LegMode.bus) return null
+fun Departure.otherStop(ride: Leg): Double? = ride.start?.let { otherStop(it, ride.platform) }
+
+private fun Departure.otherStop(start: Coordinate, letter: String?): Double? {
+    if (mode != LegMode.bus) return null
     val metres = start.distance(stopCoordinate)
     if (metres >= 1_000) return null
-    val own = ride.platform?.let(::flag)
+    val own = letter?.let(::flag)
     val other = platform?.let(::flag)
     if (own != null && other != null) return if (own == other) null else metres
     return metres.takeIf { it > 60 }
 }
 
 /** The walk on to that stop, in seconds at a walking pace along streets. */
-fun Departure.extraWalk(ride: Leg): Double = otherStop(ride)?.let { it * 1.3 / Connection.walkingSpeed } ?: 0.0
+fun Departure.extraWalk(ride: Leg): Double = otherStop(ride)?.let(::streetWalk) ?: 0.0
+
+/** The walk from the stop another one leaves from. */
+fun Departure.extraWalk(other: Departure): Double = otherStop(other.stopCoordinate, other.platform)?.let(::streetWalk) ?: 0.0
+
+private fun streetWalk(metres: Double): Double = metres * 1.3 / Connection.walkingSpeed
 
 /** The letter on a bus stop's flag: "e" from "E", "Stop E" or "stop e". */
 private fun flag(platform: String): String? =
@@ -141,6 +147,7 @@ fun DepartureBoard.Companion.merging(live: List<Departure>, ride: Leg, timetable
         departures = all,
         plannedId = nearest(timetable?.planned?.expected ?: ride.departure, ride.line, all.filter { !it.isCancelled })?.id,
         alerts = timetable?.alerts.orEmpty(),
+        isLiveOnly = timetable == null,
     )
 }
 
@@ -156,6 +163,16 @@ internal fun nearest(target: Instant, line: String?, departures: List<Departure>
     return departures.filter { key != null && Journey.normalise(it.line) == key && it.expected >= early && it.expected <= target.plusSeconds(LATE_BUS_SECONDS) }.minByOrNull(::gap)
         ?: departures.filter { it.expected >= target }.minByOrNull { it.expected }
         ?: departures.filter { it.expected >= early }.minByOrNull(::gap)
+}
+
+/**
+ * The board with the departure you tapped, by the last time it had, where it isn't listed and
+ * nothing says it isn't coming: one of TfL's answers can miss a bus out. Null where it's listed, or lost.
+ */
+fun DepartureBoard.keeping(pick: DeparturePick, now: Instant): DepartureBoard? {
+    if (!pick.byYou || pick.standing(this, now) != DeparturePick.Standing.Unseen) return null
+    val last = pick.departure.copy(isRealtime = false)
+    return copy(departures = (departures + last).sortedBy { it.expected }, plannedId = last.id, isInsisted = true)
 }
 
 /** The board with [pick] as the one the ride is going for, where it's still on it. */

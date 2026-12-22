@@ -159,6 +159,7 @@ internal class Drive(
     savedFix: LiveTrip.Fix? = null,
     val store: TripStore? = null,
     live: LiveRides = LiveRides.None,
+    picks: Map<String, DeparturePick> = emptyMap(),
 ) {
     var clock: Instant = start
     /** Whether the phone lets Go see where you are. */
@@ -184,7 +185,7 @@ internal class Drive(
             journey = saved?.journey ?: journey, query = saved?.query ?: query, scope = scope,
             clock = { clock }, fixSource = { this.fix }, timetable = { this.boards[it.id] }, loadBoard = { loaded += it.id; onLoad(it) },
             alerts = alerts, search = search, isOnline = { online }, presenter = presenter, store = store, saved = saved,
-            live = live, locationAllowed = { locationAllowed },
+            live = live, locationAllowed = { locationAllowed }, picks = picks,
         )
     }
 

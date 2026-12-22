@@ -24,9 +24,14 @@ import polaris.engine.HttpTransport
 import polaris.engine.InMemoryKeyValueStore
 import polaris.engine.Journey
 import polaris.engine.JourneyQuery
+import polaris.engine.Leg
+import polaris.engine.LegMode
 import polaris.engine.NetworkStatusCache
 import polaris.engine.Place
 import polaris.engine.PlaceStore
+import polaris.engine.ProviderID
+import polaris.engine.RouteOption
+import polaris.engine.ServiceNotice
 import polaris.engine.SortOrder
 import polaris.engine.TimeMode
 import java.time.Instant
@@ -169,6 +174,37 @@ class RouteCardsTest {
         assertEquals(0, RouteCards.minutesBehind(late(journey, 0, seconds = 50), journey.arrival, arriveBy = false), "08:18 and 08:18")
         assertEquals(1, RouteCards.minutesBehind(late(journey, 1), journey.arrival.plusSeconds(50), arriveBy = false), "08:19 and 08:18")
         assertEquals(3, RouteCards.minutesBehind(journey, journey.departure.plusSeconds(180), arriveBy = true))
+    }
+
+    /** A bus that sets off and gets there at these minutes from the clock. */
+    private fun card(leaves: Int, arrives: Int, isBlocked: Boolean = false): RouteCards.Card {
+        fun at(minutes: Int) = clock.plusSeconds(minutes * 60L)
+        val ride = Leg("bus", LegMode.bus, "244", fromName = "Stop A", toName = "Stop B", departure = at(leaves), arrival = at(arrives), path = listOf(home.coordinate, shop.coordinate))
+        val notices = if (isBlocked) listOf(ServiceNotice("No service", "", ServiceNotice.Severity.closed, ProviderID.tfl, "x")) else emptyList()
+        return RouteCards.Card("$leaves", RouteOption(Journey("$leaves", ride.departure, ride.arrival, listOf(ride), emptyList(), notices = notices)))
+    }
+
+    /** What each card says, in minutes, against the routes you can still take. */
+    private fun RouteCards.later(arriveBy: Boolean = false): List<Int> {
+        val reference = reference(arriveBy, clock) ?: return emptyList()
+        return (top + more).map { RouteCards.minutesLater(it.option.journey, reference, arriveBy, clock) }
+    }
+
+    @Test fun aRouteThatHasGoneIsNothingToBeLaterThan() {
+        assertEquals(listOf(0, 0, 5), RouteCards(listOf(card(4, 28), card(-4, 15), card(6, 33)), emptyList()).later())
+        assertEquals(listOf(0, 0, 5), RouteCards(listOf(card(4, 28), card(3, 15, isBlocked = true), card(6, 33)), emptyList()).later(), "nor one with no service")
+        assertEquals(listOf(5, 0), RouteCards(listOf(card(6, 33)), listOf(card(4, 28))).later(), "the soonest may be under the others")
+        assertEquals(listOf(0, 0, 8), RouteCards(listOf(card(12, 28), card(20, 30, isBlocked = true), card(4, 20)), emptyList()).later(arriveBy = true))
+        assertNull(RouteCards(listOf(card(-4, 15)), emptyList()).reference(arriveBy = false, clock), "all gone")
+    }
+
+    /** Three at most, in the list's order, and none that another departure couldn't help. */
+    @Test fun routesThatHaveGoneAreTheOnesToAskAgainFor() {
+        val cards = RouteCards(
+            listOf(card(4, 28), card(-4, 15), card(-3, 16, isBlocked = true), card(-5, 14), card(-6, 13), card(-7, 12)), listOf(card(-8, 11)),
+        )
+        assertEquals(listOf("-4", "-5", "-6"), cards.gone(clock).map { it.id })
+        assertTrue(RouteCards(listOf(card(0, 28)), emptyList()).gone(clock.plusSeconds(60)).isEmpty(), "a minute's grace")
     }
 
     @Test fun theNextSearchKeepsWhatLedTheLastOne() = runTest(dispatcher) {

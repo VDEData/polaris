@@ -175,7 +175,8 @@ class GoWords(private val r: Resources) {
             }
         }
         trip.guidance?.first?.let { return it }
-        return r.getString(R.string.go_walk_to, ride?.fromName ?: trip.query.destination.name)
+        // The stop the bus leaves from, which may not be the plan's.
+        return r.getString(R.string.go_walk_to, if (ride != null) trip.activeLeg(index + 1).fromName else trip.query.destination.name)
     }
 
     /** "Bakerloo leaves towards Elephant & Castle, platform 3"; [next]: "Next Bakerloo leaves …", after one has gone. */
@@ -460,7 +461,10 @@ class GoWords(private val r: Resources) {
         is TripAlert.Kind.Follow -> r.getString(R.string.go_alert_follow) to
             r.getString(R.string.go_alert_follow_body, clock(kind.departure), line(kind.line), kind.from)
         is TripAlert.Kind.Leave -> r.getString(R.string.go_alert_leave) to
-            r.getString(R.string.go_alert_leave_body, minutes(kind.walkSeconds), kind.from, clock(kind.departure), line(kind.line))
+            r.getString(R.string.go_alert_leave_body, minutes(kind.walkSeconds),
+                // The letter too, as the next stop along can go by the same name.
+                kind.platform?.let { r.getString(R.string.go_with_platform, kind.from, r.getString(R.string.go_stop, it)) } ?: kind.from,
+                clock(kind.departure), line(kind.line))
     }
 }
 
