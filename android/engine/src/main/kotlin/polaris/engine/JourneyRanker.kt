@@ -16,7 +16,8 @@ import kotlin.math.abs
  * A merged journey's times, legs and platforms are its leader's (the highest-priority source's
  * earliest copy); its fare is the first one in merge order; its sources are all of them. A ride
  * its source gave no stops for takes them from another copy of the same ride (`withStops`), and
- * the other buses any copy knows of for a ride are kept on it (`Leg.alternativeLines`).
+ * the other buses any copy knows of for a ride are kept on it (`Leg.alternativeLines`), as is
+ * what was said about it when its own copy said nothing (`Leg.reports`).
  * Swift's `JourneyMerger` follows the same rule.
  */
 object JourneyMerger {
@@ -34,7 +35,9 @@ object JourneyMerger {
                     sources = kept.sources + journey.sources.filter { it !in kept.sources }.distinct(),
                     fare = kept.fare ?: journey.fare,
                     hasDisruption = kept.hasDisruption || journey.hasDisruption,
-                ).withRides(journey) { mine, theirs -> mine.withAlternatives(theirs.alternativeLines) }
+                ).withRides(journey) { mine, theirs ->
+                    mine.withAlternatives(theirs.alternativeLines).let { if (it.reports.isEmpty() && theirs.reports.isNotEmpty()) it.copy(reports = theirs.reports) else it }
+                }
             } else {
                 merged += journey
             }

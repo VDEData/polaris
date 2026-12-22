@@ -13,9 +13,15 @@ class TfLProvider(private val http: HTTP, val appKey: String? = null) : JourneyP
 
     data class Variant(val preference: String, val label: String)
 
-    override suspend fun journeys(query: JourneyQuery, deep: Boolean): List<Journey> =
-        fanOut(if (deep) variants else listOf(variants[0])) { variant ->
-            parse(http.data(request(query, variant.preference)), variant.label)
+    override suspend fun journeys(query: JourneyQuery, deep: Boolean, onAnswer: suspend (List<Journey>) -> Unit): List<Journey> =
+        fanOut(if (deep) variants else listOf(variants[0]), onAnswer) { variant ->
+            val data = try {
+                http.data(request(query, variant.preference))
+            } catch (e: ProviderError.Http) {
+                // TfL answers 404 where it has no journey between the two places: an answer, not a failure.
+                throw if (e.code == 404) ProviderError.NoRoutes else e
+            }
+            parse(data, variant.label)
         }
 
     fun request(query: JourneyQuery, preference: String): HttpRequest {
@@ -92,7 +98,27 @@ class TfLProvider(private val http: HTTP, val appKey: String? = null) : JourneyP
                 platform = l.departurePoint?.platformName?.takeIf { it.isNotEmpty() },
                 // stopPoints ends with the alighting stop.
                 intermediateStops = if (mode.isTransit) (l.path?.stopPoints ?: emptyList()).mapNotNull { p -> p.name?.let(::cleanName) }.dropLast(1) else emptyList(),
+                reports = if (mode.isTransit) reports(l, line ?: mode.label) else emptyList(),
             ).withAlternatives(others)
+        }
+
+        /** TfL's words about a ride, each message once. A flag with no words gives nothing to say. */
+        private fun reports(l: Response.Leg, line: String): List<Leg.Report> {
+            val seen = mutableSetOf<String>()
+            return l.disruptions.orEmpty().mapNotNull { d ->
+                val detail = d.description?.trim()?.takeIf { it.isNotEmpty() && seen.add(it) } ?: return@mapNotNull null
+                val what = when (d.category) {
+                    "PlannedWork" -> "Planned work"
+                    "RealTime" -> "Disruption"
+                    else -> "Notice"
+                }
+                val isLine = d.type != "stopInfo"
+                // "BANK AND MONUMENT STATIONS: …": which end of the ride it's about, if either.
+                val opening = detail.substringBefore(':').lowercase()
+                val stop = listOf(l.departurePoint, l.arrivalPoint).map { cleanName(it?.commonName) }.firstOrNull { it.isNotEmpty() && it.lowercase() in opening }
+                if (!isLine && stop != null) Leg.Report("$what at $stop", detail, isLine = false)
+                else Leg.Report("$what ${if (what == "Notice") "for" else "on"} the $line", detail, isLine)
+            }
         }
 
         fun mode(id: String?): LegMode = when (id) {
@@ -112,7 +138,7 @@ class TfLProvider(private val http: HTTP, val appKey: String? = null) : JourneyP
         }
 
         fun cleanName(name: String?): String {
-            val full = name ?: ""
+            val full = StopName.tidy(name ?: "")
             val short = StopName.short(full)
             // One ending comes off: "Battersea Power Station Underground Station" keeps its own
             // "Station", and a bus or coach station is its whole name.
@@ -145,8 +171,12 @@ class TfLProvider(private val http: HTTP, val appKey: String? = null) : JourneyP
             val routeOptions: List<RouteOption>? = null,
             val mode: Identifier? = null,
             val isDisrupted: Boolean? = null,
+            val disruptions: List<Disruption>? = null,
             val distance: Double? = null,
         )
+
+        @Serializable
+        data class Disruption(val category: String? = null, val type: String? = null, val description: String? = null)
 
         @Serializable
         data class Point(val commonName: String? = null, val platformName: String? = null)

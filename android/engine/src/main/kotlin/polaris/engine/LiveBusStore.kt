@@ -269,6 +269,8 @@ class LiveBusStore(
     private var activeStopPredictions: Map<String, List<TfLBuses.Prediction>> = emptyMap() // keyed by vehicleID
     private var activeStopObservedAt: Instant? = null
     private var activeStopProblem: String? = null
+    /** The wait until the stop is asked about again, while there is one. */
+    private var stopPause: Job? = null
 
     private val _rendered = MutableStateFlow(RenderedState())
     val rendered: StateFlow<RenderedState> = _rendered.asStateFlow()
@@ -317,6 +319,14 @@ class LiveBusStore(
             selectedBusID = vehicleID
             pinnedSelectionAcrossFilterSwitch = true
         }
+    }
+
+    /** Asks about the stop now rather than when the next round is due ("Try again"), within TfL's limit as ever. */
+    fun askAgain() = synchronized(lock) {
+        val pause = stopPause?.takeIf { it.isActive && stopWatch != null } ?: return@synchronized
+        stopPause = null
+        _sheet.value = _sheet.value.copy(isLoading = true)
+        pause.cancel()
     }
 
     /** Clears all live bus state when leaving every live bus screen. */
@@ -446,7 +456,9 @@ class LiveBusStore(
             if (isCarryingOn) republishStop(gen, updateSheet = true, updatePolylines = true, now = clock(), isLoadingOverride = false)
             while (isCurrent(gen)) {
                 pollStop(watch, appKey(), gen, listener)
-                sleeper(POLL_INTERVAL_MS)
+                val pause = launch(start = CoroutineStart.LAZY) { sleeper(POLL_INTERVAL_MS) }
+                synchronized(lock) { if (watchGeneration == gen) stopPause = pause }
+                pause.join()
             }
         }
     }

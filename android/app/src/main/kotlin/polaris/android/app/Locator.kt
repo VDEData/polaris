@@ -11,7 +11,6 @@ import android.os.CancellationSignal
 import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.withTimeoutOrNull
 import polaris.engine.Coordinate
 import java.util.concurrent.Executors
 import kotlin.coroutines.resume
@@ -30,7 +29,8 @@ interface Locator {
 /**
  * Android's own location provider (no Google Play services). As iOS's `LocationService`: a fix
  * under 20 seconds old is used as it is; otherwise one fresh fix from the best enabled provider,
- * waited for up to 10 seconds, and never an older fix in its place.
+ * with a good one from the last two minutes in its place when it is slow or never comes
+ * ([KnownFix]), and nothing older than that.
  */
 class AndroidLocator(private val context: Context) : Locator {
     private val manager get() = context.getSystemService(LocationManager::class.java)
@@ -54,47 +54,44 @@ class AndroidLocator(private val context: Context) : Locator {
             .maxByOrNull { it.time }?.let { Coordinate(it.latitude, it.longitude) }
     }
 
-    override fun recent(): Coordinate? = if (hasPermission) fresh()?.let { Coordinate(it.latitude, it.longitude) } else null
+    override fun recent(): Coordinate? = if (hasPermission) KnownFix.known(held())?.coordinate else null
 
-    /** The newest last-known fix if it is under [FRESH_FOR_NANOS] old. */
+    /** Every provider's last known fix. */
     @SuppressLint("MissingPermission")
-    private fun fresh(): Location? {
-        val m = manager ?: return null
-        val now = SystemClock.elapsedRealtimeNanos()
-        return providers().mapNotNull { runCatching { m.getLastKnownLocation(it) }.getOrNull() }
-            .filter { now - it.elapsedRealtimeNanos in 0 until FRESH_FOR_NANOS }
-            .maxByOrNull { it.elapsedRealtimeNanos }
+    private fun held(): List<KnownFix.Fix> {
+        val m = manager ?: return emptyList()
+        return providers().mapNotNull { runCatching { m.getLastKnownLocation(it) }.getOrNull() }.map(::fix)
     }
+
+    private fun fix(location: Location) = KnownFix.Fix(
+        Coordinate(location.latitude, location.longitude), (SystemClock.elapsedRealtimeNanos() - location.elapsedRealtimeNanos) / 1_000_000,
+        if (location.hasAccuracy()) location.accuracy else null,
+    )
 
     @SuppressLint("MissingPermission")
     override suspend fun current(): Coordinate? {
         if (!hasPermission) return null
+        return KnownFix.current(held(), ::ask)
+    }
+
+    /** One new fix from the best enabled provider, for as long as the caller waits. */
+    @SuppressLint("MissingPermission")
+    private suspend fun ask(): KnownFix.Fix? {
         val m = manager ?: return null
-        recent()?.let { return it }
         val provider = providers().firstOrNull { it != LocationManager.PASSIVE_PROVIDER } ?: return null
         // AndroidX's compat call covers Android 9 and 10 with a complete listener (their
         // LocationListener has abstract provider callbacks) and removes it on cancel. Anything the
         // platform throws (permission withdrawn mid-wait, a provider gone) means no fix, not a crash.
-        val fresh = runCatching {
-            withTimeoutOrNull(10_000) {
-                suspendCancellableCoroutine<Location?> { done ->
-                    val signal = androidx.core.os.CancellationSignal()
-                    done.invokeOnCancellation { signal.cancel() }
-                    try {
-                        androidx.core.location.LocationManagerCompat.getCurrentLocation(m, provider, signal, executor) { done.resume(it) }
-                    } catch (e: SecurityException) {
-                        done.resume(null)
-                    } catch (e: IllegalArgumentException) {
-                        done.resume(null)
-                    }
-                }
+        return suspendCancellableCoroutine<Location?> { done ->
+            val signal = androidx.core.os.CancellationSignal()
+            done.invokeOnCancellation { signal.cancel() }
+            try {
+                androidx.core.location.LocationManagerCompat.getCurrentLocation(m, provider, signal, executor) { done.resume(it) }
+            } catch (e: SecurityException) {
+                done.resume(null)
+            } catch (e: IllegalArgumentException) {
+                done.resume(null)
             }
-        }.getOrNull()
-        return fresh?.let { Coordinate(it.latitude, it.longitude) }
-    }
-
-    companion object {
-        /** iOS reuses a fix under 20 seconds old (LocationService.swift). */
-        const val FRESH_FOR_NANOS = 20_000_000_000L
+        }?.let(::fix)
     }
 }

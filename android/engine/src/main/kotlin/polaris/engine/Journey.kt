@@ -92,7 +92,18 @@ data class Leg(
     val intermediateStops: List<String> = emptyList(),
     /** Other buses that do this ride just as well, at most [MAX_ALTERNATIVES]: whichever comes first will do. */
     val alternativeLines: List<AlternativeLine> = emptyList(),
+    /** What was said about this ride in the journey itself. */
+    val reports: List<Report> = emptyList(),
 ) {
+    /** Something its source said about a ride in the journey itself, in the operator's words. */
+    data class Report(
+        /** "Planned work on the 73", "Planned work at Bank". */
+        val title: String,
+        val detail: String,
+        /** About its line, rather than a stop on the way. */
+        val isLine: Boolean,
+    )
+
     /** Another bus for the same ride, with its own stops when it leaves from a different one nearby. */
     data class AlternativeLine(
         val line: String,

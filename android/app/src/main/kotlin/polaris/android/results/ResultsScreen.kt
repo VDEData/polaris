@@ -52,12 +52,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.text.font.FontWeight
@@ -91,6 +89,7 @@ import polaris.android.ui.FractalStar
 import polaris.android.ui.LegStrip
 import polaris.android.ui.SourceBadge
 import polaris.android.ui.Symbol
+import polaris.android.ui.lineLimit
 import polaris.android.ui.minutesText
 import polaris.android.ui.polaris
 import polaris.android.ui.spokenList
@@ -107,7 +106,9 @@ import polaris.engine.RouteFilter
 import polaris.engine.RouteOption
 import polaris.engine.ServiceNotice
 import polaris.engine.SortOrder
+import polaris.engine.SourceFailure
 import polaris.engine.StaleResults
+import polaris.engine.StopName
 import polaris.engine.TimeMode
 import java.time.Instant
 import kotlin.math.roundToInt
@@ -185,8 +186,8 @@ fun ResultsScreen(
     // Wide and tall enough, the list has the card's whole height beside the map.
     val docks = sheet.wide && !layout.short
     val large = androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.3f
-    // Short windows (a phone on its side): the trip in its one-row form and the status on one
-    // line, so the first route card fits beside the map with a disruption showing.
+    // Short windows (a phone on its side): the trip in its one-row form, so the first route card
+    // fits beside the map with a disruption showing.
     val tight = layout.short
     val belowFull = sheet.state?.rest != Rest.Full
 
@@ -208,13 +209,8 @@ fun ResultsScreen(
                     searchAgain = model::searchAgain,
                 )
             }
-            item(key = "controls") { OptionsRow(ui.query.time, ui.sort, ui.filter.activeCount) { showOptions = true } }
-            item(key = "status") {
-                Column {
-                    StatusLine(ui, showSources = { showSources = true }, searchAgain = model::searchAgain, oneLine = tight, showSearchAgain = !tight)
-                    // While sources are still answering: a quiet line, as well as the star's points.
-                    if (ui.isSearching) androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 4.dp), color = c.tint, trackColor = c.hairline)
-                }
+            item(key = "controls") {
+                OptionsRow(ui.query.time, ui.sort, ui.filter.activeCount, mark = { SearchMark(ui) { showSources = true } }) { showOptions = true }
             }
             when {
                 ui.noFix -> item(key = "nofix") {
@@ -236,6 +232,10 @@ fun ResultsScreen(
             val summarise = layout.short || (notices.size > 1 && (large || (belowFull && !docks)))
             if (notices.isNotEmpty()) item(key = "notices") { NoticeList(notices, summarised = summarise) }
             routeCards(ui, cards, now, model, onOpen)
+            // No signal and no answer have said all there is.
+            if ((ui.statuses.isNotEmpty() || ui.locating) && ui.nothing?.speaksForSources != true) item(key = "status") {
+                StatusLine(ui, showSources = { showSources = true }, searchAgain = model::searchAgain)
+            }
         }
     }
 
@@ -283,16 +283,14 @@ private fun LazyListScope.routeCards(ui: ResultsViewModel.Ui, cards: RouteCards,
     if (ranked.hidden > 0) item(key = "hidden") {
         HiddenNote(ranked.hidden, all = ranked.top.isEmpty() && ranked.more.isEmpty()) { model.setFilter(RouteFilter()) }
     }
-    if (ranked.top.isEmpty() && ranked.more.isEmpty() && (ui.isSearching || ui.restoring)) item(key = "waiting") {
+    if (ranked.top.isEmpty() && ranked.more.isEmpty() && ui.restoring) item(key = "waiting") {
         Text(
-            if (ui.restoring) stringResource(R.string.results_restoring) else stringResource(R.string.results_waiting),
+            stringResource(R.string.results_restoring),
             Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 8.dp),
             style = MaterialTheme.typography.bodyMedium, color = polaris.inkSoft,
         )
     }
-    if (ranked.top.isEmpty() && ranked.more.isEmpty() && ranked.hidden == 0 && !ui.isSearching && !ui.stale && !ui.noFix && !ui.restoring) {
-        item(key = "empty") { EmptyState() }
-    }
+    ui.nothing?.let { why -> item(key = "empty") { NoRouteNote(why, ui.query, ui.resolved, tryAgain = model::searchAgain) } }
 }
 
 /** What each card's "+3 min" is measured against: the earliest arrival (or, arriving by a time, the latest departure). */
@@ -414,22 +412,22 @@ private fun End(label: String, place: Place, isStart: Boolean, oneLine: Boolean 
 enum class TimeKind { Depart, Arrive }
 
 /**
- * The choices that shape the list, in a line, and the one button that changes them (iOS's options
- * row). One row of controls at every width and text size: the time is said first and kept whole
- * (on two lines where large text on a narrow phone leaves no room for one), the order gives way
- * after it, and the number of filters rides on the button, where nothing can cut it.
+ * The choices that shape the list, in a line, how the search is going ([mark]) and the one button
+ * that changes them (iOS's options row). The time is said first and kept whole, the order gives
+ * way after it, and the number of filters rides on the button, where nothing can cut it. In large
+ * text on a phone the button and the mark take a row of their own under the line.
  */
 @Composable
-private fun OptionsRow(time: TimeMode, sort: SortOrder, filters: Int, open: () -> Unit) {
+private fun OptionsRow(time: TimeMode, sort: SortOrder, filters: Int, mark: @Composable () -> Unit, open: () -> Unit) {
     val c = polaris
     val large = LocalDensity.current.fontScale >= 1.5f
     val timeText = timeLabel(time)
     val sortText = if (sort != SortOrder.best) stringResource(R.string.options_sort_first, sort.label) else null
     val filtersText = if (filters > 0) pluralStringResource(R.plurals.options_filters, filters, filters) else null
     val description = stringResource(R.string.options_description, listOfNotNull(timeText, sortText, filtersText).joinToString(", "))
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    val said: @Composable (Modifier) -> Unit = { modifier ->
         // The line opens Options too; TalkBack hears it once, on the button.
-        BoxWithConstraints(Modifier.weight(1f).clearAndSetSemantics {}.clickable { open() }.heightIn(min = Dimens.control).padding(horizontal = 4.dp), contentAlignment = Alignment.CenterStart) {
+        BoxWithConstraints(modifier.clearAndSetSemantics {}.clickable { open() }.heightIn(min = Dimens.control).padding(horizontal = 4.dp), contentAlignment = Alignment.CenterStart) {
             val style = MaterialTheme.typography.bodyMedium
             val measurer = rememberTextMeasurer()
             val density = LocalDensity.current
@@ -445,10 +443,11 @@ private fun OptionsRow(time: TimeMode, sort: SortOrder, filters: Int, open: () -
                 Symbol(R.drawable.sym_schedule, null, Modifier.size(18.dp), tint = c.inkSoft)
                 Text(line, style = style, color = c.inkSoft, maxLines = 1, softWrap = false)
             }
-            // Where even the time is wider than the room beside the button (the largest text on a
-            // narrow phone), it takes a second line rather than losing its end.
+            // Where even the time is wider than the room it has, it takes a second line rather than losing its end.
             else Text(timeText, style = style, color = c.inkSoft, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
+    }
+    val button: @Composable () -> Unit = {
         OutlineButton(onClick = open, modifier = Modifier.semantics { contentDescription = description }, contentPadding = Dimens.compactButton) {
             if (!large) ButtonIcon(R.drawable.sym_tune)
             Text(stringResource(R.string.results_options), maxLines = 1, softWrap = false)
@@ -456,6 +455,16 @@ private fun OptionsRow(time: TimeMode, sort: SortOrder, filters: Int, open: () -
                 Spacer(Modifier.width(6.dp))
                 Badge(containerColor = c.tint, contentColor = if (c.isNight) c.navy else Color.White) { Text("$filters") }
             }
+        }
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        if (large && maxWidth < 440.dp) Column {
+            said(Modifier.fillMaxWidth())
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { button(); mark() }
+        } else Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            said(Modifier.weight(1f))
+            mark()
+            button()
         }
     }
 }
@@ -467,48 +476,35 @@ private fun timeLabel(time: TimeMode) = when (time) {
     is TimeMode.ArriveBy -> stringResource(R.string.results_arrive_by_time, Clock.of(time.at))
 }
 
-/** Who has answered (the star's points fill in as each source does), what was found, and who didn't answer. */
-@Composable
-private fun StatusLine(ui: ResultsViewModel.Ui, showSources: () -> Unit, searchAgain: () -> Unit, oneLine: Boolean = false, showSearchAgain: Boolean = true) {
-    val c = polaris
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Row(
-            Modifier
-                .weight(1f)
-                .clickable(role = Role.Button, onClickLabel = stringResource(R.string.results_show_sources)) { showSources() }
-                .heightIn(min = if (oneLine) 40.dp else 48.dp)
-                .padding(horizontal = 4.dp)
-                .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            FractalStar(22.dp, lit = listOf(ProviderID.google, ProviderID.tfl, ProviderID.transitous, ProviderID.apple).map { ui.statuses[it] is ProviderStatus.Done })
-            // One line where height is short; the whole of it is in the sources panel it opens.
-            Text(summary(ui, rememberSummaryWords()), Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = c.inkSoft,
-                maxLines = if (oneLine) 1 else Int.MAX_VALUE, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-            Symbol(R.drawable.sym_info, null, Modifier.size(18.dp), tint = c.inkFaint)
-        }
-        // Search again is in the overflow too, so a short window leaves it there (2x keeps it).
-        if (!ui.isSearching && !ui.stale && showSearchAgain) {
-            IconButton(onClick = searchAgain) { Symbol(R.drawable.sym_refresh, stringResource(R.string.common_search_again), tint = c.tint) }
-        }
-    }
-}
-
 /** As iOS's summary line: "3 routes so far · asking TfL", "5 routes from Google and TfL · Transitous didn't answer". */
 fun summary(ui: ResultsViewModel.Ui, words: SummaryWords = SummaryWords.English): String {
-    if (ui.locating) return words.finding
-    val routes = ui.ranked.top.size + ui.ranked.more.size
+    // Found, filtered or not: the note above says how many the filters hid.
+    val routes = ui.ranked.top.size + ui.ranked.more.size + ui.ranked.hidden
+    return summary(routes, ui.statuses, ui.checkingNetwork, waiting = ui.locating, words)
+}
+
+/** The line under the routes: who is still being asked, then how many came from whom. */
+fun summary(routes: Int, statuses: Map<ProviderID, ProviderStatus>, checkingNetwork: Boolean, waiting: Boolean, words: SummaryWords = SummaryWords.English): String {
+    if (waiting) return words.finding
     val found = words.routes(routes)
-    val order = ProviderID.entries
-    val asking = order.filter { ui.statuses[it] == ProviderStatus.Loading }.map { it.displayName }
-    if (asking.isNotEmpty()) return if (routes > 0) words.soFarAsking(found, spokenList(asking, words.and, words.separator)) else words.asking(spokenList(asking, words.and, words.separator))
-    val answered = order.filter { it != ProviderID.apple && ui.statuses[it] is ProviderStatus.Done }.map { it.displayName }
-    val failed = order.filter { ui.statuses[it] is ProviderStatus.Failed }.map { it.displayName }
-    if (ui.statuses.isEmpty()) return words.notSearched
-    var text = if (answered.isEmpty()) words.noSourceAnswered else words.foundFrom(found, spokenList(answered, words.and, words.separator))
-    if (failed.isNotEmpty()) text = words.didntAnswer(text, spokenList(failed, words.and, words.separator))
-    return text
+    fun list(sources: List<ProviderID>) = spokenList(sources.map { it.displayName }, words.and, words.separator)
+    val asking = ProviderID.entries.filter { statuses[it] == ProviderStatus.Loading }
+    if (asking.isNotEmpty()) return if (routes > 0) words.soFarAsking(found, list(asking)) else words.asking(list(asking))
+    // The planners have all answered, but delays can still change the order.
+    if (checkingNetwork) return if (routes > 0) words.soFarChecking(found) else words.checking
+    val answered = planners.filter { statuses[it] is ProviderStatus.Done }
+    val none = planners.filter { statuses[it] == ProviderStatus.Failed(SourceFailure.NoRoutes) }
+    val text = when {
+        answered.isNotEmpty() -> words.foundFrom(found, list(answered))
+        none.isNotEmpty() -> words.noRoutes(list(none), none.size)
+        else -> null
+    }
+    val missed = missed(statuses)
+    return when {
+        missed.isEmpty() -> text ?: words.noSourceAnswered
+        text == null -> words.missed(list(missed))
+        else -> words.didntAnswer(text, list(missed))
+    }
 }
 
 /** The words [summary] is made of. The screen's come from strings.xml ([rememberSummaryWords]). */
@@ -521,8 +517,12 @@ interface SummaryWords {
     fun routes(count: Int): String
     fun soFarAsking(found: String, sources: String): String
     fun asking(sources: String): String
-    val notSearched: String
+    fun soFarChecking(found: String): String
+    val checking: String
     val noSourceAnswered: String
+    /** [count] sources answered, with nothing. */
+    fun noRoutes(sources: String, count: Int): String
+    fun missed(sources: String): String
     fun foundFrom(found: String, sources: String): String
     fun didntAnswer(text: String, sources: String): String
 
@@ -533,7 +533,10 @@ interface SummaryWords {
         override fun routes(count: Int) = "$count route${if (count == 1) "" else "s"}"
         override fun soFarAsking(found: String, sources: String) = "$found so far ·\u00A0asking $sources"
         override fun asking(sources: String) = "Asking $sources"
-        override val notSearched = "Not searched"
+        override fun soFarChecking(found: String) = "$found so far ·\u00A0checking line status"
+        override val checking = "Checking line status"
+        override fun noRoutes(sources: String, count: Int) = "$sources ${if (count == 1) "has" else "have"} no routes for this trip"
+        override fun missed(sources: String) = "$sources didn't answer"
         override val noSourceAnswered = "No source answered"
         override fun foundFrom(found: String, sources: String) = "$found from $sources"
         override fun didntAnswer(text: String, sources: String) = "$text ·\u00A0$sources didn't answer"
@@ -552,7 +555,10 @@ fun rememberSummaryWords(): SummaryWords {
             override fun routes(count: Int) = resources.getQuantityString(R.plurals.summary_routes, count, count.toString())
             override fun soFarAsking(found: String, sources: String) = resources.getString(R.string.summary_so_far_asking, found, sources)
             override fun asking(sources: String) = resources.getString(R.string.summary_asking, sources)
-            override val notSearched get() = resources.getString(R.string.summary_not_searched)
+            override fun soFarChecking(found: String) = resources.getString(R.string.summary_so_far_checking, found)
+            override val checking get() = resources.getString(R.string.summary_checking)
+            override fun noRoutes(sources: String, count: Int) = resources.getQuantityString(R.plurals.summary_no_routes, count, sources)
+            override fun missed(sources: String) = resources.getString(R.string.summary_missed, sources)
             override val noSourceAnswered get() = resources.getString(R.string.summary_no_source)
             override fun foundFrom(found: String, sources: String) = resources.getString(R.string.summary_found_from, found, sources)
             override fun didntAnswer(text: String, sources: String) = resources.getString(R.string.summary_didnt_answer, text, sources)
@@ -667,7 +673,7 @@ private fun NoticeList(notices: List<ServiceNotice>, summarised: Boolean = false
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Symbol(if (minor) R.drawable.sym_info else R.drawable.sym_warning, null, Modifier.size(18.dp), tint = if (minor) c.inkSoft else c.warning)
-            Text(worst.title, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, color = c.ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(worst.title, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, color = c.ink, maxLines = lineLimit(2), overflow = TextOverflow.Ellipsis)
             if (notices.size > 1) Text(stringResource(R.string.notices_plus, notices.size - 1), style = MaterialTheme.typography.labelMedium, color = c.inkSoft)
         }
         return
@@ -709,7 +715,8 @@ private fun NoticeList(notices: List<ServiceNotice>, summarised: Boolean = false
         }
         if (notices.size > 3) {
             HorizontalDivider(Modifier.padding(start = 40.dp), color = c.hairline)
-            QuietButton(onClick = { all = !all }, modifier = Modifier.padding(start = 28.dp)) {
+            // As wide as the card it closes: all of the row takes the tap.
+            QuietButton(onClick = { all = !all }, modifier = Modifier.fillMaxWidth()) {
                 Text(if (all) stringResource(R.string.common_show_fewer) else pluralStringResource(R.plurals.notices_more_reported, notices.size - 3, notices.size - 3), fontWeight = FontWeight.SemiBold)
             }
         }
@@ -733,14 +740,14 @@ fun RouteCard(option: RouteOption, isBest: Boolean, isShown: Boolean, reference:
     }
     val platformWords = j.transitLegs.firstOrNull()?.let { ride -> ride.platform?.let { standingText(ride, it) } }
     val boarding = j.transitLegs.firstOrNull()?.let { ride ->
-        listOfNotNull(Clock.of(ride.departure), platformWords, ride.fromName).joinToString(SEPARATOR)
+        listOfNotNull(Clock.of(ride.departure), platformWords, StopName.short(ride.fromName)).joinToString(SEPARATOR)
     }
     val details = details(j)
     val and = stringResource(R.string.list_and)
     val or = stringResource(R.string.list_or)
     val separator = stringResource(R.string.list_separator)
     // Another bus that leaves from a different stop: said here, before anyone walks to the wrong one.
-    val otherStops = j.transitLegs.flatMap { it.fromOtherStops }.map { stringResource(R.string.route_line_from, it.line, it.fromName.orEmpty()) }
+    val otherStops = j.transitLegs.flatMap { it.fromOtherStops }.map { stringResource(R.string.route_line_from, it.line, StopName.short(it.fromName.orEmpty())) }
         .joinToString(SEPARATOR).ifEmpty { null }
     val later = StaleResults.stillToCome(option.otherDepartures, now)
     val otherTimes = spokenList(later.take(3).map { Clock.of(it) }, or, separator)
@@ -781,19 +788,15 @@ fun RouteCard(option: RouteOption, isBest: Boolean, isShown: Boolean, reference:
                 Text(
                     notice.title, style = MaterialTheme.typography.bodySmall,
                     fontWeight = if (notice.severity == ServiceNotice.Severity.closed) FontWeight.SemiBold else FontWeight.Normal,
-                    color = if (minor) c.inkSoft else c.warning, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    color = if (minor) c.inkSoft else c.warning, maxLines = lineLimit(2), overflow = TextOverflow.Ellipsis,
                 )
             }
         }
-        boarding?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = c.inkSoft, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+        // Where to stand is the one line here nobody can guess: large text wraps it as far as it needs.
+        boarding?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = c.inkSoft, maxLines = lineLimit(2), overflow = TextOverflow.Ellipsis) }
         otherStops?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = c.inkSoft) }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp), itemVerticalAlignment = Alignment.CenterVertically) {
             Text(details, style = MaterialTheme.typography.bodySmall, color = c.inkSoft)
-            if (j.hasDisruption && j.notices.isEmpty()) {
-                // The source said something is wrong on this route without saying what.
-                Symbol(R.drawable.sym_warning, null, Modifier.size(14.dp), tint = c.warning)
-                Text(stringResource(R.string.route_disruption), style = MaterialTheme.typography.bodySmall, color = c.warning)
-            }
             option.providers.forEach { SourceBadge(it) }
         }
         if (later.isNotEmpty()) {
@@ -823,19 +826,6 @@ private fun HiddenNote(count: Int, all: Boolean, clear: () -> Unit) {
             Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = c.inkSoft,
         )
         QuietButton(onClick = clear) { Text(stringResource(R.string.results_clear_filters), fontWeight = FontWeight.SemiBold) }
-    }
-}
-
-@Composable
-private fun EmptyState() {
-    val c = polaris
-    Column(Modifier.fillMaxWidth().padding(top = 24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        FractalStar(44.dp, lit = listOf(false, false, false, false))
-        Text(stringResource(R.string.results_empty_title), style = MaterialTheme.typography.titleMedium, color = c.ink, modifier = Modifier.semantics { heading() })
-        Text(
-            stringResource(R.string.results_empty_body),
-            style = MaterialTheme.typography.bodyMedium, color = c.inkSoft, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-        )
     }
 }
 

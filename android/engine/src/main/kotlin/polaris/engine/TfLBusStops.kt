@@ -222,7 +222,7 @@ object TfLBusStops {
                 .firstOrNull { it.key == "Towards" }?.value?.trim()?.takeIf { it.isNotEmpty() }
             stops += BusStop.of(
                 id = id,
-                name = sp.commonName.trim(),
+                name = StopName.tidy(sp.commonName),
                 letter = letter,
                 compass = compass,
                 towards = towards,

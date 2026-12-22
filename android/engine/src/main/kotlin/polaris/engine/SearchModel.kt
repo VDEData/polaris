@@ -1,24 +1,29 @@
 package polaris.engine
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import java.net.SocketTimeoutException
-import java.net.UnknownHostException
 import java.time.Clock
 import java.time.Instant
+import java.util.UUID
 
 // Ported from Polaris/Engine/SearchModel.swift.
 
 sealed interface ProviderStatus {
     data object Loading : ProviderStatus
     data class Done(val count: Int) : ProviderStatus
-    data class Failed(val reason: String) : ProviderStatus
+    data class Failed(val why: SourceFailure) : ProviderStatus {
+        /** From its words alone, as a kept copy of a search has them. */
+        constructor(reason: String) : this(SourceFailure.reading(reason))
+        val reason: String get() = why.words
+    }
     data class Off(val reason: String) : ProviderStatus
 }
 
@@ -64,6 +69,12 @@ class SearchModel(
     private val networkCache: NetworkStatusCache = NetworkStatusCache.shared,
     private val clock: Clock = Clock.systemUTC(),
     private val app: AppIdentity = AppIdentity(),
+    /** How long a source's later answers gather before the list changes for them. */
+    private val settlingMillis: Long = 500,
+    /** Who a search asks, given Google's key and how many requests it may have, and TfL's key: a test's own sources stand in for the networks. */
+    private val planners: (googleKey: String?, googleRequests: Int, tflKey: String?) -> List<JourneyProvider> = { googleKey, googleRequests, tflKey ->
+        listOf(GoogleRoutesProvider(http, googleKey, app.packageName, app.certificateSha1, googleRequests), TfLProvider(http, tflKey), TransitousProvider(http))
+    },
 ) {
     private val _state = MutableStateFlow(SearchState())
     val state: StateFlow<SearchState> = _state.asStateFlow()
@@ -72,6 +83,8 @@ class SearchModel(
     private var generation = 0
     private var running: Job? = null
     private var found: List<Journey> = emptyList()
+    /** The list is about to change for answers already in `found` ([publishSoon]). */
+    private var gathering: Job? = null
 
     /** Runs to completion, or returns early when another search starts; cancel the caller to drop it. */
     suspend fun search(query: JourneyQuery, settings: AppSettings) {
@@ -91,6 +104,7 @@ class SearchModel(
             running?.cancel()
             running = own
             found = emptyList()
+            gathering = null
             ++generation
         }
 
@@ -103,11 +117,7 @@ class SearchModel(
         val tflKey = (keys.tfl as? AppSettings.Key.Use)?.value
         val google = googlePlan(settings.isEnabled(ProviderID.google), googleKey != null, settings.deepSearch, usage.allowance, now)
         val googleRequests = if (google is GooglePlan.Ask) usage.reserve(settings.deepSearch, GoogleRoutesProvider.variants.size, now) else 0
-        val providers: List<JourneyProvider> = listOf(
-            GoogleRoutesProvider(http, googleKey, app.packageName, app.certificateSha1, googleRequests),
-            TfLProvider(http, tflKey),
-            TransitousProvider(http),
-        )
+        val providers = planners(googleKey, googleRequests, tflKey)
         // A key that is saved but can't be read right now: that source waits this search out rather
         // than going without the key or with another one (AppSettings never hands over the build's).
         val tflUnreadable = keys.tfl == AppSettings.Key.Unreadable
@@ -136,37 +146,49 @@ class SearchModel(
                 // Reading the answers and folding them together is work enough to drop frames.
                 launch(http.reading) {
                     val result = try {
-                        Result.success(provider.journeys(query, deep))
+                        Result.success(provider.journeys(query, deep) { receive(mine, it, this@coroutineScope) })
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
                         Result.failure(e)
                     }
-                    receive(mine, result, provider.id)
+                    finish(mine, result, provider.id)
                 }
             }
             if (checksNetwork) {
                 launch(http.reading) {
                     // Without it the routes still show, just unchecked.
                     val status = networkCache.status(http, tflKey)
-                    write(mine) { state -> (if (status == null) state else publish(state.copy(network = status))).copy(checkingNetwork = false) }
+                    write(mine) { state -> publish(state.copy(network = status, checkingNetwork = false)) }
                 }
             }
         }
     }
 
-    private fun receive(mine: Int, result: Result<List<Journey>>, provider: ProviderID) {
+    /**
+     * Some of a source's journeys, while it may still have more coming: its status stays "loading"
+     * until the last. The first routes show at once; later ones a moment after, together, so the
+     * list isn't reordered for every one.
+     */
+    private fun receive(mine: Int, new: List<Journey>, search: CoroutineScope) = write(mine) { state ->
+        found = found + new
+        if (state.journeys.isEmpty()) publish(state) else state.also { publishSoon(mine, search) }
+    }
+
+    /** A source has said all it will. */
+    private fun finish(mine: Int, result: Result<List<Journey>>, provider: ProviderID) = write(mine) { state ->
         result.fold(
-            onSuccess = { new ->
-                write(mine) { state ->
-                    found = found + new
-                    publish(state).let { it.copy(statuses = it.statuses + (provider to ProviderStatus.Done(new.size))) }
-                }
-            },
-            onFailure = { error ->
-                write(mine) { it.copy(statuses = it.statuses + (provider to ProviderStatus.Failed(describe(error)))) }
-            },
+            onSuccess = { all -> publish(state).let { it.copy(statuses = it.statuses + (provider to ProviderStatus.Done(all.size))) } },
+            onFailure = { error -> state.copy(statuses = state.statuses + (provider to ProviderStatus.Failed(SourceFailure.of(error)))) },
         )
+    }
+
+    private fun publishSoon(mine: Int, search: CoroutineScope) {
+        if (gathering != null) return
+        gathering = search.launch(http.reading) {
+            delay(settlingMillis)
+            write(mine) { publish(it) }
+        }
     }
 
     /** Changes the state only while `mine` is still the current search: a replaced one's answers are dropped. */
@@ -175,9 +197,10 @@ class SearchModel(
     }
 
     private fun publish(state: SearchState): SearchState {
-        val merged = JourneyMerger.merge(found)
-        val network = state.network
-        return state.copy(journeys = if (network == null) merged else merged.map { it.copy(notices = network.notices(it)) })
+        gathering?.cancel()
+        gathering = null
+        val merged = keepingIDs(state.journeys, JourneyMerger.merge(found))
+        return state.copy(journeys = merged.map { noticed(it, state.network, linesChecked = !state.checkingNetwork) })
     }
 
     sealed interface GooglePlan {
@@ -211,25 +234,53 @@ class SearchModel(
             return if (requests > 0) GooglePlan.Ask(requests) else GooglePlan.Off("Free allowance used this month")
         }
 
+        /** Why a source gave nothing, in its words ([SourceFailure]). */
+        fun describe(error: Throwable): String = SourceFailure.of(error).words
+
+        /** Rides TfL's network status says nothing about: what came with the journey is the only word there is. */
+        private val outsideStatus = setOf(LegMode.bus, LegMode.coach, LegMode.ferry, LegMode.cableCar, LegMode.other)
+
         /**
-         * As Swift's `describe`: offline and timed out have their own words; anything else a
-         * source couldn't answer is "No routes". With no connection Android fails the name lookup.
+         * The journey with what TfL says about it: the network's status, then what came with its own
+         * rides, as information. That is the only word there is on a bus. For the Tube and trains the
+         * status knows which stretch of a line is hit, so what the journey says of a whole line is
+         * used only when the status was asked for and never came ([linesChecked], with no [network]).
          */
-        fun describe(error: Throwable): String = when {
-            error is ProviderError -> error.errorDescription
-            isOffline(error) -> "Offline"
-            error is SocketTimeoutException -> "Timed out"
-            error is java.io.InterruptedIOException && error.message == "timeout" -> "Timed out"
-            else -> "No routes"
+        fun noticed(journey: Journey, network: NetworkStatus?, linesChecked: Boolean): Journey {
+            val fromStatus = network?.notices(journey) ?: emptyList()
+            val said = fromStatus.map { it.title + it.detail }.toSet()
+            val fromRides = journey.legs.flatMap { leg ->
+                leg.reports.filter { !(it.isLine && leg.mode !in outsideStatus && (network != null || !linesChecked)) }
+                    .map { ServiceNotice(it.title, it.detail, ServiceNotice.Severity.minor, ProviderID.tfl, leg.id) }
+            }
+            return journey.copy(notices = fromStatus + fromRides.filter { it.title + it.detail !in said })
         }
 
         /**
-         * iOS's "not connected": the name lookup fails, or the connect finds no network
-         * (ENETUNREACH, no route to host). A server refusing the connection is not offline.
+         * The journeys as merged now, each with the id its copy on screen already has: another
+         * source's copy taking the lead of a route leaves its card where it is, rather than
+         * swapping it for a new one.
          */
-        private fun isOffline(error: Throwable): Boolean = generateSequence(error) { it.cause }.take(5).any { e ->
-            e is UnknownHostException || e is java.net.NoRouteToHostException ||
-                (e is java.net.ConnectException && (e.message ?: "").let { "ENETUNREACH" in it || "Network is unreachable" in it })
+        fun keepingIDs(shown: List<Journey>, merged: List<Journey>): List<Journey> {
+            if (shown.isEmpty()) return merged
+            val left = shown.toMutableList()
+            val ids = arrayOfNulls<String>(merged.size)
+            // The same departure first, then one close enough to be merged with it.
+            val matches = listOf<(Journey, Journey) -> Boolean>(
+                { a, b -> a.firstBoarding == b.firstBoarding && a.routeSignature == b.routeSignature }, JourneyMerger::isSame,
+            )
+            for (match in matches) for (i in merged.indices) {
+                if (ids[i] != null) continue
+                val j = left.indexOfFirst { match(it, merged[i]) }
+                if (j >= 0) ids[i] = left.removeAt(j).id
+            }
+            val used = ids.filterNotNull().toMutableSet()
+            return merged.mapIndexed { i, journey ->
+                // One not on screen keeps its own id, unless a card above has taken it over.
+                val id = ids[i] ?: if (journey.id in used) UUID.randomUUID().toString() else journey.id
+                used += id
+                if (id == journey.id) journey else journey.copy(id = id)
+            }
         }
     }
 }

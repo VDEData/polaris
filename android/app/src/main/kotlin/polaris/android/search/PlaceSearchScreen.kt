@@ -76,6 +76,7 @@ import polaris.android.shell.ShellViewModel
 import polaris.android.shell.factory
 import polaris.android.ui.SectionHeader
 import polaris.android.ui.Symbol
+import polaris.android.ui.lineLimit
 import polaris.android.ui.modeIcon
 import polaris.android.ui.polaris
 import polaris.engine.Coordinate
@@ -267,8 +268,8 @@ private fun PlaceRow(icon: Int, tint: Color, title: String, subtitle: String?, o
     ) {
         Symbol(icon, null, Modifier.size(24.dp), tint = tint)
         Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge, color = c.ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            subtitle?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = c.inkSoft, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+            Text(title, style = MaterialTheme.typography.bodyLarge, color = c.ink, maxLines = lineLimit(2), overflow = TextOverflow.Ellipsis)
+            subtitle?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = c.inkSoft, maxLines = lineLimit(1), overflow = TextOverflow.Ellipsis) }
         }
     }
 }

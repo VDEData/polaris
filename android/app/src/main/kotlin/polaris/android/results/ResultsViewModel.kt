@@ -55,6 +55,8 @@ class ResultsViewModel(
         val statuses: Map<ProviderID, ProviderStatus> = emptyMap(),
         val journeys: List<Journey> = emptyList(),
         val networkChecked: Boolean = false,
+        /** TfL's line status is still on its way: delays can yet change the order. */
+        val checkingNetwork: Boolean = false,
         val sort: SortOrder = SortOrder.best,
         val filter: RouteFilter = RouteFilter(),
         val selectedId: String? = null,
@@ -76,8 +78,14 @@ class ResultsViewModel(
         /** The lines that led this trip's last search a few minutes ago: they keep the lead while they are about as good. */
         val keeping: String? = null,
     ) {
-        val isSearching: Boolean get() = locating || statuses.values.any { it == ProviderStatus.Loading }
+        val isSearching: Boolean get() = locating || checkingNetwork || statuses.values.any { it == ProviderStatus.Loading }
         val ranked: JourneyRanker.Ranked by lazy { JourneyRanker.rank(journeys, query.time.isArriveBy, sort, filter, keeping) }
+        /** Why there is no route to show, once the search is over; null while there is one or may yet be, or where the page says something else. */
+        val nothing: NoRoute? get() = when {
+            isSearching || restoring || stale || noFix || statuses.isEmpty() || ranked.top.isNotEmpty() || ranked.hidden > 0 -> null
+            ranked.more.isNotEmpty() -> NoRoute.NoneRunning
+            else -> NoRoute.of(statuses)
+        }
         /** The gold star: the first of the top routes (the ranker never puts one through a closure there). */
         val best: RouteOption? get() = ranked.top.firstOrNull()
         /** Everything TfL reports about these routes, worst first, each once. */
@@ -237,7 +245,7 @@ class ResultsViewModel(
         searching?.cancel()
         val query = _ui.value.query
         _ui.value = _ui.value.copy(stale = false, noFix = false, selectedId = null, locating = query.usesHere,
-            statuses = emptyMap(), journeys = emptyList(), networkChecked = false, restoring = false, restoredFrom = null, resolved = null, old = false)
+            statuses = emptyMap(), journeys = emptyList(), networkChecked = false, checkingNetwork = false, restoring = false, restoredFrom = null, resolved = null, old = false)
         ageing?.cancel()
         opened.clear()
         foundAt = null
@@ -259,7 +267,7 @@ class ResultsViewModel(
             val follow = launch {
                 model.state.collect { s ->
                     if (s.query != resolved) return@collect
-                    _ui.value = _ui.value.copy(statuses = s.statuses, journeys = s.journeys, networkChecked = s.network != null)
+                    _ui.value = _ui.value.copy(statuses = s.statuses, journeys = s.journeys, networkChecked = s.network != null, checkingNetwork = s.checkingNetwork)
                     archive(now().also { foundAt = it })
                 }
             }
@@ -293,9 +301,14 @@ class ResultsViewModel(
 
         private val JourneyQuery.usesHere get() = origin.isCurrentLocation || destination.isCurrentLocation
 
+        /** What came with one ride (`Leg.reports`) is about that route alone: its card and its page say it. */
         fun notices(ranked: JourneyRanker.Ranked): List<ServiceNotice> {
             val seen = mutableSetOf<String>()
-            return (ranked.top + ranked.more).flatMap { it.journey.notices }
+            return (ranked.top + ranked.more).map { it.journey }
+                .flatMap { j ->
+                    val reported = j.legs.flatMap { it.reports }.map { it.detail }.toSet()
+                    j.notices.filter { it.severity != ServiceNotice.Severity.minor || it.detail !in reported }
+                }
                 .filter { seen.add(it.title + it.detail) }
                 .sortedWith(compareByDescending<ServiceNotice> { it.severity }.thenBy { it.title })
         }

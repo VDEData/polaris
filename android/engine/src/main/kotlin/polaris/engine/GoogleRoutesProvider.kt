@@ -22,10 +22,10 @@ class GoogleRoutesProvider(
 
     data class Variant(val label: String, val routingPreference: String? = null, val modes: List<String>? = null)
 
-    override suspend fun journeys(query: JourneyQuery, deep: Boolean): List<Journey> {
+    override suspend fun journeys(query: JourneyQuery, deep: Boolean, onAnswer: suspend (List<Journey>) -> Unit): List<Journey> {
         val key = apiKey?.takeIf { it.isNotEmpty() } ?: throw ProviderError.MissingKey
         if (maxRequests <= 0) throw ProviderError.MissingKey
-        return fanOut(if (deep) variants.take(maxRequests) else listOf(variants[0])) { variant ->
+        return fanOut(if (deep) variants.take(maxRequests) else listOf(variants[0]), onAnswer) { variant ->
             parse(http.data(request(query, variant, key)), query, variant.label)
         }
     }

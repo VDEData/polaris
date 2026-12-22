@@ -96,7 +96,6 @@
     </plurals>
     <string name="results_more_mixed">%1$s more routes, %2$s through a closure</string>
     <string name="results_restoring">Bringing back your routes…</string>
-    <string name="results_waiting">Routes appear here as each source answers.</string>
     <string name="results_trip_title">%1$s → %2$s</string>
     <string name="results_swap">Swap start and destination</string>
     <string name="results_open_trip_in">Open this trip in</string>
@@ -113,7 +112,16 @@
     <string name="results_all_hidden">Every route is hidden by your filters</string>
     <string name="results_clear_filters">Clear filters</string>
     <string name="results_empty_title">No routes found</string>
-    <string name="results_empty_body">None of the sources came back with a journey. Try another app from the menu above.</string>
+    <string name="results_empty_body">Try searching again, check Settings, or open this trip in another app.</string>
+    <string name="results_none_running_title">No route is running</string>
+    <string name="results_none_running_body">Every route found goes through a stretch TfL says has no service.</string>
+    <string name="results_offline_title">You\'re offline</string>
+    <string name="results_offline_body">Finding routes needs a connection. Try again when you have one.</string>
+    <string name="results_unreachable_title">Couldn\'t reach the planners</string>
+    <string name="results_unreachable_body">%1$s didn\'t answer. Try again, or open this trip in another app.</string>
+    <string name="results_try_again">Try again</string>
+    <string name="results_other_app">Other app</string>
+    <string name="results_looking">Looking for routes</string>
 
     <!-- The summary line: "3 routes so far · asking TfL", "5 routes from Google and TfL · Transitous didn't answer" -->
     <plurals name="summary_routes">
@@ -122,7 +130,13 @@
     </plurals>
     <string name="summary_so_far_asking">%1$s so far ·\u00A0asking %2$s</string>
     <string name="summary_asking">Asking %1$s</string>
-    <string name="summary_not_searched">Not searched</string>
+    <string name="summary_so_far_checking">%1$s so far ·\u00A0checking line status</string>
+    <string name="summary_checking">Checking line status</string>
+    <plurals name="summary_no_routes">
+        <item quantity="one">%1$s has no routes for this trip</item>
+        <item quantity="other">%1$s have no routes for this trip</item>
+    </plurals>
+    <string name="summary_missed">%1$s didn\'t answer</string>
     <string name="summary_no_source">No source answered</string>
     <string name="summary_found_from">%1$s from %2$s</string>
     <string name="summary_didnt_answer">%1$s ·\u00A0%2$s didn\'t answer</string>
@@ -170,7 +184,6 @@
     <string name="route_live_times">live times</string>
     <string name="route_show">Show this route</string>
     <string name="route_time_range">%1$s – %2$s</string>
-    <string name="route_disruption">Disruption reported</string>
     <!-- Another bus that would do, and the stop it leaves from: "380 from Belmarsh Road". -->
     <string name="route_line_from">%1$s from %2$s</string>
     <string name="route_or_leave_at">Or leave at %1$s</string>

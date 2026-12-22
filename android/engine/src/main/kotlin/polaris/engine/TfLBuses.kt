@@ -150,7 +150,7 @@ object TfLBuses {
                 val lat = s.lat ?: return@mapNotNull null
                 val lon = s.lon ?: return@mapNotNull null
                 val letter = s.stopLetter?.trim()?.takeIf { it.isNotEmpty() && !it.startsWith("->") }
-                Route.Stop(id = s.id, name = s.name.trim(), letter = letter, coordinate = Coordinate(lat, lon))
+                Route.Stop(id = s.id, name = StopName.tidy(s.name), letter = letter, coordinate = Coordinate(lat, lon))
             }
             if (stops.size <= 1) return@mapNotNull null
             val fitted = lines.map { line -> line to BusGeometry.snap(stops.map { it.coordinate }, line) }

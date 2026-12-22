@@ -24,6 +24,7 @@
     <!-- A row in the list -->
     <string name="alerts_good_service">Good service</string>
     <string name="alerts_checking">Checking TfL…</string>
+    <string name="alerts_row_not_checked">Not checked</string>
     <string name="alerts_not_checked">Not checked: no alerts server</string>
     <string name="alerts_and_more">%1$s, and %2$s\u00A0more</string>
     <string name="alerts_planned">Planned. %s</string>
