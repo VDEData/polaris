@@ -4,6 +4,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.IntSize
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import polaris.engine.BusStop
 import polaris.engine.BusStopVisibility
 import polaris.engine.Coordinate
@@ -46,11 +47,13 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -148,7 +151,7 @@ fun PolarisMap(
      */
     /**
      * Part of what counts as "already fitted" besides the box: a page that wants a refit when the
-     * window changes shape (Go, folded or unfolded) passes the window's size here. Null keeps the
+     * window changes shape (a route and Go, folded or unfolded) passes the window's size here. Null keeps the
      * saved camera after a rotation or fold, as every other page does.
      */
     fitKey: String? = null,
@@ -206,6 +209,8 @@ fun PolarisMap(
     val latestOnTapJourneyBusStop by rememberUpdatedState(onTapJourneyBusStop)
     val latestAllowJourneyStopTap by rememberUpdatedState(allowJourneyStopTap)
     val latestClock by rememberUpdatedState(clock)
+    var mapSize by remember { mutableStateOf(IntSize.Zero) }
+    var cameraSettled by remember { mutableIntStateOf(0) }
 
     DisposableEffect(owner, mapView) {
         val lifecycle = MapViewLifecycle(object : MapViewLifecycle.Target {
@@ -285,12 +290,14 @@ fun PolarisMap(
             PolarisBusLayers.showCorridors(s, overlays)
         }
     }
-    LaunchedEffect(style, imageCache, liveBuses, colors) {
+    LaunchedEffect(map, style, imageCache, liveBuses, colors) {
         val s = style ?: return@LaunchedEffect
         val cache = imageCache ?: return@LaunchedEffect
         val store = liveBuses ?: return@LaunchedEffect
+        val m = map ?: return@LaunchedEffect
         var previousPositions = emptyMap<String, Coordinate>()
-        store.rendered.collectLatest { state ->
+        // Drawn again once a zoom settles too: how close two buses look decides whether both show.
+        combine(store.rendered, snapshotFlow { cameraSettled }) { state, _ -> state }.collectLatest { state ->
             if (state.buses.isEmpty()) {
                 previousPositions = emptyMap()
                 PolarisBusLayers.showBuses(context, s, cache, colors, emptyList(), emptyMap(), latestClock())
@@ -302,7 +309,10 @@ fun PolarisMap(
             for (step in 1..steps) {
                 val fraction = step.toDouble() / steps.toDouble()
                 val interp = PolarisBusLayers.interpolatePositions(startPositions, state.buses, fraction)
-                PolarisBusLayers.showBuses(context, s, cache, colors, state.buses, interp, latestClock())
+                PolarisBusLayers.showBuses(
+                    context, s, cache, colors, state.buses, interp, latestClock(),
+                    PolarisBusLayers.degreesPerDp(m, mapSize.width, mapSize.height, density.density),
+                )
                 previousPositions = interp
                 if (step < steps) delay(stepMs)
             }
@@ -332,7 +342,6 @@ fun PolarisMap(
     // Whether any of the map shows inside the padding (a sheet at full height covers it all): a
     // fit waits until it does, then happens once, so a page opened from a full sheet frames its
     // place when the sheet comes down rather than fitting into no room at all.
-    var mapSize by remember { mutableStateOf(IntSize.Zero) }
     val currentMapSize by rememberUpdatedState(mapSize)
     val mapHeight = mapSize.height
     val room = mapHeight > 0 && mapHeight - padding[1] - padding[3] >= with(density) { 120.dp.roundToPx() }
@@ -389,6 +398,7 @@ fun PolarisMap(
             }
         }
         val idle = MapLibreMap.OnCameraIdleListener {
+            cameraSettled++
             val sz = currentMapSize
             val pos = m.cameraPosition
             val snap = pos.target?.let { CameraSnapshot(Coordinate(it.latitude, it.longitude), pos.zoom) }

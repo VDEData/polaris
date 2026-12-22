@@ -37,7 +37,7 @@ class MapScene {
         val frame: JourneyMap.Bounds? = drawing?.bounds,
         /** During Go on a ride with no fix: where it has got to by the clock. */
         val estimate: polaris.engine.Coordinate? = null,
-        /** See `PolarisMap`'s fitKey: Go refits when the window changes shape. */
+        /** See `PolarisMap`'s fitKey: a route and Go are framed again when the window changes shape. */
         val fitKey: String? = null,
         /** Single-line live bus tracking (Journey, LineScreen, Go). */
         val busWatch: polaris.engine.BusWatch? = null,

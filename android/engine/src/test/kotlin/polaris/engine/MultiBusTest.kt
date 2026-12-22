@@ -245,6 +245,16 @@ class MultiBusTest {
         assertEquals(asked, this@MultiBusTest.asked.size, "nothing more is asked of TfL for it")
     }
 
+    /** The bus behind yours doesn't sit on the minutes under yours; one a little way off still shows. */
+    @Test fun aDotNeverCoversWhenYoursIsDue() {
+        val yours = Coordinate(51.53, -0.12)
+        val scale = 0.0001
+        fun under(down: Double, across: Double = 0.0) = LiveBusStore.isUnder(yours, Coordinate(51.53 - down * scale, -0.12 + across * scale), scale)
+        assertTrue(under(20.0) && under(20.0, across = 30.0) && under(-10.0))
+        assertTrue(!under(60.0) && !under(-30.0) && !under(10.0, across = 70.0))
+        assertTrue(!LiveBusStore.isUnder(yours, yours, 0.0), "before the map has a scale nothing is hidden")
+    }
+
     @Test fun aBusKeepsMovingAsTfLDropsTheStopsBehindIt() = runTest {
         // Slow to the first stop, then quicker: the stops ahead are no guide to the stretch it's on.
         val calls = listOf(5, 185, 245, 305).mapIndexed { stop, at -> prediction("BUS", "244", stop, at) }

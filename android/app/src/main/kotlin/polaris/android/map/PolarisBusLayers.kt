@@ -346,15 +346,17 @@ internal object PolarisBusLayers {
         buses: List<LiveBusStore.DrawnBus>,
         positions: Map<String, Coordinate>,
         now: Instant,
+        degreesPerDp: Double = 0.0,
     ) {
         val source = style.getSourceAs<GeoJsonSource>(BUSES_SOURCE) ?: return
-        if (buses.isEmpty()) {
+        val shown = clearOfNamed(buses, positions, degreesPerDp)
+        if (shown.isEmpty()) {
             cache.setActive(GROUP_BUSES, emptySet())
             source.setGeoJson(EMPTY_FC)
             return
         }
         val activeKeys = mutableSetOf<String>()
-        val prepared = buses.map { bus ->
+        val prepared = shown.map { bus ->
             val highlighted = bus.isSelected || bus.isYours
             val key = if (bus.isDot) "lbusdot:${if (bus.isStale) 1 else 0}:${if (colors.isNight) 1 else 0}"
             else "lbus:${bus.lineName}:${if (highlighted) 1 else 0}:${if (bus.isSelected) 1 else 0}:${if (bus.isStale) 1 else 0}:${if (colors.isNight) 1 else 0}"
@@ -405,6 +407,23 @@ internal object PolarisBusLayers {
             )
         }
         source.setGeoJson(featureCollection(features))
+    }
+
+    /** Without the dots that would sit on a named bus or on when it's due. */
+    internal fun clearOfNamed(buses: List<LiveBusStore.DrawnBus>, positions: Map<String, Coordinate>, degreesPerDp: Double): List<LiveBusStore.DrawnBus> {
+        fun at(bus: LiveBusStore.DrawnBus) = positions[bus.id] ?: bus.coordinate
+        val named = buses.filterNot { it.isDot }
+        if (named.size == buses.size) return buses
+        return buses.filter { bus -> !bus.isDot || named.none { LiveBusStore.isUnder(at(it), at(bus), degreesPerDp) } }
+    }
+
+    /** The map's scale in the middle of the view, north to south. */
+    fun degreesPerDp(map: MapLibreMap, widthPx: Int, heightPx: Int, density: Float): Double {
+        if (widthPx <= 0 || heightPx <= 0 || density <= 0f) return 0.0
+        val centre = PointF(widthPx / 2f, heightPx / 2f)
+        val north = map.projection.fromScreenLocation(centre).latitude
+        val south = map.projection.fromScreenLocation(PointF(centre.x, centre.y + 100f * density)).latitude
+        return ((north - south) / 100.0).coerceAtLeast(0.0)
     }
 
     /** Computes the exact uncovered [BusStopVisibility.VisibleRegion] in dp, clear of sheets and side cards. */
@@ -543,9 +562,10 @@ internal object PolarisBusLayers {
         }
     }
 
+    /** Whole minutes left, as the page and its list count them. */
     private fun formatEtaLabel(context: Context, seconds: Double?): String {
         seconds ?: return ""
-        val mins = (seconds / 60.0).roundToInt()
+        val mins = Math.floorDiv(seconds.toLong(), 60L).toInt()
         return when {
             mins <= 0 -> context.getString(R.string.bus_stop_due)
             mins <= 59 -> context.getString(R.string.bus_stop_minutes, mins.toString())

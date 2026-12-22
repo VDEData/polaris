@@ -148,14 +148,17 @@ fun JourneyScreen(
     val busWatch = busRide?.let(planner::watch)
     val yours = busRide?.let { if (following != null) following.board(it)?.planned else plan?.service(it) }?.let { BusSnapshot.vehicle(it.id) }
     val atStop = dockedLeg?.takeIf { docks }
-    val content = remember(journey, query, night, focused, busWatch, yours, atStop) {
+    // Folded, unfolded or turned, the sheet covers another part of the map: the route is framed again
+    // in what's left, or it would be behind the sheet or off the edge.
+    val window = androidx.compose.ui.platform.LocalConfiguration.current.let { "${it.screenWidthDp}x${it.screenHeightDp}" }
+    val content = remember(journey, query, night, focused, busWatch, yours, atStop, window) {
         journey?.let { j ->
             val drawing = JourneyMap.drawing(j, night, query?.origin?.takeUnless { it.isCurrentLocation }?.coordinate, query?.destination?.takeUnless { it.isCurrentLocation }?.coordinate)
             val leg = j.legs.firstOrNull { it.id == focused }
             val frame = atStop?.start?.let { JourneyMap.around(it) }
                 ?: leg?.path?.takeIf { it.size > 1 }?.let { p -> JourneyMap.Bounds(p.minOf { it.latitude }, p.minOf { it.longitude }, p.maxOf { it.latitude }, p.maxOf { it.longitude }) }
             MapScene.Content(
-                drawing = drawing, frame = frame ?: drawing.bounds,
+                drawing = drawing, frame = frame ?: drawing.bounds, fitKey = window,
                 busWatch = busWatch, busMarks = LiveBusStore.Marks(yours, onlyComing = true, isWholeRoute = atStop == null),
                 holdsBus = atStop == null && (leg == null || BusWatch.fromLeg(leg) != null),
                 allowsBusStopLayer = true, muteBusStops = true, allowJourneyStopTap = true,

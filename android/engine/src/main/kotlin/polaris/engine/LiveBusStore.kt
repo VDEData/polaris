@@ -1051,6 +1051,17 @@ class LiveBusStore(
     private fun isCurrent(gen: Long): Boolean = synchronized(lock) { watchGeneration == gen }
 
     companion object {
+        /**
+         * Whether this bus's dot would land on the pill and minutes of a named one: the bus behind
+         * yours would cover when yours is due. [degreesPerDp] is the map's scale, north to south.
+         */
+        fun isUnder(named: Coordinate, dot: Coordinate, degreesPerDp: Double): Boolean {
+            if (degreesPerDp <= 0) return false
+            val across = (dot.longitude - named.longitude) * kotlin.math.cos(Math.toRadians(named.latitude)) / degreesPerDp
+            val down = (named.latitude - dot.latitude) / degreesPerDp
+            return kotlin.math.abs(across) < 32 && down > -20 && down < 40
+        }
+
         const val MAX_TRACKED_VEHICLES = 10
         const val MAX_PER_LINE_IN_ALL = 2
         const val POLL_INTERVAL_MS = 30_000L

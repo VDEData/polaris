@@ -83,7 +83,6 @@ import polaris.engine.TfLBusStops
 import polaris.engine.TfLBuses
 import polaris.engine.distance
 import java.time.Instant
-import kotlin.math.roundToInt
 
 private val TFL_BUS_RED = RGB(0.863, 0.141, 0.122)
 
@@ -990,9 +989,9 @@ fun LiveBusesCard(
     }
 }
 
+/** Whole minutes left, as the map's buses and a route's page count them. */
 @Composable
 private fun formatEta(expected: Instant, now: Instant): String {
-    val secs = expected.epochSecond - now.epochSecond
-    val mins = (secs / 60.0).roundToInt()
+    val mins = Math.floorDiv(expected.epochSecond - now.epochSecond, 60L).toInt()
     return if (mins <= 0) stringResource(R.string.bus_stop_due) else stringResource(R.string.bus_stop_minutes, mins)
 }
