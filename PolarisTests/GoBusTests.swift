@@ -363,6 +363,54 @@ struct GoBusTests {
         #expect(drive.alerts.pending.first { $0.id == "leave" }?.body.hasSuffix("for the \(Self.after(360).clock) 205.") == true)
     }
 
+    // MARK: At the stop, one that comes first
+
+    /// Waiting for the 25 with the 205 a minute away and there sooner: the banner and the Lock
+    /// Screen say so. Go still counts down to the 25, so letting the 205 go isn't missing it.
+    @Test func atTheStopASoonerBusIsSaid() {
+        let (drive, journey) = Self.drive(Self.board([Self.bus("tfl-Z", "205", at: 330), Self.bus("tfl-X", at: 540)], planned: "tfl-X"), others: ["205"])
+        let trip = drive.trip!
+        #expect(trip.phase == .waiting)
+        #expect(trip.banner.then == "205 in 1 min, 4 min sooner")
+        #expect(trip.banner.detail == "25 leaves towards Morden")
+        #expect(trip.activityState().detail == "205 at \(Self.after(330).clock), 4 min sooner")
+        #expect(trip.rideDeparture == Self.after(540))
+        Self.tick(drive, 290, at: T.b)
+        #expect(trip.banner.then == "205 due now, 4 min sooner")
+        drive.boards[journey.legs[1].id] = Self.board([Self.bus("tfl-X", at: 540)], planned: "tfl-X")
+        Self.tick(drive, 400, at: T.b)
+        #expect(trip.gone == nil && trip.card == nil)
+        #expect(trip.banner.then == nil)
+    }
+
+    /// Its own stop is said when it leaves from another one.
+    @Test func aSoonerBusFromAcrossTheRoadSaysItsStop() {
+        let across = Coordinate(latitude: T.b.latitude + 0.0013, longitude: T.b.longitude)
+        var other = Self.bus("tfl-Z", "205", at: 390, from: ("Station Road", across))
+        other.platform = "G"
+        let (drive, _) = Self.drive(Self.board([other, Self.bus("tfl-X", at: 540)], planned: "tfl-X"), others: ["205"])
+        #expect(drive.trip.banner.then == "205 in 2 min from stop\u{00A0}G, 3 min sooner")
+        other.platform = nil
+        let (unnamed, _) = Self.drive(Self.board([other, Self.bus("tfl-X", at: 540)], planned: "tfl-X"), others: ["205"])
+        #expect(unnamed.trip.banner.then == "205 in 2 min from Station Road, 3 min sooner")
+    }
+
+    /// Nothing is said on the walk, by the clock with no fix, for an earlier 25, or for a bus that
+    /// gets there no sooner.
+    @Test func aSoonerBusIsSaidOnlyWhereYouCanTakeIt() {
+        let sooner = Self.bus("tfl-Z", "205", at: 330), yours = Self.bus("tfl-X", at: 540)
+        let across = Coordinate(latitude: T.b.latitude + 0.0013, longitude: T.b.longitude)
+        for (place, buses) in [(T.a, [sooner, yours]), (nil, [sooner, yours]),
+                               (T.b, [Self.bus("tfl-Z", "205", at: 330, runs: 900), yours]),
+                               (T.b, [Self.bus("tfl-W", at: 330), yours]),
+                               // Too soon to walk to its stop across the road.
+                               (T.b, [Self.bus("tfl-Z", "205", at: 390, from: ("Station Road", across)), yours])] {
+            let (drive, _) = Self.drive(from: 302, at: place, Self.board(buses, planned: "tfl-X"), others: ["205"])
+            #expect(drive.trip.banner.then?.contains("sooner") != true)
+            #expect(!drive.trip.activityState().detail.contains("sooner"))
+        }
+    }
+
     // MARK: Which bus, and from where
 
     /// The map picks out the bus the banner counts down to, walking or waiting; a timetable's

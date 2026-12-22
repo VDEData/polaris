@@ -1283,7 +1283,7 @@ final class LiveTrip {
                         overshotAlerted.insert(legIndex)
                         alerts.notifyNow(TripAlert(
                             id: "overshot.\(legIndex)", date: now,
-                            title: "Passed \(leg.toName)?",
+                            title: "Passed \(StopName.short(leg.toName))?",
                             body: "Get off at the next stop and open Polaris to find a way from here.",
                             timeSensitive: true))
                     }
@@ -1400,7 +1400,7 @@ final class LiveTrip {
            !proximityAlerted.contains(legIndex) {
             proximityAlerted.insert(legIndex)
             let body = TripAlerts.followUpText(for: journey, timeline: timeline, after: legIndex, destination: query.destination.name)
-            alerts.notifyNow(TripAlert(id: "getoff.now.\(legIndex)", date: now, title: "Get off at \(leg.toName) next",
+            alerts.notifyNow(TripAlert(id: "getoff.now.\(legIndex)", date: now, title: "Get off at \(StopName.short(leg.toName)) next",
                                        body: body, timeSensitive: true))
         }
         var pending = Set((sentAlerts ?? []).map(\.id))
@@ -1912,8 +1912,8 @@ final class LiveTrip {
             let active = activeLeg(at: legIndex)
             state.lineName = pill(active)
             state.lineColor = active.lineColor.map(\.hex)
-            state.title = "\(pill(active)) from \(active.fromName)"
-            state.detail = [active.headsign.map { "towards \($0)" }, standing(leg)].compactMap { $0 }.joined(separator: " · ")
+            state.title = "\(pill(active)) from \(StopName.short(active.fromName))"
+            state.detail = [active.headsign.map { "towards \(StopName.short($0))" }, standing(leg)].compactMap { $0 }.joined(separator: " · ")
             state.countdownLabel = "Leaves"
             state.countdownTo = rideDeparture
             if let gone, gone.leg == legIndex {
@@ -1929,17 +1929,18 @@ final class LiveTrip {
             let active = activeLeg(at: legIndex)
             state.lineName = pill(active)
             state.lineColor = active.lineColor.map(\.hex)
-            state.title = "\(pill(active)) to \(leg.toName)"
+            let stop = StopName.short(leg.toName)
+            state.title = "\(pill(active)) to \(stop)"
             if let yours = yourDeparture {
-                state.detail = "On the \(clock(yours.expected)), get off at \(leg.toName)"
+                state.detail = "On the \(clock(yours.expected)), get off at \(stop)"
             } else {
-                state.detail = leg.stopCount.map { "\($0) stop\($0 == 1 ? "" : "s"), get off at \(leg.toName)" } ?? "Get off at \(leg.toName)"
+                state.detail = leg.stopCount.map { "\($0) stop\($0 == 1 ? "" : "s"), get off at \(stop)" } ?? "Get off at \(stop)"
             }
             state.countdownLabel = "Get off"
             state.countdownTo = rideArrival
             if let progress = rideProgress {
                 state.stopsLeft = progress.stopsLeft
-                state.nextStop = progress.nextStopName
+                state.nextStop = progress.nextStopName.map(StopName.short)
                 state.approachingStop = progress.approaching
                 state.progressIsEstimated = progress.isEstimated || !progress.approachingIsLive
             }
@@ -1947,8 +1948,8 @@ final class LiveTrip {
             if let ride = nextRide {
                 let active = activeLeg(at: legIndex + 1)
                 // A change inside a station says so, not "walk to" the station you're in.
-                state.title = phase == .changing ? "Change here for \(GoWords.service(active))" : "Walk to \(active.fromName)"
-                state.detail = "\(pill(active))" + (standing(ride).map { " from \($0)" } ?? " towards \(active.headsign ?? ride.toName)")
+                state.title = phase == .changing ? "Change here for \(GoWords.service(active))" : "Walk to \(StopName.short(active.fromName))"
+                state.detail = "\(pill(active))" + (standing(ride).map { " from \($0)" } ?? " towards \(StopName.short(active.headsign ?? ride.toName))")
                 state.lineName = pill(active)
                 state.lineColor = active.lineColor.map(\.hex)
                 state.countdownLabel = "Leaves"
@@ -1994,6 +1995,9 @@ final class LiveTrip {
     }
 
     static func distanceText(_ metres: Double) -> String {
+            if let (bus, sooner) = soonerBus {
+                state.detail = soonerText(bus, when: "at \(clock(bus.expected))", sooner: sooner)
+            }
         metres < 1000 ? "\(Int((metres / 10).rounded()) * 10) m" : String(format: "%.1f km", metres / 1000)
     }
 }

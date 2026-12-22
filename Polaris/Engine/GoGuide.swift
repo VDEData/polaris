@@ -269,7 +269,8 @@ extension LiveTrip {
             } else {
                 headline = .text(GoWords.when(step.departure, now: now))
             }
-            return GoBanner(icon: .ride(active), headline: headline, detail: (gone?.leg == legIndex ? "Next " : "") + leaves(active, index: legIndex), then: nil)
+            return GoBanner(icon: .ride(active), headline: headline, detail: (gone?.leg == legIndex ? "Next " : "") + leaves(active, index: legIndex),
+                            then: soonerBus.map { soonerText($0.bus, sooner: $0.sooner) })
         case .riding:
             let active = activeLeg(at: legIndex)
             let arrival = rideArrival
@@ -286,11 +287,11 @@ extension LiveTrip {
                     left == 1 ? "1 stop left" : "\(left) stops left"
                 }
                 if !progress.isEstimated, let next = progress.nextStopName, next != leg.toName, !next.isEmpty {
-                    return "\(count) · Next: \(next)"
+                    return "\(count) · Next: \(StopName.short(next))"
                 }
                 return count
             }
-            return GoBanner(icon: .ride(active), headline: .text("Get off at \(leg.toName)"), detail: detail, then: then)
+            return GoBanner(icon: .ride(active), headline: .text("Get off at \(StopName.short(leg.toName))"), detail: detail, then: then)
         case .walking:
             break
         }
@@ -302,19 +303,51 @@ extension LiveTrip {
                             detail: "In \(Self.distanceText(guidance.distance))", then: afterWalk)
         }
         return GoBanner(icon: .maneuver(isLastLeg ? "arrive" : nil),
-                        headline: .text("Walk to \(nextRide == nil ? place : activeLeg(at: legIndex + 1).fromName)"),
+                        headline: .text("Walk to \(nextRide == nil ? place : StopName.short(activeLeg(at: legIndex + 1).fromName))"),
                         detail: walkLeftText, then: afterWalk)
     }
 
     /// "Northern leaves towards Morden, platform 2". "via Liverpool Street" stands alone.
     private func leaves(_ ride: Leg, index: Int) -> String {
         "\(Replan.ride(ride)) leaves"
-            + (ride.headsign.map { $0.lowercased().hasPrefix("via") ? " \($0)" : " towards \($0)" } ?? "")
+            + (ride.headsign.map { $0.lowercased().hasPrefix("via") ? " \($0)" : " towards \(StopName.short($0))" } ?? "")
             + (platform(for: ride).map { ", \(ride.standing(at: $0))" } ?? "")
     }
 
+    /// At the stop, another line's bus that comes before the one Go counts down to and gets there
+    /// sooner, with how many minutes sooner. A word, not a switch: letting it go isn't missing yours.
+    /// Only with a fix there, as the clock alone can put you at a stop you're still walking to.
+    var soonerBus: (bus: Departure, sooner: Int)? {
+        guard phase == .waiting, leg.mode == .bus, let start = leg.start,
+              let fix = trustedFix, (fix.accuracy ?? 0) <= 65, (fix.speed ?? 0) < 3,
+              fix.coordinate.distance(to: start) < TripProgress.atStartDistance(for: leg),
+              let board = board(for: leg), let bus = board.earlierThanPlanned(after: now), otherLine(bus) != nil,
+              let gain = board.arrivalDifference(bus), gain < -30 else { return nil }
+        if isElsewhere(bus) {
+            let walk = fix.coordinate.distance(to: bus.stopCoordinate) / Connection.walkingSpeed
+            guard now.addingTimeInterval(walk) < bus.expected else { return nil }
+        }
+        return (bus, Int((-gain / 60).rounded()))
+    }
+
+    private func isElsewhere(_ bus: Departure) -> Bool {
+        leg.start.map { bus.stopCoordinate.distance(to: $0) > Self.otherStopDistance } ?? false
+    }
+
+    /// "205 in 1 min, 4 min sooner", or "205 in 2 min from stop G, 3 min sooner".
+    private func soonerText(_ bus: Departure, sooner: Int) -> String {
+        let left = bus.expected.timeIntervalSince(now)
+        return soonerText(bus, when: left < 60 ? "due now" : "in \(Int(left / 60)) min", sooner: sooner)
+    }
+
+    /// `when` in a time of day on the Lock Screen, which isn't redrawn as the minutes go.
+    func soonerText(_ bus: Departure, when: String, sooner: Int) -> String {
+        let from = isElsewhere(bus) ? " from \(bus.platform.map(leg.standing(at:)) ?? StopName.short(bus.stopName))" : ""
+        return "\(LinePill.shortName(bus.line)) \(when)\(from), \(sooner) min sooner"
+    }
+
     private func towards(_ headsign: String) -> String {
-        headsign.lowercased().hasPrefix("via") ? headsign.prefix(1).uppercased() + headsign.dropFirst() : "Towards \(headsign)"
+        headsign.lowercased().hasPrefix("via") ? headsign.prefix(1).uppercased() + headsign.dropFirst() : "Towards \(StopName.short(headsign))"
     }
 
     /// "Leaves in 9 min, platform 2".
@@ -365,7 +398,7 @@ extension LiveTrip {
     }
 
     /// Where the walk you're on ends, as the banner and the directions name it.
-    var walkingTo: String { nextRide?.fromName ?? query.destination.name }
+    var walkingTo: String { nextRide.map { StopName.short($0.fromName) } ?? query.destination.name }
 
     /// The walk's turn-by-turn, with MapKit's "the destination" named.
     var walkDirections: WalkRoute? {
@@ -427,7 +460,7 @@ extension LiveTrip {
                 // On a final-leg ride, omit "I've got off" so tapping it doesn't falsely claim "Arrived".
                 let actions: [GoCard.Action] = isLastLeg ? [.findWayFromHere] : [.gotOff(leg), .findWayFromHere]
                 return GoCard(
-                    title: "Passed \(leg.toName)?",
+                    title: "Passed \(StopName.short(leg.toName))?",
                     detail: "You seem to have carried on past your stop.",
                     symbol: "exclamationmark.triangle.fill",
                     tone: .warning,
@@ -437,7 +470,7 @@ extension LiveTrip {
             }
             if let progress = rideProgress, progress.approachingIsLive {
                 return GoCard(
-                    title: "Get off next at \(leg.toName)",
+                    title: "Get off next at \(StopName.short(leg.toName))",
                     detail: afterRide,
                     symbol: "bell.and.waves.left.and.right.fill",
                     tone: .warning,
@@ -468,8 +501,8 @@ extension LiveTrip {
         let leaves = timeline.steps[first].departure
         let start = timeline.journey.departure
         let detail = first > 0 && !journey.legs[0].mode.isTransit
-            ? "Walk \(journey.legs[0].duration.minutesText) to \(ride.fromName) for the \(leaves.clock) \(Replan.ride(ride))."
-            : "The \(leaves.clock) \(Replan.ride(ride)) from \(ride.fromName)."
+            ? "Walk \(journey.legs[0].duration.minutesText) to \(StopName.short(ride.fromName)) for the \(leaves.clock) \(Replan.ride(ride))."
+            : "The \(leaves.clock) \(Replan.ride(ride)) from \(StopName.short(ride.fromName))."
         return GoCard(title: "Leave \(GoWords.inSentence(start, now: now))", detail: detail, symbol: "calendar", tone: .calm)
     }
 
@@ -548,7 +581,7 @@ extension LiveTrip {
     private func earlierAdvice(ride: Leg) -> String? {
         guard let board, let connection, let earlier = board.earlierThanPlanned(after: now),
               earlier.expected > connection.ready, let gain = board.arrivalDifference(earlier), gain < -30 else { return nil }
-        return "You could make the \(earlier.expected.clock)\(otherLine(earlier).map { " \($0)" } ?? ""): \(Int((-gain / 60).rounded())) min sooner at \(ride.toName)."
+        return "You could make the \(earlier.expected.clock)\(otherLine(earlier).map { " \($0)" } ?? ""): \(Int((-gain / 60).rounded())) min sooner at \(StopName.short(ride.toName))."
     }
 
     /// A departure's line, where it isn't the one you're heading for: its time needs its own number.
@@ -567,7 +600,7 @@ extension LiveTrip {
         let destination = query.destination.name
         guard let missed = ifMissed else {
             guard let board, let next = board.nextAfterPlanned else { return nil }
-            let cost = board.arrivalDifference(next).map { ", \(Int(($0 / 60).rounded())) min later at \(ride.toName)" } ?? ""
+            let cost = board.arrivalDifference(next).map { ", \(Int(($0 / 60).rounded())) min later at \(StopName.short(ride.toName))" } ?? ""
             return "\(theNext(next))\(cost)."
         }
         let next = theNext(missed.next)

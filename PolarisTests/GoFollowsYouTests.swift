@@ -538,6 +538,28 @@ struct GoFollowsYouTests {
         #expect(later.trip.legIndex == 1)
     }
 
+    // MARK: Station names
+
+    /// The banner and the Lock Screen leave off what kind of station it is, which is there to match
+    /// names by, not to read across the street.
+    @Test func stationsGoByTheirShortNames() {
+        var journey = Self.bakerloo
+        journey.legs[1].fromName = "Paddington Underground Station"
+        journey.legs[1].toName = "Baker Street Underground Station"
+        let drive = T.Drive(journey, at: Self.at("06:30:00"), boards: T.bakerlooBoards(journey), fix: T.start)
+        let trip = drive.trip!
+        drive.tick("06:30:00", at: T.start)
+        #expect(Self.headline(trip) == "Walk to Paddington")
+        #expect(trip.activityState().title == "Walk to Paddington")
+        drive.tick("06:38:00", at: T.paddington)
+        #expect(trip.activityState().title == "Bakerloo from Paddington")
+        drive.clock = Self.at("06:41:00")
+        trip.take(.boarded(journey.legs[1]))
+        #expect(Self.headline(trip) == "Get off at Baker Street")
+        #expect(trip.activityState().title == "Bakerloo to Baker Street")
+        #expect(trip.activityState().detail == "On the 06:41, get off at Baker Street")
+    }
+
     // MARK: Arrived
 
     /// At One Canada Square: arrived, said once, with Done. Nothing more is alerted, and the Lock

@@ -419,7 +419,7 @@ extension Replan {
     static func summary(_ journey: Journey) -> String {
         let rides = journey.transitLegs
         guard let last = rides.last else { return "walk" }
-        return rides.map { "the \(ride($0))" }.joined(separator: ", then ") + " to \(last.toName)"
+        return rides.map { "the \(ride($0))" }.joined(separator: ", then ") + " to \(StopName.short(last.toName))"
     }
 
     /// The timeline's own change, said plainly. No search, no action.
@@ -441,7 +441,7 @@ extension Replan {
             let at = timeline.steps[index].departure.clock
             return Message(
                 title: "You're early: \(minutes) min wait for the \(line)",
-                detail: "At \(leg.fromName), it leaves \(at)." + (checked ? " Nothing quicker from there." : ""),
+                detail: "At \(StopName.short(leg.fromName)), it leaves \(at)." + (checked ? " Nothing quicker from there." : ""),
                 short: "\(minutes) min wait for the \(at) \(line)",
                 compact: "\(minutes) min wait · \(at)")
         }
@@ -470,7 +470,7 @@ extension Replan {
                 compact: "New way · \(arrive)")
         }
         return Message(
-            title: "Faster way from \(offer.origin.name)",
+            title: "Faster way from \(StopName.short(offer.origin.name))",
             detail: "Take \(summary(offer.journey)): arrive \(arrive), \(minutes) min sooner\(than)."
                 + (offer.statusChecked ? "" : " TfL's line status couldn't be checked."),
             short: "Faster way: \(minutes) min sooner, arrive \(arrive)",
@@ -479,16 +479,16 @@ extension Replan {
 
     /// While a search you asked for runs (the star fills in as each source answers).
     static func looking(from origin: Origin) -> String {
-        origin.name == "where you are" ? "Looking for a way from where you are" : "Looking for a faster way from \(origin.name)"
+        origin.name == "where you are" ? "Looking for a way from where you are" : "Looking for a faster way from \(StopName.short(origin.name))"
     }
 
     /// Asked by hand with no signal: nothing is sent; Go asks again at the next stop.
-    static func noSignal(at origin: Origin) -> String { "No signal here. Polaris will look again at \(origin.name)." }
+    static func noSignal(at origin: Origin) -> String { "No signal here. Polaris will look again at \(StopName.short(origin.name))." }
 
     /// Asked by hand and nothing beat the trip as it's going.
     static func nothingBetter(_ timeline: TripTimeline, from origin: Origin) -> Message {
         Message(title: "Your route is still the quickest",
-                detail: "Nothing gets there sooner from \(origin.name) than \(timeline.arrival.clock).",
+                detail: "Nothing gets there sooner from \(StopName.short(origin.name)) than \(timeline.arrival.clock).",
                 short: "Still the quickest: arrive \(timeline.arrival.clock)",
                 compact: "Still the quickest")
     }

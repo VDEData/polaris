@@ -274,16 +274,17 @@ struct LiveGuide: View {
     }
 
     private func rideProgressRow(stopsLeft: Int, progress: LiveTrip.RideProgress) -> some View {
+        let stop = StopName.short(trip.leg.toName)
         let title: String = if stopsLeft == 0 {
-            progress.isEstimated ? "Due at \(trip.leg.toName) soon" : "Arriving at \(trip.leg.toName)"
+            progress.isEstimated ? "Due at \(stop) soon" : "Arriving at \(stop)"
         } else if progress.isEstimated {
-            stopsLeft == 1 ? "About 1 stop left to \(trip.leg.toName)" : "About \(stopsLeft) stops left to \(trip.leg.toName)"
+            stopsLeft == 1 ? "About 1 stop left to \(stop)" : "About \(stopsLeft) stops left to \(stop)"
         } else {
-            stopsLeft == 1 ? "1 stop left to \(trip.leg.toName)" : "\(stopsLeft) stops left to \(trip.leg.toName)"
+            stopsLeft == 1 ? "1 stop left to \(stop)" : "\(stopsLeft) stops left to \(stop)"
         }
         var subtitleParts: [String] = []
         if !progress.isEstimated, let next = progress.nextStopName, !next.isEmpty, next != trip.leg.toName {
-            subtitleParts.append("Next: \(next)")
+            subtitleParts.append("Next: \(StopName.short(next))")
         }
         if progress.isEstimated {
             subtitleParts.append(trip.trustedPosition == nil ? "Estimated by timetable" : "Estimated along route")

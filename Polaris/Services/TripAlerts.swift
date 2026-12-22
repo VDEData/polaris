@@ -47,7 +47,7 @@ enum TripAlerts {
             let lead = min(90, max(45, leg.duration * 0.4))
             let getOff = leg.arrival.addingTimeInterval(-lead)
             if due("getoff.\(offset)", getOff, 30), leg.duration >= 90 {
-                alerts.append(TripAlert(id: "getoff.\(offset)", date: getOff, title: "Get off at \(leg.toName) next",
+                alerts.append(TripAlert(id: "getoff.\(offset)", date: getOff, title: "Get off at \(StopName.short(leg.toName)) next",
                                         body: then, timeSensitive: true))
             }
         }
@@ -56,7 +56,7 @@ enum TripAlerts {
            let first = journey.legs.firstIndex(where: \.mode.isTransit), due("leave", journey.departure.addingTimeInterval(-60), 2 * 60) {
             let ride = journey.legs[first]
             alerts.append(TripAlert(id: "leave", date: journey.departure.addingTimeInterval(-60), title: "Time to leave",
-                                    body: "Walk \(walk.duration.minutesText) to \(ride.fromName) for the \(ride.departure.clock) \(Replan.ride(first, of: timeline))."))
+                                    body: "Walk \(walk.duration.minutesText) to \(StopName.short(ride.fromName)) for the \(ride.departure.clock) \(Replan.ride(first, of: timeline))."))
         }
         return alerts
     }
@@ -67,7 +67,7 @@ enum TripAlerts {
         if let next = journey.legs.indices.dropFirst(offset + 1).first(where: { journey.legs[$0].mode.isTransit }) {
             let ride = journey.legs[next]
             let when = timeline.steps[safe: next]?.isEstimate == true ? "" : " at \(ride.departure.clock)"
-            return "Then the \(Replan.ride(next, of: timeline))\(when) from \(ride.fromName)."
+            return "Then the \(Replan.ride(next, of: timeline))\(when) from \(StopName.short(ride.fromName))."
         }
         if let walk = journey.legs[safe: offset + 1], !walk.mode.isTransit {
             if walk.duration >= 5 * 60 {
