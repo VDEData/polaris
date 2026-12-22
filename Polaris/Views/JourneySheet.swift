@@ -45,7 +45,7 @@ struct JourneySheet: View {
     }
 
     private func page(now: Date) -> some View {
-        let plan = trip == nil ? planner.plan(journey, leaving: query.time, at: now) : nil
+        let plan = trip == nil ? planner.plan(journey, leaving: query.time, at: now, comparing: true) : nil
         let notRunning = trip == nil ? Self.notRunning(journey, boards: boards, now: now) : nil
         return ScrollView {
             VStack(alignment: .leading, spacing: 20) {

@@ -78,6 +78,7 @@ struct RouteFoot: View {
     var journey: Journey
     var query: JourneyQuery
     @State private var showSources = false
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         VStack(spacing: 0) {
@@ -117,10 +118,14 @@ struct RouteFoot: View {
     }
 
     private func row(_ title: String, value: String?, symbol: String, turned: Bool) -> some View {
-        HStack(spacing: 8) {
-            Text(title).foregroundStyle(Theme.ink)
-            Spacer(minLength: 8)
-            if let value { Text(value).foregroundStyle(.secondary).multilineTextAlignment(.trailing) }
+        let words = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2)) : AnyLayout(HStackLayout(spacing: 8))
+        return HStack(spacing: 8) {
+            words {
+                Text(title).foregroundStyle(Theme.ink)
+                if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
+                if let value { Text(value).foregroundStyle(.secondary) }
+            }
+            if typeSize.isAccessibilitySize { Spacer(minLength: 0) }
             Image(systemName: symbol)
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(.tertiary)

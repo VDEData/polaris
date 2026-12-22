@@ -14,6 +14,9 @@ struct PlannedTrip: Equatable, Sendable {
     var lost: [UUID: DeparturePick] = [:]
     /// When you can be at each ride's stop at the soonest.
     var ready: [UUID: Date] = [:]
+    /// What each of a ride's other departures would do to when you get there: the whole route's
+    /// arrival, so a later bus that still meets the same train costs nothing. By ride, then departure.
+    var differences: [UUID: [String: TimeInterval]] = [:]
     /// The planned departure has gone and nothing says what follows: the times are the plan's.
     var hasPassed = false
 
@@ -44,9 +47,10 @@ struct PlannedTrip: Equatable, Sendable {
     ///   - time: what the search asked for.
     ///   - held: the departures picked so far, by ride.
     ///   - walkLeft: walking still to do to the first ride's stop, when you've been seen on the way.
+    ///   - comparing: work out what the other departures would do too, where they're on show.
     ///   - board: a ride's departures as they stand (live and timetable merged), nil until loaded.
     static func make(_ plan: Journey, leaving time: TimeMode, held: [UUID: DeparturePick] = [:], now: Date,
-                     walkLeft: TimeInterval? = nil, board: (Leg) -> DepartureBoard?) -> PlannedTrip {
+                     walkLeft: TimeInterval? = nil, comparing: Bool = false, board: (Leg) -> DepartureBoard?) -> PlannedTrip {
         guard let first = plan.legs.firstIndex(where: \.mode.isTransit) else {
             // A walk all the way starts when you do.
             let late = max(0, now.timeIntervalSince(plan.departure))
@@ -102,7 +106,21 @@ struct PlannedTrip: Equatable, Sendable {
         for (index, leg) in plan.legs.enumerated() where index > first && leg.mode.isTransit {
             atStop[leg.id] = timeline.steps[index - 1].arrival
         }
-        return PlannedTrip(timeline: timeline, boards: boards, picks: picks, lost: lost, ready: atStop, hasPassed: passed)
+        var differences: [UUID: [String: TimeInterval]] = [:]
+        for (index, leg) in plan.legs.enumerated() where comparing && !passed && leg.mode.isTransit {
+            guard let known = boards[leg.id], let ready = atStop[leg.id] else { continue }
+            let open = known.departures.filter { !$0.isCancelled && $0.id != known.plannedID && $0.expected >= ready.addingTimeInterval(-hurry) }
+            differences[leg.id] = open.prefix(12).reduce(into: [:]) { found, departure in
+                var all = boards
+                all[leg.id]?.plannedID = departure.id
+                let start = plan.leaving(for: index == first ? departure : chosen, at: first, walk: walkLeft, now: now)
+                let other = TripTimeline.make(start, log: TripLog(began: now), current: 0, now: now, insisted: insisted.union([leg.id])) { all[$0.id] }
+                // Past what a later ride's departures cover it would be a guess.
+                guard !other.steps.contains(where: \.isEstimate) else { return }
+                found[departure.id] = other.arrival.timeIntervalSince(timeline.arrival)
+            }
+        }
+        return PlannedTrip(timeline: timeline, boards: boards, picks: picks, lost: lost, ready: atStop, differences: differences, hasPassed: passed)
     }
 
     /// The first ride's departure when you haven't tapped one. A train, or a bus only the timetable

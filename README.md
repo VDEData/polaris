@@ -120,8 +120,9 @@ The home page shows each saved line's status.
 
 **A route's page** opens on when to leave and when you'll be there, with Go beside it,
 then the route as one line down the page. Each ride has the departures around yours as
-one control: how long until yours goes, what each of the others does to your arrival
-("+3 min", "−2 min") and which you can't get to in time. Tap another and the route is
+one control: how long until yours goes, what each of the others does to when you get
+there ("+3 min", or "same" when it still meets the same train) and which you can't get to
+in time. Tap another and the route is
 re-timed around it, later rides included; Go starts from the one you chose. For a London
 bus leaving within the half hour those are the buses TfL is following on the road, with
 how many stops away yours is, and Polaris goes for the first you can walk to, counting
@@ -508,6 +509,7 @@ MIT. See `LICENSE`.
 
 Launch flags for checking screens without tapping (Debug only): `-setup` shows the first-run setup step; `-demo -demoReplan
 offer|wait|early` opens Go on a canned trip early onto the Bakerloo, with canned boards
-and a canned planner answer, and asks no source at all; `-demo` plans King's
+and a canned planner answer, and asks no source at all; `-demo -demoBus live|two|none|down|lost`
+opens a route's page on a canned bus trip whose buses move; `-demo` plans King's
 Cross → Canary Wharf, `-demoDetail` opens the best journey, `-demoGo` starts it,
 and `-demoLeg N` starts Go at step N (from 0).

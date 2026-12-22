@@ -565,7 +565,7 @@ final class MapScene {
         // A margin round the route, and a floor so a short walk isn't street-level. Setting
         // the same position again does nothing, so a reframe changes it by a hair.
         frameNudge.toggle()
-        let pad = (max(rect.width, rect.height) * 0.18 + margin) * (frameNudge ? 1 : 1.0001)
+        let pad = (max(rect.width, rect.height) * 0.24 + margin) * (frameNudge ? 1 : 1.0001)
         var framed = rect.insetBy(dx: -pad, dy: -pad)
         // Keep the route out from under the map's buttons on a narrow map.
         if buttonLane > 0 { framed.size.width += framed.width * buttonLane / (1 - buttonLane) }

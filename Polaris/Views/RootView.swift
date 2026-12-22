@@ -13,8 +13,14 @@ struct RootView: View {
     @Environment(AppSettings.self) private var settings
 
     init() {
+        #if DEBUG
+        let isBusDemo = BusDemo.scenario != nil
+        let departures = isBusDemo ? DepartureStore(fetchBoard: { BusDemo.board(for: $0) }) : DepartureStore()
+        let buses = isBusDemo ? LiveBusStore(transport: BusDemo.answer) : LiveBusStore()
+        #else
         let departures = DepartureStore()
         let buses = LiveBusStore()
+        #endif
         _departures = State(initialValue: departures)
         _buses = State(initialValue: buses)
         _planner = State(initialValue: TripPlanner(departures: departures, buses: buses))

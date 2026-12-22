@@ -64,6 +64,26 @@ struct TripPlannerTests {
         #expect(DeparturePicker.room(width: 80, segment: 58) == 1)
     }
 
+    /// What a tap would do to the arrival at the top of the page, not just to the next stop.
+    @Test func aLaterBusThatMeetsTheSameTrainCostsNothing() throws {
+        var journey = Plan.bus()
+        journey.legs[2] = Leg(mode: .rail, line: "Mildmay", fromName: "Abbey Wood", toName: "Work", departure: Plan.at(25), arrival: Plan.at(35), path: [Plan.off, Plan.home])
+        journey.arrival = Plan.at(35)
+        let (bus, train) = (journey.legs[1], journey.legs[2])
+        let buses = Plan.board([Plan.departure("tfl-A", at: 8), Plan.departure("tfl-B", at: 11), Plan.departure("tfl-C", at: 16)])
+        let trains = Plan.board([25, 40].map { Plan.departure("t\(Int($0))", "Mildmay", at: $0, ride: 10, mode: .rail) }, planned: "t25")
+        let plan = PlannedTrip.make(journey, leaving: .leaveNow, now: Plan.t0, comparing: true) { $0.id == bus.id ? buses : trains }
+        #expect(plan.service(bus)?.id == "tfl-A")
+        #expect(plan.differences[bus.id]?.mapValues { Int($0 / 60) } == ["tfl-B": 0, "tfl-C": 15])
+        #expect(plan.differences[train.id]?.mapValues { Int($0 / 60) } == ["t40": 15])
+        let choices = DepartureChoices.make(plan.board(bus), for: bus, ready: try #require(plan.ready[bus.id]), now: Plan.t0,
+                                            differences: plan.differences[bus.id] ?? [:], room: 4)
+        #expect(choices.choices.map(\.caption) == ["8 min", "same", "+15 min"])
+        // And tapping it does exactly that.
+        let taken = PlannedTrip.make(journey, leaving: .leaveNow, held: [bus.id: DeparturePick(buses.departures[2], byYou: true)], now: Plan.t0) { $0.id == bus.id ? buses : trains }
+        #expect(taken.journey.arrival == plan.journey.arrival + 15 * 60)
+    }
+
     @Test func theFullListKeepsTheLastCoupleThatHaveGone() {
         let all = [-20, -12, -5, 3, 9].map { Plan.departure("d\(Int($0))", at: $0) }
         #expect(BoardSheet.listed(Plan.board(all), now: Plan.t0).map(\.id) == ["d-12", "d-5", "d3", "d9"])

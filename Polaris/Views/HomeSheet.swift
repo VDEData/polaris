@@ -109,6 +109,8 @@ struct HomeSheet: View {
                         try? await Task.sleep(for: .milliseconds(1500))
                         if router.path.isEmpty, Demo.offline {
                             router.path.append(.journey(ReplanDemo.journey, ReplanDemo.query))
+                        } else if router.path.isEmpty, BusDemo.scenario != nil {
+                            router.path.append(.journey(BusDemo.journey, BusDemo.query))
                         } else if router.path.isEmpty {
                             router.path.append(.results(JourneyQuery(origin: Demo.origin, destination: Demo.destination, time: .leaveNow)))
                         }

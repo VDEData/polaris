@@ -77,6 +77,7 @@ struct RouteSteps: View {
         } else if let plan {
             step.board = plan.board(leg)
             step.ready = plan.ready[leg.id] ?? now
+            step.differences = plan.differences[leg.id] ?? [:]
             step.lost = planner.lost[leg.id]
         }
         step.service = step.board?.planned
@@ -165,6 +166,8 @@ private struct RouteStep: View {
         /// The departure it's going for.
         var service: Departure?
         var ready = Date.distantPast
+        /// What each other departure would do to when you get there.
+        var differences: [String: TimeInterval] = [:]
         var platform: String?
         /// During Go, on this ride now: its departures would only say your own has gone.
         var isAboard = false
@@ -372,7 +375,7 @@ private struct RouteStep: View {
     /// Earlier and later ones, and a line about yours.
     @ViewBuilder private var times: some View {
         if let board = step.board, !board.departures.isEmpty {
-            DeparturePicker(board: board, ride: leg, ready: step.ready, now: now, onPick: onPick, onAll: onAll)
+            DeparturePicker(board: board, ride: leg, ready: step.ready, now: now, differences: step.differences, onPick: onPick, onAll: onAll)
         } else {
             switch departures.board(leg) {
             case .loading, nil:

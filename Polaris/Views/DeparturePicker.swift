@@ -8,6 +8,8 @@ struct DeparturePicker: View {
     /// When you can be at the stop at the soonest.
     var ready: Date
     var now: Date
+    /// What each would do to when you get there.
+    var differences: [String: TimeInterval] = [:]
     var onPick: (Departure) -> Void
     var onAll: () -> Void
 
@@ -35,7 +37,7 @@ struct DeparturePicker: View {
     // MARK: One control
 
     private var control: some View {
-        let shown = DepartureChoices.make(board, for: ride, ready: ready, now: now, room: Self.room(width: width, segment: segment))
+        let shown = DepartureChoices.make(board, for: ride, ready: ready, now: now, differences: differences, room: Self.room(width: width, segment: segment))
         let mixed = shown.choices.contains { $0.line != nil }
         return HStack(spacing: 0) {
             ForEach(shown.choices) { choice in
@@ -109,7 +111,7 @@ struct DeparturePicker: View {
 
     /// Side by side they would be cut off: one under another, yours ticked.
     private var rows: some View {
-        let shown = DepartureChoices.make(board, for: ride, ready: ready, now: now, room: 4)
+        let shown = DepartureChoices.make(board, for: ride, ready: ready, now: now, differences: differences, room: 4)
         return VStack(alignment: .leading, spacing: 0) {
             ForEach(shown.choices) { choice in
                 Button { if !choice.isYours { onPick(choice.departure) } } label: {

@@ -290,20 +290,27 @@ struct BoardSheet: View {
 
     private var trip: LiveTrip? { router.trip?.journey.legs.contains { $0.id == leg.id } == true ? router.trip : nil }
 
-    /// The departures, and when you can be at the stop at the soonest.
-    private func board(at now: Date) -> (board: DepartureBoard?, ready: Date?) {
-        if let trip { return (trip.board(for: leg)?.asOf(now), nil) }
-        let plan = planner.plan(journey, leaving: time, at: now)
-        return (plan.board(leg), plan.ready[leg.id])
+    private struct Shown {
+        var board: DepartureBoard?
+        /// When you can be at the stop at the soonest.
+        var ready: Date?
+        /// What each would do to when you get there.
+        var differences: [String: TimeInterval] = [:]
+    }
+
+    private func shown(at now: Date) -> Shown {
+        if let trip { return Shown(board: trip.board(for: leg)?.asOf(now)) }
+        let plan = planner.plan(journey, leaving: time, at: now, comparing: true)
+        return Shown(board: plan.board(leg), ready: plan.ready[leg.id], differences: plan.differences[leg.id] ?? [:])
     }
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 10)) { context in
-            let (board, ready) = board(at: context.date)
-            list(board, ready: ready, now: context.date)
+            let shown = shown(at: context.date)
+            list(shown, now: context.date)
                 // The stop's own name is the title, so the list starts at the top of the page.
-                .navigationTitle(StopName.short(board?.stopName ?? leg.fromName))
-                .onChange(of: watching(board), initial: true) { _, watching in
+                .navigationTitle(StopName.short(shown.board?.stopName ?? leg.fromName))
+                .onChange(of: watching(shown.board), initial: true) { _, watching in
                     if trip == nil { scene.watch(watching.watch, yours: watching.yours) }
                 }
         }
@@ -331,14 +338,15 @@ struct BoardSheet: View {
                  yours: board?.planned.flatMap { BusSnapshot.vehicle($0.id) })
     }
 
-    private func list(_ board: DepartureBoard?, ready: Date?, now: Date) -> some View {
+    private func list(_ shown: Shown, now: Date) -> some View {
+        let board = shown.board
         let open = board.map { Self.listed($0, now: now) } ?? []
         return ScrollViewReader { reader in
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     if let board, !open.isEmpty {
                         ForEach(board.alerts) { AlertLine(alert: $0).padding(.horizontal, 4) }
-                        rows(open, of: board, ready: ready, now: now)
+                        rows(open, of: board, shown: shown, now: now)
                     } else {
                         switch departures.board(leg) {
                         case .loading, nil: ProgressView().frame(maxWidth: .infinity, minHeight: 120)
@@ -364,15 +372,15 @@ struct BoardSheet: View {
         return Array(board.departures.dropFirst(max(0, gone - 2)))
     }
 
-    private func rows(_ open: [Departure], of board: DepartureBoard, ready: Date?, now: Date) -> some View {
+    private func rows(_ open: [Departure], of board: DepartureBoard, shown: Shown, now: Date) -> some View {
         VStack(spacing: 0) {
             ForEach(Array(open.enumerated()), id: \.element.id) { index, departure in
                 let isYours = departure.id == board.plannedID && departure.notRunning == nil
                 if index > 0 { RowDivider() }
                 Button { take(departure, isYours: isYours) } label: {
                     BoardRow(departure: departure, isPlanned: isYours, now: now,
-                             difference: isYours ? nil : board.arrivalDifference(departure),
-                             isTooSoon: ready.map { departure.expected < $0.addingTimeInterval(-PlannedTrip.hurry) } ?? false,
+                             difference: isYours ? nil : shown.differences[departure.id] ?? board.arrivalDifference(departure),
+                             isTooSoon: shown.ready.map { departure.expected < $0.addingTimeInterval(-PlannedTrip.hurry) } ?? false,
                              destination: StopName.short(leg.toName))
                 }
                 .buttonStyle(.plain)
@@ -525,7 +533,7 @@ private struct BoardRow: View {
             } else if isTooSoon, !isGone, departure.notRunning == nil, !departure.isCancelled {
                 Text("Too soon").font(.caption).foregroundStyle(.secondary)
             } else if let difference, !departure.isCancelled {
-                Text(difference.signedMinutesText).font(.caption).foregroundStyle(.secondary)
+                Text(DepartureChoices.change(difference)).font(.caption).foregroundStyle(.secondary)
             }
         }
     }

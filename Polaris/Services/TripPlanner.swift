@@ -32,8 +32,9 @@ final class TripPlanner {
     // MARK: Asking
 
     /// The route as it stands at `now`. Reads only: `settle` keeps what it picked.
-    func plan(_ journey: Journey, leaving time: TimeMode, at now: Date) -> PlannedTrip {
-        PlannedTrip.make(journey, leaving: time, held: picks, now: now, walkLeft: walkLeft[journey.id]) { board($0, at: now) }
+    /// - Parameter comparing: with what its other departures would do, where they're on show.
+    func plan(_ journey: Journey, leaving time: TimeMode, at now: Date, comparing: Bool = false) -> PlannedTrip {
+        PlannedTrip.make(journey, leaving: time, held: picks, now: now, walkLeft: walkLeft[journey.id], comparing: comparing) { board($0, at: now) }
     }
 
     /// A ride's departures: TfL's live buses with the timetable after them, or the timetable.
