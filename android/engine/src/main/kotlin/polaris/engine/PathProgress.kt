@@ -283,11 +283,14 @@ object TripProgress {
         return boarded && now >= deadline.plusSeconds(120.0)
     }
 
+    /** As far from a ride's line as a fix on it may be: a road's drawn line is truer than a railway's. */
+    fun onLineDistance(mode: LegMode): Double = if (mode.isOnRoad) 140.0 else 220.0
+
     /** On the ride's own line with more of it left than the stop's own reach. */
     fun stillOnTheWay(leg: Leg, here: Coordinate, path: List<Coordinate> = leg.path): Boolean {
         val margin = max(200.0, alightedDistance(leg.mode))
         val progress = if (path.size > 1) PathProgress.locate(here, path) else null
-        if (progress != null) return progress.distanceFromPath <= (if (leg.mode.isOnRoad) 140 else 220) && progress.remaining > margin
+        if (progress != null) return progress.distanceFromPath <= onLineDistance(leg.mode) && progress.remaining > margin
         return leg.end?.let { here.distance(it) > margin } ?: false
     }
 

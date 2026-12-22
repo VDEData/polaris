@@ -188,7 +188,8 @@ class GoWords(private val r: Resources) {
 
     /** What comes after this step. */
     fun then(trip: LiveTrip): String? {
-        if (trip.arrived || trip.isUpcoming || trip.isWaiting) return null
+        // Past your stop, what the plan had next no longer follows.
+        if (trip.arrived || trip.isUpcoming || trip.isWaiting || trip.overshot) return null
         val index = trip.legIndex
         if (trip.isRiding) {
             val next = trip.journey.legs.getOrNull(index + 1) ?: return null
@@ -268,7 +269,7 @@ class GoWords(private val r: Resources) {
             else -> r.getQuantityString(if (progress.isEstimated) R.plurals.go_progress_about else R.plurals.go_progress, left, left.toString(), to)
         }
         val detail = when {
-            progress.isEstimated -> r.getString(if (trip.trustedPosition == null) R.string.go_progress_timetable else R.string.go_progress_route)
+            progress.isEstimated -> r.getString(if (progress.byTimetable) R.string.go_progress_timetable else R.string.go_progress_route)
             else -> progress.nextStop?.takeIf { it.isNotEmpty() && it != to }?.let { r.getString(R.string.go_progress_next, it) }
         }
         return title to detail

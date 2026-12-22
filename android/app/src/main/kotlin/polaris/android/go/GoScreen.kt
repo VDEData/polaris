@@ -56,6 +56,7 @@ import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -206,13 +207,13 @@ fun GoScreen(key: GoPage, graph: AppGraph, openSettings: () -> Unit, onLeave: ()
                 else if (status != null) StatusCard(status, words, if (again) trip::findFaster else null)
             }) else null)
             slot("step", if (trip.manualStep != null && !trip.overshot) ({ StepButton(trip, words) }) else null)
-            slot("location", problem?.let { { LocationOff(it) } })
             slot("later", if (trip.isUpcoming) ({
                 val (title, detail) = words.leaveLater(trip)
                 Notice(R.drawable.sym_event, c.tint, title, detail)
             }) else null)
             slot("connection", connectionNotice(trip, words, now, problem))
             slot("ride", rideNotice(trip, words))
+            slot("location", problem?.let { { LocationOff(it) } })
             slot("faster", if (trip.canFindFaster && !again) ({
                 QuietButton(onClick = trip::findFaster) {
                     ButtonIcon(R.drawable.go_branch)
@@ -441,7 +442,7 @@ private fun Question(trip: LiveTrip, words: GoWords) {
             { m -> OutlineButton(onClick = trip::missedIt, modifier = m, tone = c.ink) { Text(stringResource(R.string.go_ask_no)) } },
         ) else {
             val find: @Composable (Modifier) -> Unit = { m ->
-                OutlineButton(onClick = trip::findWayFromHere, modifier = m, enabled = !trip.isSearching, tone = c.ink) { Text(stringResource(R.string.go_passed_find)) }
+                OutlineButton(onClick = trip::findWayFromHere, modifier = m, enabled = !trip.isSearching, tone = c.ink) { Text(stringResource(R.string.go_passed_find), textAlign = TextAlign.Center) }
             }
             // Off the last ride somewhere else isn't there yet: only a way from here helps.
             if (trip.isLastLeg) find(Modifier.fillMaxWidth())
@@ -635,7 +636,7 @@ private fun OfferCard(trip: LiveTrip, said: GoWords.Said, offer: polaris.engine.
             },
             { m ->
                 OutlineButton(onClick = trip::keepRoute, modifier = m, tone = c.ink) {
-                    Text(stringResource(R.string.go_keep), fontWeight = FontWeight.SemiBold, maxLines = 2)
+                    Text(stringResource(R.string.go_keep), fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, maxLines = 2)
                 }
             },
         )

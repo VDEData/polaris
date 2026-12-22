@@ -89,6 +89,8 @@ class LiveTrip(
         val approachingIsLive: Boolean,
         /** [stopsLeft] is worked out from how far along the ride is, not told by the vehicle. */
         val isEstimated: Boolean,
+        /** And how far along it is only by the clock: no fix, or one nowhere near the line. */
+        val byTimetable: Boolean = false,
     )
 
     /** The plan, as found, or as switched to mid-trip. */
@@ -463,6 +465,7 @@ class LiveTrip(
             }
             val step = timeline.steps[legIndex]
             val along = fix?.takeIf { leg.path.size > 1 }?.let { PathProgress.locate(it.coordinate, leg.path) }
+                ?.takeIf { it.distanceFromPath <= TripProgress.onLineDistance(leg.mode) }
             val done = if (along != null) {
                 val whole = along.distanceAlong + along.remaining
                 if (whole > 0) along.distanceAlong / whole else 0.0
@@ -475,7 +478,7 @@ class LiveTrip(
             // With a good fix, only being near the stop counts, never the clock: a late bus a mile off isn't at the next stop.
             if (along != null) return RideProgress(left, null, near, near, isEstimated = true)
             val due = (rideArrival since now) <= TripAlerts.lead(leg.duration)
-            return RideProgress(left, null, left == 0 || due, approachingIsLive = false, isEstimated = true)
+            return RideProgress(left, null, left == 0 || due, approachingIsLive = false, isEstimated = true, byTimetable = true)
         }
 
     /** The platform of the train Go has you catching, once a board has it, otherwise the plan's. */

@@ -462,6 +462,19 @@ class SmartTripDetectionTest {
         assertTrue(seen.toSet().size < 14, "it moves by the minute, not with every fix")
     }
 
+    /** A fix nowhere near the line (the wrong end of town, a street away for good) says nothing about how far the ride has got. */
+    @Test fun aFixOffTheLineLeavesTheStopsToTheTimetable() = runTest {
+        val drive = aboard()
+        drive.see(s(450), alongRide(400.0), 5.0, 90.0)
+        assertFalse(assertNotNull(drive.trip.rideProgress).byTimetable)
+        val on = alongRide(400.0)
+        drive.see(s(460), Coordinate(on.latitude + 0.02, on.longitude), 5.0, 90.0)
+        val off = assertNotNull(drive.trip.rideProgress)
+        assertTrue(off.byTimetable && off.isEstimated && !off.approachingIsLive)
+        drive.lose(s(470))
+        assertTrue(assertNotNull(drive.trip.rideProgress).byTimetable)
+    }
+
     /** Android lets Polaris go while the bus is held up: opened again before there's a fix, it's as late as it was, not finished on time. */
     @Test fun aBusHeldUpIsStillLateAfterARelaunch() = runTest {
         val drive = aboard()

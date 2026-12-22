@@ -169,6 +169,8 @@ class TripNotifier(
             if (alert.kind is TripAlert.Kind.Follow && inFront()) return
             channels()
             val (title, body) = words.alert(alert)
+            // Past the stop, "get off next" for it is no longer true.
+            if (alert.kind is TripAlert.Kind.Passed) manager.cancel(alert.id.replace("overshot", "getoff"), ID_ALERT)
             // In the place of the timed one it says sooner, so the shade never has both.
             postAlert(context, alert.replaces ?: alert.id, title, body)
         }
@@ -242,7 +244,9 @@ class TripNotifier(
         val w = words
         val (title, detail) = cardText(card, w)
         val plan = TripNoticePlan.of(card, clock())
-        val miss = card.miss?.let { missText(it, w) }
+        // Just after one has left, what missing the next would cost is one "Next 09:43" too many.
+        val waiting = card.step as? TripCard.Step.Waiting
+        val miss = card.miss?.takeUnless { waiting?.gone != null || waiting?.missed != null }?.let { missText(it, w) }
         val offer = card.replan?.let { w.said(it).short }
         val arrived = card.step is TripCard.Step.There
         // The walk's own line has its arrival; anything else says it here.

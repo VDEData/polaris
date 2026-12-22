@@ -229,7 +229,7 @@
     <string name="go_alert_then_ride_at">Then the %1$s at\u00A0%2$s from %3$s.</string>
     <string name="go_alert_then_ride">Then the %1$s from %2$s.</string>
     <string name="go_alert_then_walk">Then it\'s a short walk to %s.</string>
-    <string name="go_alert_then_walk_long">Then a %1$s walk to %2$s.</string>
+    <string name="go_alert_then_walk_long">Then walk %1$s to %2$s.</string>
     <string name="go_alert_there">You\'ll be at %s.</string>
     <string name="go_alert_passed_body">Get off at the next stop and open Polaris to find a way from here.</string>
     <string name="go_alert_follow">Your trip starts soon</string>
