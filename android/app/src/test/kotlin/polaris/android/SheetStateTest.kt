@@ -106,6 +106,28 @@ class SheetStateTest {
         assertEquals(Rest.Full, s.remembered)
     }
 
+    /** A flick up on a list part-way up the sheet: the sheet is on its way when the list's own fling ends, and carries on. */
+    @Test fun aFlickOnTheListCarriesTheSheetToTheNextRest() = runTest {
+        val arrives = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val s = SheetState(Rest.Half, Rest.Half) { _, to, onValue -> arrives.await(); onValue(to) }.also { it.updateAnchors(this, anchors) }
+        val connection = polaris.android.shell.sheetNestedScroll(s, this)
+        connection.onPreScroll(androidx.compose.ui.geometry.Offset(0f, -200f), androidx.compose.ui.input.nestedscroll.NestedScrollSource.UserInput)
+        val flick = androidx.compose.ui.unit.Velocity(0f, -3000f)
+        assertEquals(flick, connection.onPreFling(flick), "the sheet's, not the list's")
+        connection.onPostFling(androidx.compose.ui.unit.Velocity.Zero, androidx.compose.ui.unit.Velocity.Zero)
+        arrives.complete(Unit); advanceUntilIdle()
+        assertEquals(Rest.Full, s.rest)
+        assertEquals(0f, s.top)
+        // The next gesture settles by itself, even when it cut a flick short: let go a little way down, it goes back up.
+        s.dragBy(100f)
+        connection.onPreFling(flick)
+        connection.onPostScroll(androidx.compose.ui.geometry.Offset.Zero, androidx.compose.ui.geometry.Offset(0f, 200f), androidx.compose.ui.input.nestedscroll.NestedScrollSource.UserInput)
+        connection.onPreFling(androidx.compose.ui.unit.Velocity.Zero)
+        connection.onPostFling(androidx.compose.ui.unit.Velocity.Zero, androidx.compose.ui.unit.Velocity.Zero)
+        advanceUntilIdle()
+        assertEquals(0f, s.top)
+    }
+
     /** A list flung inside a sheet a page asked for doesn't make that rest the person's own. */
     @Test fun aListFlungInsideTheSheetChoosesNoRest() = runTest {
         val s = SheetState(Rest.Low, Rest.Low, instant).also { it.updateAnchors(this, anchors) }

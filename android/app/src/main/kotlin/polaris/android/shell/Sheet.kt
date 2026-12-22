@@ -216,6 +216,9 @@ fun sheetNestedScroll(state: SheetState, scope: CoroutineScope) = object : Neste
     /** This gesture moved the sheet (not only the list inside it). */
     private var moved = false
 
+    /** This gesture's flick has sent the sheet on its way to a rest. */
+    private var flicked = false
+
     override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
         val dy = available.y
         // Up: grow the sheet before scrolling the list.
@@ -233,14 +236,16 @@ fun sheetNestedScroll(state: SheetState, scope: CoroutineScope) = object : Neste
         if (anchors.isEmpty()) return Velocity.Zero
         val top = anchors.min()
         // Mid-way between rests: the fling settles the sheet rather than the list.
-        return if (state.top > top + 1 && available.y < 0) {
-            state.settle(scope, available.y)
-            available
-        } else Velocity.Zero
+        flicked = state.top > top + 1 && available.y < 0
+        if (!flicked) return Velocity.Zero
+        state.settle(scope, available.y)
+        return available
     }
 
     override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
-        if (state.anchors.values.none { abs(it - state.top) < 1 }) state.settle(scope, available.y)
+        // Part-way because it's on its way: settling it again, with no speed left, would take it back.
+        if (flicked) Unit
+        else if (state.anchors.values.none { abs(it - state.top) < 1 }) state.settle(scope, available.y)
         // Only a gesture that moved the sheet chooses a rest: a list flung inside a sheet a page
         // asked for leaves the person's own rest as it was.
         else if (moved) state.landed()

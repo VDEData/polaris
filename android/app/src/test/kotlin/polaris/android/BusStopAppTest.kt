@@ -83,6 +83,22 @@ class BusStopAppTest {
         assertEquals(2, PolarisBusLayers.clearOfNamed(buses.map { it.copy(isDot = true) }, at, 0.0001).size, "with none named every dot shows")
     }
 
+    /** The minutes under a bus just up the road from yours would print over your bus's number: they wait until there is room. */
+    @Test fun anotherBussMinutesNeverCoverYourBus() {
+        val yours = LiveBusStore.DrawnBus("yours", "476", "476", Coordinate(51.5300, -0.1200), 0.0, "", null, 2, true, false, false)
+        fun next(up: Double, across: Double, heading: Double? = null) =
+            yours.copy(id = "next", coordinate = Coordinate(51.5300 + up * 0.0001, -0.1200 + across * 0.00016), isYours = false, heading = heading)
+        fun covers(bus: LiveBusStore.DrawnBus, scale: Double = 0.0001) = PolarisBusLayers.minutesCoverYours(bus, listOf(bus, yours), emptyMap(), scale)
+        assertTrue(covers(next(up = 20.0, across = 25.0)))
+        assertTrue(!covers(next(up = 20.0, across = 60.0)), "beside it")
+        assertTrue(!covers(next(up = -20.0, across = 0.0)), "below it")
+        assertTrue(!covers(next(up = 45.0, across = 0.0)), "well above it")
+        assertTrue(covers(next(up = 35.0, across = 0.0, heading = 180.0)), "lower still under an arrow pointing down")
+        assertTrue(!covers(next(up = 20.0, across = 25.0), scale = 0.00001), "zoomed in there is room for both")
+        assertTrue(!covers(next(up = 20.0, across = 25.0).copy(isSelected = true)), "the one you tapped keeps its own")
+        assertTrue(!covers(yours))
+    }
+
     @Test fun imageLruCacheProtectsActiveStopImagesAcross300BusUpdates() {
         val tracker = ImageLruTracker(maxEntries = 32)
         val activeStops = setOf("bstop:K:1:0:1", "bstop:M:0:0:1", "bstop::0:0:1")
