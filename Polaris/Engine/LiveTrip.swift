@@ -494,10 +494,32 @@ final class LiveTrip {
     /// The bus you're on, from TfL's live positions: matched by route progress & proximity, and
     /// re-evaluated if a previously locked vehicle drifts far away from fresh GPS.
     var yourBus: TfLBuses.Bus? {
-        guard boarded, let watch = busWatch, leg.mode == .bus else { return nil }
-        let chosen = chosenBus?.ride == leg.id ? chosenBus?.vehicle : nil
-        return buses.matchBus(for: watch, near: trustedPosition ?? position, preferredID: yourBusID, chosenID: chosen, at: now)
+        guard boarded, leg.mode == .bus else { return nil }
+        let key = BusMatchKey(ride: leg.id, now: now, near: trustedPosition ?? position, yours: yourBusID,
+                              chosen: chosenBus?.ride == leg.id ? chosenBus?.vehicle : nil,
+                              answer: buses.updatedAt, watched: buses.watch)
+        if let busMatch, busMatch.key == key { return busMatch.bus }
+        guard let watch = busWatch else { return nil }
+        busMatches += 1
+        let bus = buses.matchBus(for: watch, near: key.near, preferredID: key.yours, chosenID: key.chosen, at: now)
+        busMatch = (key, bus)
+        return bus
     }
+
+    /// Everything the bus you're on is told by. One look asks for it many times over (the map, the
+    /// banner, the timeline, the alerts), and each answer goes through every bus on the road.
+    private struct BusMatchKey: Equatable {
+        var ride: UUID
+        var now: Date
+        var near: Coordinate?
+        var yours: String?
+        var chosen: String?
+        var answer: Date?
+        var watched: BusWatch?
+    }
+    @ObservationIgnored private var busMatch: (key: BusMatchKey, bus: TfLBuses.Bus?)?
+    /// How many times it has been worked out; tests check it isn't at every asking.
+    @ObservationIgnored private(set) var busMatches = 0
 
     /// Live progress along the ride you're currently on: stops remaining, next stop, and whether
     /// you're approaching your stop off. When fresh accurate GPS or a live TfL bus match exists,

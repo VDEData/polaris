@@ -170,6 +170,45 @@ struct GoBusTests {
         #expect(trip.timeline.steps[1].service?.id == "tfl-Y")
     }
 
+    /// Riding, one look asks which bus is yours for the map, the banner, the Lock Screen and the
+    /// alerts alike: it's worked out when something it goes by has changed, not for each of them.
+    @Test func yourBusIsWorkedOutOnceALook() async throws {
+        let feed = Feed(now: Self.after(290), buses: [("X", 300), ("Y", 660)])
+        let store = LiveBusStore(transport: { request in
+            request.url!.path.contains("/Arrivals") ? Self.arrivals(feed.buses) : Self.route
+        }, budget: TfLRequestBudget(limit: 100), clock: { feed.now })
+        let journey = T.busJourney(startingAt: T.t0)
+        let query = JourneyQuery(origin: Place(name: "Start", coordinate: T.a), destination: Place(name: "D", coordinate: T.d), time: .leaveNow)
+        var place = T.b
+        let trip = LiveTrip(journey: journey, query: query, location: LocationService(), departures: DepartureStore(), buses: store,
+                            clock: { feed.now }, fix: { LiveTrip.Fix(coordinate: place, at: feed.now) }, boards: { _ in nil },
+                            loadBoard: { _ in }, routeWalk: { _, _ in nil }, alerts: T.RecordedAlerts(), isOnline: { true })
+        let watch = try #require(BusWatch(leg: journey.legs[1]))
+        await store.refreshForGo(watch, appKey: nil)
+        trip.refresh()
+        feed.now = Self.after(305)
+        trip.take(.boarded(journey.legs[1]))
+        // Straight after the tap, with no look in between.
+        #expect(trip.yourBus?.id == "X")
+
+        feed.now = Self.after(330)
+        place = T.alongRide(200)
+        let before = trip.busMatches
+        trip.refresh()
+        _ = (trip.banner, trip.card, trip.activityState(), trip.markedBusID, trip.busWatch)
+        #expect(trip.busMatches - before <= 2, "once, and once more if it settles which is yours")
+        #expect(trip.yourBus?.id == "X")
+        // TfL's next answer is looked at without waiting for the clock.
+        feed.now = Self.after(340)
+        trip.refresh()
+        #expect(trip.rideArrival == Self.after(900))
+        feed.buses = [("X", 480), ("Y", 660)]
+        feed.now = Self.after(400)
+        await store.refreshForGo(watch, appKey: nil)
+        trip.refresh()
+        #expect(trip.busMatches > before + 2)
+    }
+
     // MARK: The bus you got on
 
     /// TfL's board drops a bus the moment its time passes, so by the time you say "I'm on it" only
