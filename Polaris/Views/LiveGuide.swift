@@ -119,13 +119,15 @@ struct LiveGuide: View {
     @Environment(LiveBusStore.self) private var buses
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.openURL) private var openURL
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var raisedForSetting = false
 
     /// True when the top map banner is faded out behind a full-height sheet on phone/cover.
     private var bannerHidden: Bool { router.foldX == nil && router.detent == .large }
 
     var body: some View {
         let card = trip.card
-        let cardIsUrgent = card?.urgent == true || card?.actions.isEmpty == false
+        let cardIsUrgent = card?.urgent == true || card?.asks == true
         VStack(alignment: .leading, spacing: 14) {
             LiveGuideHeader(trip: trip, onSettings: onSettings, onEnd: onEnd)
 
@@ -209,8 +211,18 @@ struct LiveGuide: View {
         .onChange(of: trip.offer?.journey.id) { _, offered in
             if offered != nil { raise() }
         }
-        .onChange(of: card?.actions.isEmpty == false) { _, asks in
+        .onChange(of: card?.asks == true) { _, asks in
             if asks { raise() }
+        }
+        // A setting to change raises it once: left off on purpose, it isn't news at every stop.
+        .onChange(of: card?.actions == [.openSettings], initial: true) { _, isSetting in
+            guard isSetting, !raisedForSetting else { return }
+            raisedForSetting = true
+            raise()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            // Back from Settings, perhaps.
+            if phase == .active { Task { await trip.checkPermissions() } }
         }
     }
 
@@ -274,16 +286,17 @@ struct LiveGuide: View {
     }
 
     private func rideProgressRow(stopsLeft: Int, progress: LiveTrip.RideProgress) -> some View {
+        let stop = StopName.short(trip.leg.toName)
         let title: String = if stopsLeft == 0 {
-            progress.isEstimated ? "Due at \(trip.leg.toName) soon" : "Arriving at \(trip.leg.toName)"
+            progress.isEstimated ? "Due at \(stop) soon" : "Arriving at \(stop)"
         } else if progress.isEstimated {
-            stopsLeft == 1 ? "About 1 stop left to \(trip.leg.toName)" : "About \(stopsLeft) stops left to \(trip.leg.toName)"
+            stopsLeft == 1 ? "About 1 stop left to \(stop)" : "About \(stopsLeft) stops left to \(stop)"
         } else {
-            stopsLeft == 1 ? "1 stop left to \(trip.leg.toName)" : "\(stopsLeft) stops left to \(trip.leg.toName)"
+            stopsLeft == 1 ? "1 stop left to \(stop)" : "\(stopsLeft) stops left to \(stop)"
         }
         var subtitleParts: [String] = []
         if !progress.isEstimated, let next = progress.nextStopName, !next.isEmpty, next != trip.leg.toName {
-            subtitleParts.append("Next: \(next)")
+            subtitleParts.append("Next: \(StopName.short(next))")
         }
         if progress.isEstimated {
             subtitleParts.append(trip.trustedPosition == nil ? "Estimated by timetable" : "Estimated along route")
@@ -374,7 +387,7 @@ struct LiveGuide: View {
     @ViewBuilder private var stepButton: some View {
         if let step = trip.manualStep {
             Button { trip.take(step) } label: {
-                Label(title(step), systemImage: symbol(step))
+                Label(trip.title(of: step), systemImage: symbol(step))
                     .font(.subheadline.weight(.semibold))
                     .frame(maxWidth: .infinity, minHeight: 32)
             }
@@ -383,14 +396,6 @@ struct LiveGuide: View {
             // On a table the flat half is the control surface: a bigger target.
             .controlSize(router.inTablePose ? .large : .regular)
             .accessibilityHint(step == .here ? "Ends the journey" : "Moves Go on to the next step")
-        }
-    }
-
-    private func title(_ step: LiveTrip.Step) -> String {
-        switch step {
-        case .boarded(let ride): ride.line.map { "I'm on the \(LinePill.shortName($0))" } ?? "I'm on it"
-        case .gotOff: trip.isLastLeg ? "I'm there" : "I've got off"
-        case .here: "I'm here"
         }
     }
 
@@ -560,7 +565,7 @@ struct LiveGuideHeader: View {
                     Button("End Journey", role: .destructive, action: onEnd)
                     Button("Keep Going", role: .cancel) {}
                 } message: {
-                    Text("Live tracking, get-off alerts and the Lock Screen view will stop.")
+                    Text(trip.endingStops)
                 }
         }
     }

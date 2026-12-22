@@ -342,6 +342,8 @@ struct LiveTripTests {
         var boards: [UUID: DepartureBoard]
         let alerts = RecordedAlerts()
         var loaded: [UUID] = []
+        /// Where walking directions were asked for to.
+        var walks: [Coordinate] = []
         /// Whether the phone has a way to the internet, for re-plans.
         var online = true
         var trip: LiveTrip!
@@ -356,7 +358,7 @@ struct LiveTripTests {
             trip = LiveTrip(journey: journey, query: query, location: LocationService(), departures: DepartureStore(),
                             clock: { [weak self] in self?.clock ?? start }, fix: { [weak self] in self?.fix },
                             boards: { [weak self] in self?.boards[$0.id] }, loadBoard: { [weak self] in self?.loaded.append($0.id) },
-                            routeWalk: { _, _ in nil }, alerts: alerts,
+                            routeWalk: { [weak self] _, end in self?.walks.append(end); return nil }, alerts: alerts,
                             search: search, isOnline: { [weak self] in self?.online ?? false })
         }
 

@@ -215,6 +215,8 @@ final class LiveBusStore {
     /// Resolved TfL routes for all watched lines (primary + acceptable alternatives), keyed by `lineID`.
     private var resolvedLines: [String: ResolvedLine] = [:]
     private(set) var predictions: [TfLBuses.Prediction] = []
+    /// When TfL last answered about each of them.
+    private var lineAnswers: [String: Date] = [:]
     private(set) var updatedAt: Date?
     private(set) var problem: String?
     private(set) var now = Date.now
@@ -335,7 +337,11 @@ final class LiveBusStore {
 
     /// What the map's own watch knows, as the plain values every answer is worked out from.
     private var snapshot: BusSnapshot? {
-        watch.map { BusSnapshot(watch: $0, lines: resolvedLines, predictions: predictions, updatedAt: lastObservedAt ?? updatedAt) }
+        watch.map {
+            var snapshot = BusSnapshot(watch: $0, lines: resolvedLines, predictions: predictions)
+            snapshot.answered = lineAnswers
+            return snapshot
+        }
     }
 
     /// What TfL last said about a ride's buses, from the map's watch or the page's, whichever is newer.
@@ -596,6 +602,7 @@ final class LiveBusStore {
             endIndex = nil
             resolvedLines = [:]
             predictions = []
+            lineAnswers = [:]
             updatedAt = nil
             lastObservedAt = nil
             lastArrivalsAttempt = nil
@@ -760,6 +767,7 @@ final class LiveBusStore {
         endIndex = nil
         resolvedLines = [:]
         predictions = []
+        lineAnswers = [:]
         lastArrivalsAttempt = nil
         lastBackgroundAttempt = nil
         lastResolveAttemptByLine = [:]
@@ -930,7 +938,10 @@ final class LiveBusStore {
     /// New times from TfL: keeps the ones just passed, and moves the markers on to them.
     private func take(_ answer: TfLBusFeed.Arrivals, for watch: BusWatch, tickSeconds: TimeInterval) {
         let now = clock()
-        predictions = BusSnapshot.merged(answer.predictions, over: predictions, at: now)
+        // A line it couldn't be asked about keeps the times it had.
+        let others = predictions.filter { !$0.lineID.isEmpty && answer.answered[$0.lineID] == nil }
+        predictions = BusSnapshot.merged(answer.predictions + others, over: predictions, at: now)
+        lineAnswers.merge(answer.answered) { $1 }
         updatedAt = answer.at
         lastObservedAt = answer.at
         lastArrivalsAttempt = answer.at

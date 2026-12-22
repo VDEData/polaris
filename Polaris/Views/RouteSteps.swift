@@ -81,6 +81,8 @@ struct RouteSteps: View {
             step.lost = planner.lost[leg.id]
         }
         step.service = step.board?.planned
+        // Leaving from the next stop along, the walk there counts too.
+        if let service = step.service { step.standBy = step.ready.addingTimeInterval(service.extraWalk(from: leg)) }
         if trip == nil { step.platform = step.service?.platform ?? leg.platform }
         step.bus = planner.bus(step.service, for: leg, at: now)
         step.liveState = trip == nil ? planner.liveState(leg, at: now) : nil
@@ -165,13 +167,15 @@ private struct RouteStep: View {
         var board: DepartureBoard?
         /// The departure it's going for.
         var service: Departure?
+        /// When you can be at the ride's stop at the soonest, and at the one yours leaves from.
         var ready = Date.distantPast
+        var standBy = Date.distantPast
         /// What each other departure would do to when you get there.
         var differences: [String: TimeInterval] = [:]
         var platform: String?
         /// During Go, on this ride now: its departures would only say your own has gone.
         var isAboard = false
-        var lost: DeparturePick?
+        var lost: PlannedTrip.Lost?
         var bus: BusSnapshot.Approach?
         var liveState: RideTimes.State?
     }
@@ -186,6 +190,8 @@ private struct RouteStep: View {
 
     @Environment(DepartureStore.self) private var departures
     @Environment(\.dynamicTypeSize) private var typeSize
+    /// The height of a stop's first line.
+    @ScaledMetric(relativeTo: .subheadline) private var stopLine = 20
     @State private var showDirections = false
     @State private var showStops = false
     @State private var directions: Loadable<WalkRoute>?
@@ -195,14 +201,14 @@ private struct RouteStep: View {
     private var leg: Leg { step.leg }
 
     var body: some View {
-        HStack(alignment: .top, spacing: 14) {
+        HStack(alignment: .top, spacing: RouteRail.gap) {
             RouteRail(above: step.previous, below: leg, isOrigin: step.previous == nil, isCurrent: step.state == .current,
                       hasStop: step.place != nil || leg.mode.isTransit)
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: leg.mode.isTransit ? 9 : 3) {
                 if leg.mode.isTransit { ride } else { walk }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.bottom, 22)
+            .padding(.bottom, 18)
         }
         .opacity(step.state == .done ? 0.45 : 1)
         .fixedSize(horizontal: false, vertical: true)
@@ -290,7 +296,7 @@ private struct RouteStep: View {
 
     @ViewBuilder private var ride: some View {
         Button(action: onSelect) {
-            VStack(alignment: .leading, spacing: 5) {
+            VStack(alignment: .leading, spacing: 1) {
                 if let place = step.place {
                     heading(place)
                     service
@@ -341,7 +347,9 @@ private struct RouteStep: View {
     }
 
     private var service: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 6) {
+            // Part of where you go, so it's read with the stop's name.
+            if let standing { Text(standing).fontWeight(.medium).foregroundStyle(Theme.ink) }
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 7) { pills; Text(direction ?? "").lineLimit(1).fixedSize() }
                 VStack(alignment: .leading, spacing: 4) {
@@ -349,7 +357,6 @@ private struct RouteStep: View {
                     if let direction { Text(direction).fixedSize(horizontal: false, vertical: true) }
                 }
             }
-            if let standing { Text(standing).fontWeight(.medium).foregroundStyle(Theme.ink) }
         }
         .font(.subheadline)
         .foregroundStyle(.secondary)
@@ -362,7 +369,7 @@ private struct RouteStep: View {
             if let first = lines.first {
                 LinePill(mode: leg.mode, line: first.name, color: first.color).fixedSize()
                 ForEach(lines.dropFirst(), id: \.name) { line in
-                    AltLinePill(line: line.name, color: line.color).fixedSize().opacity(0.55)
+                    AltLinePill(line: line.name, color: line.color, outlined: true).fixedSize()
                 }
             } else {
                 LinePill(leg: leg).fixedSize()
@@ -388,7 +395,7 @@ private struct RouteStep: View {
             case .loaded: quiet("No departure times for this stop")
             }
         }
-        if let status = RideStatus.make(step.service, bus: step.bus, lost: step.lost, state: step.liveState, ready: step.ready, now: now,
+        if let status = RideStatus.make(step.service, bus: step.bus, lost: step.lost, state: step.liveState, ready: step.standBy, now: now,
                                         notRunningShown: notRunningShown) {
             line(status)
         }
@@ -405,6 +412,8 @@ private struct RouteStep: View {
             switch status {
             case .live(let text):
                 HStack(alignment: .firstTextBaseline, spacing: 5) { LiveDot(); Text(text) }
+            case .onTime:
+                HStack(alignment: .firstTextBaseline, spacing: 5) { LiveDot(); Text("On time").fontWeight(.medium).foregroundStyle(Theme.live) }
             case .late(let text), .warning(let text):
                 Text(text).fontWeight(.medium).foregroundStyle(Theme.warning)
             case .quiet(let text):
@@ -439,6 +448,13 @@ private struct RouteStep: View {
                     ForEach(Array(leg.intermediateStops.enumerated()), id: \.offset) { _, stop in
                         Text(StopName.short(stop)).font(.subheadline).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
+                            // Each a stop on the line beside it.
+                            .overlay(alignment: .topLeading) {
+                                Circle().fill(Theme.stopFill).strokeBorder(Theme.line(leg.lineColor), lineWidth: 2).frame(width: 9, height: 9)
+                                    .frame(height: stopLine)
+                                    .offset(x: -RouteRail.toWords - 4.5)
+                                    .accessibilityHidden(true)
+                            }
                     }
                 }
             }
@@ -476,7 +492,7 @@ private struct RouteEnd: View {
     var body: some View {
         let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
             : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 10))
-        HStack(alignment: .top, spacing: 14) {
+        HStack(alignment: .top, spacing: RouteRail.gap) {
             RouteRail(above: previous, below: nil, isOrigin: false, isCurrent: false, hasStop: true)
             layout {
                 Text(name).font(.headline).fixedSize(horizontal: false, vertical: true)
@@ -504,6 +520,9 @@ private struct RouteRail: View {
     @ScaledMetric(relativeTo: .headline) private var middle = 11
 
     private static let width: CGFloat = 22
+    static let gap: CGFloat = 14
+    /// From the middle of the line to the words beside it.
+    static let toWords: CGFloat = width / 2 + gap
 
     var body: some View {
         ZStack(alignment: .top) {

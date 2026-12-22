@@ -45,6 +45,8 @@ struct DepartureBoard: Hashable, Sendable {
     /// The one the journey plans to catch, when the timetable has it.
     var plannedID: String?
     var alerts: [ServiceAlert] = []
+    /// Bus lines TfL has just listed every bus of (`BusSnapshot.followed`).
+    var followed: Set<String> = []
 
     var planned: Departure? { departures.first { $0.id == plannedID } }
 
@@ -96,6 +98,16 @@ struct DepartureBoard: Hashable, Sendable {
         guard let planned else { return nil }
         let mine = planned.arrivalThere ?? planned.expected
         return (other.arrivalThere ?? other.expected).timeIntervalSince(mine)
+    }
+
+    /// The same by the clock times shown: 10:20 to 10:23 is 3 minutes, whatever the seconds.
+    func shownDifference(_ other: Departure) -> TimeInterval? {
+        guard let planned else { return nil }
+        return Self.shown(other.arrivalThere ?? other.expected, after: planned.arrivalThere ?? planned.expected)
+    }
+
+    static func shown(_ time: Date, after other: Date) -> TimeInterval {
+        TimeInterval(JourneyRanker.minute(time) - JourneyRanker.minute(other)) * 60
     }
 
     /// Other verified bus lines leaving this stop that also call at `leg`'s alighting stop

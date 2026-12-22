@@ -44,4 +44,21 @@ struct KnownFixTests {
         #expect(LocationService.fallback([old, nil], now: Self.now) == nil)
         #expect(LocationService.fallback([Self.fix(30, accuracy: 2000)], now: Self.now) == nil)
     }
+
+    /// Asked for a new fix it can't get, iOS answers with its last one, however old. That is where
+    /// you were seen last, which a search can start from, and not where you are now.
+    @MainActor @Test func anOldFixIsWhereYouWereNotWhereYouAre() {
+        let service = LocationService(), manager = CLLocationManager()
+        let place = CLLocationCoordinate2D(latitude: 51.5230, longitude: -0.1246)
+        func hear(_ secondsAgo: TimeInterval) {
+            service.locationManager(manager, didUpdateLocations: [CLLocation(
+                coordinate: place, altitude: 0, horizontalAccuracy: 5, verticalAccuracy: -1, timestamp: .now.addingTimeInterval(-secondsAgo))])
+        }
+        hear(256)
+        #expect(service.last == Coordinate(place))
+        #expect(service.recent == nil)
+        // The first new fix counts, even from the very same spot.
+        hear(1)
+        #expect(service.recent == Coordinate(place))
+    }
 }

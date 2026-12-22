@@ -211,6 +211,11 @@ enum TripProgress {
         return base
     }
 
+    /// Within this of a ride's drawn path you may still be on it: roads are drawn close, rails less so.
+    static func corridor(for mode: LegMode) -> Double {
+        [.bus, .coach, .tram].contains(mode) ? 140 : 220
+    }
+
     /// Speed (m/s) above which a vehicle near its alighting stop is still cruising rather than
     /// letting passengers off.
     static func cruisingSpeed(for mode: LegMode) -> Double {
@@ -260,9 +265,8 @@ enum TripProgress {
                 // short of your alighting stop: do not kick you off by timetable clock.
                 if let speed, speed >= 3.5 { return false }
                 let shortMargin = max(200.0, alightedDistance(for: leg.mode))
-                let corridor: Double = [.bus, .coach, .tram].contains(leg.mode) ? 140 : 220
                 if leg.path.count > 1, let progress = PathProgress.locate(location, on: leg.path) {
-                    if progress.distanceFromPath <= corridor && progress.remaining > shortMargin {
+                    if progress.distanceFromPath <= corridor(for: leg.mode) && progress.remaining > shortMargin {
                         return false
                     }
                 } else if let end = leg.end, location.distance(to: end) > shortMargin {
@@ -519,6 +523,40 @@ struct AlightingDetector: Sendable {
             offRoute.removeAll()
         }
         return nil
+    }
+}
+
+/// Tells a bus on a diversion from someone who really got off it early: crawling round a side street
+/// the two look alike, but only the bus then keeps up a speed nobody walks at.
+struct StillAboardDetector: Sendable {
+    static let duration: TimeInterval = 10
+    /// Fixes further apart than this don't say what happened between them.
+    static let longestGap: TimeInterval = 30
+
+    private var moving: [(at: Date, coordinate: Coordinate)] = []
+
+    mutating func reset() { moving.removeAll() }
+
+    /// True once accurate fixes in a row have shown a vehicle's speed for `duration`.
+    mutating func update(coordinate: Coordinate, at fixAt: Date, speed: Double?, accuracy: Double?) -> Bool {
+        if let accuracy, accuracy > 50 { return false }
+        let last = moving.last
+        if let last, fixAt <= last.at { return false }
+        if let speed, speed < BoardingDetector.ridingSpeed {
+            moving.removeAll()
+            return false
+        }
+        if let last {
+            let seconds = fixAt.timeIntervalSince(last.at)
+            if seconds > Self.longestGap || last.coordinate.distance(to: coordinate) / seconds < BoardingDetector.ridingSpeed {
+                moving.removeAll()
+            }
+        }
+        moving.append((fixAt, coordinate))
+        guard moving.count >= 3, let first = moving.first else { return false }
+        // Start to finish as well, so one stray fix there and back isn't a ride.
+        let seconds = fixAt.timeIntervalSince(first.at)
+        return seconds >= Self.duration && first.coordinate.distance(to: coordinate) / seconds >= BoardingDetector.ridingSpeed
     }
 }
 
@@ -816,7 +854,8 @@ struct TripTimeline: Equatable, Sendable {
         let asPlanned = planned.map(timed) ?? Step(departure: leg.departure, arrival: leg.arrival)
         // Whatever leaves from `from` and gets there first (consistently comparing arrivals).
         let soonest = { (from: Date) -> Step? in
-            running.filter { $0.expected >= from }
+            // At a change, one from the next stop along is a longer walk away.
+            running.filter { $0.expected >= (index > current + 1 ? from.addingTimeInterval($0.extraWalk(from: leg)) : from) }
                 .min {
                     let a = $0.arrivalThere ?? $0.expected.addingTimeInterval(leg.duration)
                     let b = $1.arrivalThere ?? $1.expected.addingTimeInterval(leg.duration)
@@ -865,9 +904,12 @@ struct TripTimeline: Equatable, Sendable {
             let margin = min(changeMargin, max(0, leg.departure.timeIntervalSince(plannedAt)))
             let from = at.addingTimeInterval(margin)
             let shift = at.timeIntervalSince(plannedAt)
-            if abs(shift) < onPlan, !plannedCancelled {
+            // As tight as the plan had it is fine; running early, it can go before you're there.
+            let leaves = min(from, leg.departure).addingTimeInterval(-30)
+            if abs(shift) < onPlan, !plannedCancelled, asPlanned.departure >= leaves {
                 step = asPlanned
-            } else if insisted, !plannedCancelled, asPlanned.departure >= from {
+            } else if insisted, !plannedCancelled, asPlanned.departure >= at.addingTimeInterval(-PlannedTrip.hurry) {
+                // The one you chose, even if you'd have to hurry.
                 step = asPlanned
             } else if shift < 0 {
                 // Early: whatever you can now make that gets there first (never falling back to a cancelled train).

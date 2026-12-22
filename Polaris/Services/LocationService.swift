@@ -10,7 +10,12 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
     /// Where you are, as views need it: moves of under 15 m don't change it, so the views that
     /// watch it aren't redrawn every second while you walk.
     private(set) var last: Coordinate?
+    /// `last`, unless the latest fix was already old when it came: then it's only where you were.
+    var recent: Coordinate? { isLastRecent ? last : nil }
+    private var isLastRecent = false
     private(set) var authorization: CLAuthorizationStatus
+    /// Precise Location is on for Polaris. Off, every fix is good to a few kilometres at best.
+    private(set) var isPrecise = true
 
     /// Continuous fixes while a trip is live, with speed and accuracy.
     private(set) var live: CLLocation?
@@ -37,10 +42,13 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
 
     var isDenied: Bool { authorization == .denied || authorization == .restricted }
     var isAuthorized: Bool { authorization == .authorizedWhenInUse || authorization == .authorizedAlways }
+    /// Allowed, but only roughly: Go can't follow you by that.
+    var isApproximate: Bool { isAuthorized && !isPrecise }
     var isTracking: Bool { liveTask != nil }
 
     override init() {
         authorization = manager.authorizationStatus
+        isPrecise = manager.accuracyAuthorization == .fullAccuracy
         super.init()
         manager.delegate = self
         manager.desiredAccuracy = kCLLocationAccuracyNearestTenMeters
@@ -115,13 +123,17 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
     /// slow to come or doesn't.
     nonisolated static func fallback(_ fixes: [CLLocation?], now: Date) -> CLLocation? {
         fixes.compactMap { $0 }
-            .filter { (0..<goodAccuracy).contains($0.horizontalAccuracy) && now.timeIntervalSince($0.timestamp) < 120 }
+            .filter { (0..<goodAccuracy).contains($0.horizontalAccuracy) && isRecent($0, now: now) }
             .max { $0.timestamp < $1.timestamp }
     }
+
+    nonisolated private static func isRecent(_ fix: CLLocation, now: Date) -> Bool { now.timeIntervalSince(fix.timestamp) < 120 }
 
     private func heard(_ location: CLLocation) {
         guard location.horizontalAccuracy >= 0 else { return }
         fix = location
+        let isRecent = Self.isRecent(location, now: .now)
+        if isLastRecent != isRecent { isLastRecent = isRecent }
         let coordinate = Coordinate(location.coordinate)
         if let last, last.distance(to: coordinate) < 15 { return }
         last = coordinate
@@ -187,8 +199,12 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
         guard let location = locations.last else { return }
         MainActor.assumeIsolated {
             heard(location)
-            let coordinate = Coordinate(location.coordinate)
-            waiting.values.forEach { $0.continuation.resume(returning: coordinate) }
+            // A request that times out is answered with the last fix iOS has, however old: that
+            // isn't where you are, so whoever waits is told there is none.
+            let isRecent = Self.isRecent(location, now: .now)
+            for (continuation, _) in waiting.values {
+                if isRecent { continuation.resume(returning: Coordinate(location.coordinate)) } else { continuation.resume(throwing: CLError(.locationUnknown)) }
+            }
             waiting = [:]
         }
     }
@@ -210,10 +226,16 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
         }
     }
 
+    /// What Settings allow, as last heard.
+    func changed(to status: CLAuthorizationStatus, isPrecise: Bool) {
+        authorization = status
+        self.isPrecise = isPrecise
+    }
+
     nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
-        let status = manager.authorizationStatus
+        let status = manager.authorizationStatus, isPrecise = manager.accuracyAuthorization == .fullAccuracy
         MainActor.assumeIsolated {
-            authorization = status
+            changed(to: status, isPrecise: isPrecise)
             if isAuthorized {
                 self.manager.requestLocation()
                 if UIApplication.shared.applicationState == .active { startWatching() }

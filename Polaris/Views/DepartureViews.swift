@@ -294,14 +294,16 @@ struct BoardSheet: View {
         var board: DepartureBoard?
         /// When you can be at the stop at the soonest.
         var ready: Date?
-        /// What each would do to when you get there.
+        /// What each would do to when you get there, and when that is with yours.
         var differences: [String: TimeInterval] = [:]
+        var arrival: Date?
     }
 
     private func shown(at now: Date) -> Shown {
         if let trip { return Shown(board: trip.board(for: leg)?.asOf(now)) }
         let plan = planner.plan(journey, leaving: time, at: now, comparing: true)
-        return Shown(board: plan.board(leg), ready: plan.ready[leg.id], differences: plan.differences[leg.id] ?? [:])
+        return Shown(board: plan.board(leg), ready: plan.ready[leg.id], differences: plan.differences[leg.id] ?? [:],
+                     arrival: plan.hasPassed || plan.differences[leg.id]?.isEmpty ?? true ? nil : plan.journey.arrival)
     }
 
     var body: some View {
@@ -332,13 +334,15 @@ struct BoardSheet: View {
     struct Shared: Equatable {
         /// "73 or 476 to Stoke Newington", where they all go to the same place.
         var heading: String?
-        var isOneLine: Bool
+        /// Every line listed, one of each.
+        var lines: [Departure]
+        var isOneLine: Bool { lines.count == 1 }
         var isOnePlatform: Bool
 
         init(_ departures: [Departure]) {
             let lines = departures.map(\.line).uniqued()
             let ends = Set(departures.map(\.headsign))
-            isOneLine = lines.count == 1
+            self.lines = lines.compactMap { line in departures.first { $0.line == line } }
             isOnePlatform = Set(departures.map(\.platform)).count == 1
             // Named only when each says when it gets there: a row with nothing but a time is no use.
             if departures.count > 1, ends.count == 1, let end = ends.first, !end.isEmpty, lines.count <= 3, departures.allSatisfy({ $0.arrivalThere != nil }) {
@@ -403,9 +407,10 @@ struct BoardSheet: View {
                 if index > 0 { RowDivider() }
                 Button { take(departure, isYours: isYours) } label: {
                     BoardRow(departure: departure, isPlanned: isYours, now: now,
-                             difference: isYours ? nil : shown.differences[departure.id] ?? board.arrivalDifference(departure),
-                             isTooSoon: shown.ready.map { departure.expected < $0.addingTimeInterval(-PlannedTrip.hurry) } ?? false,
-                             destination: StopName.short(leg.toName), shared: common,
+                             // Of the whole route, as the arrival beside it is; at the stop off where that's all there is.
+                             difference: isYours ? nil : shown.differences[departure.id] ?? (shown.arrival == nil ? board.shownDifference(departure) : nil),
+                             isTooSoon: shown.ready.map { departure.isTooSoon(for: leg, ready: $0) } ?? false,
+                             destination: StopName.short(leg.toName), shared: common, arrival: arrival(on: departure, isYours: isYours, shown),
                              platform: common.isOnePlatform ? nil : departure.platform.map { leg.standing(at: $0) })
                 }
                 .buttonStyle(.plain)
@@ -416,6 +421,13 @@ struct BoardSheet: View {
             }
         }
         .surface()
+    }
+
+    /// When you'd be at the end of the whole route on it, where that's worked out: what the page's
+    /// own arrival would become. Otherwise each says when it reaches the stop off.
+    private func arrival(on departure: Departure, isYours: Bool, _ shown: Shown) -> BoardRow.Arrival {
+        guard let arrival = shown.arrival else { return .stopOff }
+        return .there(isYours ? arrival : shown.differences[departure.id].map(arrival.addingTimeInterval))
     }
 
     /// Takes it, then back to the route, where the times have moved to suit. In a panel beside the
@@ -481,6 +493,13 @@ private struct BoardRow: View {
     var isTooSoon = false
     var destination: String
     var shared: BoardSheet.Shared
+    enum Arrival {
+        /// At the end of the route; nil where that isn't known, or you can't take this one.
+        case there(Date?)
+        /// At the stop this ride gets off at.
+        case stopOff
+    }
+    var arrival = Arrival.stopOff
     /// Where to stand, when that differs between them.
     var platform: String?
     @Environment(Router.self) private var router
@@ -567,14 +586,21 @@ private struct BoardRow: View {
     }
 
     private var row: some View {
-        HStack(alignment: .center, spacing: 12) {
+        HStack(alignment: .center, spacing: isNarrow ? 8 : 12) {
             clock
                 .frame(width: timeWidth, alignment: .leading)
             VStack(alignment: .leading, spacing: 3) {
                 if shared.heading != nil {
                     HStack(spacing: 8) {
-                        if !shared.isOneLine { pill.fixedSize() }
-                        Text(detail(naming: false)).font(.subheadline).foregroundStyle(.secondary)
+                        if !shared.isOneLine {
+                            // As wide as the widest, so the times after them line up.
+                            ZStack(alignment: .leading) {
+                                ForEach(shared.lines) { Self.pill($0).fixedSize().hidden() }
+                                pill.fixedSize()
+                            }
+                        }
+                        Text(detail(naming: false)).font(.subheadline).monospacedDigit().foregroundStyle(.secondary)
+                            .lineLimit(1).minimumScaleFactor(0.85)
                     }
                 } else if isNarrow {
                     // Narrow, the line's name and the headsign stay whole: side by side when they
@@ -615,7 +641,9 @@ private struct BoardRow: View {
         .padding(.vertical, 6)
     }
 
-    private var pill: LinePill {
+    private var pill: LinePill { Self.pill(departure) }
+
+    private static func pill(_ departure: Departure) -> LinePill {
         LinePill(mode: departure.mode, line: departure.line, color: departure.lineColor, compact: true)
     }
 
@@ -626,7 +654,10 @@ private struct BoardRow: View {
 
     private func detail(naming: Bool) -> String {
         var parts: [String] = []
-        if let there = departure.arrivalThere { parts.append(naming ? "\(destination) \(there.clock)" : "Arrives \(there.clock)") }
+        switch arrival {
+        case .there(let date): if let date { parts.append("Arrive \(date.clock)") }
+        case .stopOff: if let there = departure.arrivalThere { parts.append(naming ? "\(destination) \(there.clock)" : "Arrives \(there.clock)") }
+        }
         if let platform { parts.append(platform) }
         return parts.joined(separator: " · ")
     }
