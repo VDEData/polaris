@@ -82,6 +82,9 @@ class SheetState(initial: Rest, remembered: Rest, private val animator: SheetAni
         private set
     var remembered by mutableStateOf(remembered)
         private set
+    /** The rest it last came to a stop on: what the map is framed above, once there is no more room to come or go. */
+    var settled by mutableStateOf(initial)
+        private set
 
     private var offset by mutableFloatStateOf(Float.NaN)
     internal var anchors by mutableStateOf<Map<Rest, Float>>(emptyMap())
@@ -120,7 +123,10 @@ class SheetState(initial: Rest, remembered: Rest, private val animator: SheetAni
         rest = to
         val y = anchors[to] ?: return
         animation?.cancel()
-        animation = scope.launch { animator.animate(offset, y) { offset = it } }
+        animation = scope.launch {
+            animator.animate(offset, y) { offset = it }
+            settled = to
+        }
     }
 
     private fun nearestAvailable(target: Rest): Rest = when {
@@ -136,6 +142,7 @@ class SheetState(initial: Rest, remembered: Rest, private val animator: SheetAni
         val y = new[target] ?: return
         if (animation?.isActive == true) moveTo(scope, target) else {
             rest = target
+            settled = target
             offset = y
         }
     }
@@ -185,6 +192,7 @@ class SheetState(initial: Rest, remembered: Rest, private val animator: SheetAni
             rest = at
             remembered = at
         }
+        settled = at
     }
 
     companion object {

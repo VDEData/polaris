@@ -695,8 +695,9 @@ private fun MapAndSheet(
             // The docked card (wide) and Go's banner are measured after the routes come: a change
             // in either fits the frame again inside the room left.
             // On Go the step is framed again in whatever the sheet's rest leaves showing, so your dot and
-            // the next point stay above the credit when the sheet rises (an offer raises it).
-            refitOn = listOf(if (wide) dockHeight else null, if (banner != null) bannerHeight else null, if (banner != null && !wide) sheet.rest else null),
+            // the next point stay above the credit when the sheet rises (an offer raises it). Once it has
+            // stopped there: on the way, the room left is still the old rest's.
+            refitOn = listOf(if (wide) dockHeight else null, if (banner != null) bannerHeight else null, if (banner != null && !wide) sheet.settled else null),
             showLocation = showsLocation,
             recentre = recentre,
             estimate = content.estimate,
