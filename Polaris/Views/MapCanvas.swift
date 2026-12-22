@@ -638,7 +638,8 @@ struct TripBusMarkersLayer: MapContent {
         LiveBusMarkersLayer(render: render, yours: trip.map(\.markedBusID) ?? scene.yourBus, selected: selected,
                             from: trip.map(\.busesFrom) ?? scene.busesFrom,
                             allowAmbientPulse: allowAmbientPulse, onlyComing: onlyComing, isRoute: isRoute, isWholeRoute: isWholeRoute,
-                            degreesPerPoint: degreesPerPoint, scene: scene, onSelectBus: onSelectBus)
+                            degreesPerPoint: degreesPerPoint, stop: trip.map(\.busWatch?.from) ?? scene.busWatch?.from,
+                            scene: scene, onSelectBus: onSelectBus)
     }
 }
 

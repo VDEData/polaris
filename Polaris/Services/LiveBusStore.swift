@@ -233,6 +233,15 @@ final class BusRenderState {
         return abs(across) < reach && down > -max(20, reach / 2) && down < 40
     }
 
+    /// Whether a stop is where a bus's minutes would hang, under it: its ring, and you beside it,
+    /// would cover them.
+    static func isMinutesPlace(of bus: Coordinate, _ stop: Coordinate, degreesPerPoint: Double) -> Bool {
+        guard degreesPerPoint > 0 else { return false }
+        let across = (stop.longitude - bus.longitude) * cos(bus.latitude * .pi / 180) / degreesPerPoint
+        let down = (bus.latitude - stop.latitude) / degreesPerPoint
+        return abs(across) < 40 && down > -6 && down < 40
+    }
+
     func clear() {
         buses = []
         polylines = []

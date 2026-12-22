@@ -232,6 +232,17 @@ struct TripPlannerTests {
         #expect(!BusRenderState.isUnder(yours, yours, degreesPerPoint: 0))
     }
 
+    /// Coming down to the stop from the north, its minutes go over it: the stop and you are under it.
+    @Test func minutesGoOverABusThatIsJustAboveItsStop() {
+        let stop = Coordinate(latitude: 51.53, longitude: -0.12), scale = 0.0001
+        func isOver(up: Double, across: Double = 0) -> Bool {
+            BusRenderState.isMinutesPlace(of: Coordinate(latitude: 51.53 + up * scale, longitude: -0.12 + across * scale), stop, degreesPerPoint: scale)
+        }
+        #expect(isOver(up: 25) && isOver(up: 0) && isOver(up: 25, across: 20))
+        #expect(!isOver(up: 60) && !isOver(up: -20) && !isOver(up: 25, across: 80))
+        #expect(!BusRenderState.isMinutesPlace(of: stop, stop, degreesPerPoint: 0))
+    }
+
     @Test func onlyYoursSaysWhenItsDueAndNoneIsDrawnOverAnother() {
         let scale = 0.0001
         func bus(_ id: String, across: Double, due: Double) -> BusRenderState.Bus {

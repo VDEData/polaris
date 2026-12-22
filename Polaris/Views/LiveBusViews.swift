@@ -10,6 +10,8 @@ struct BusMarker: View {
     var isSelected: Bool
     /// How much it says: when it's due, its line, or a dot in the line's colour.
     var mark = BusRenderState.Mark.due
+    /// Its minutes over it rather than under it: the stop, and you, are where they'd go.
+    var minutesAbove = false
     /// Limits continuous pulse animations to stop browsing (or the rider's/selected bus) so Go
     /// mode and long bus lines don't animate 20–40 markers simultaneously.
     var allowAmbientPulse: Bool = false
@@ -116,7 +118,8 @@ struct BusMarker: View {
                                 .shadow(color: .black.opacity(0.12), radius: 1.5, y: 0.5)
                         }
                     }
-                    .offset(y: -5)
+                    // Moved, not laid out again, so the bus itself stays put on the road.
+                    .offset(y: minutesAbove ? -(badgeHeight + 36) : -5)
                 }
                 .fixedSize()
                 .contentShape(.rect)
@@ -191,6 +194,8 @@ struct LiveBusMarkersLayer: MapContent {
     var isWholeRoute = false
     /// The map's scale, north to south.
     var degreesPerPoint = 0.0
+    /// The stop you're waiting for them at.
+    var stop: Coordinate?
     var scene: MapScene
     var onSelectBus: (BusRenderState.Bus) -> Void
 
@@ -208,6 +213,7 @@ struct LiveBusMarkersLayer: MapContent {
                     isYours: bus.id == yours,
                     isSelected: bus.id == selected,
                     mark: marks?[bus.id] ?? .due,
+                    minutesAbove: isRoute && stop.map { BusRenderState.isMinutesPlace(of: bus.coordinate, $0, degreesPerPoint: degreesPerPoint) } ?? false,
                     allowAmbientPulse: pulseBuses,
                     scene: scene,
                     onTap: { onSelectBus(bus) }
