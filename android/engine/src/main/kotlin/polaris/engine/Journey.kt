@@ -3,6 +3,7 @@ package polaris.engine
 import java.text.Normalizer
 import java.time.Instant
 import java.util.UUID
+import kotlin.math.roundToInt
 
 // Ported from Polaris/Models/Journey.swift. Names and behaviour follow the Swift so the two
 // platforms stay comparable; the shared expectations in PolarisTests/Fixtures keep them honest.
@@ -106,6 +107,14 @@ data class Leg(
     val allLines: List<String>
         get() = (listOfNotNull(line) + alternativeLines.map { it.line }).filter { it.isNotEmpty() }.distinctBy(Journey::normalise)
 
+    /** The other lines that leave from a different stop to the planned one: a little way off, or with another name. */
+    val fromOtherStops: List<AlternativeLine>
+        get() = alternativeLines.filter { other ->
+            val name = other.fromName?.takeIf { it.isNotEmpty() } ?: return@filter false
+            val far = other.start?.let { there -> start?.let { it.distance(there) > LiveBusStore.SAME_STOP_METRES } } ?: false
+            far || NetworkStatus.stationKey(name) != NetworkStatus.stationKey(fromName)
+        }
+
     /** This ride's own line as another ride would list it, or null for a ride with no line. */
     internal val asAlternative: AlternativeLine?
         get() = line?.takeIf { it.isNotEmpty() }?.let { AlternativeLine(it, lineColor, headsign, fromName.ifEmpty { null }, start, end) }
@@ -170,6 +179,11 @@ data class Journey(
         val next = theirs.iterator()
         return copy(legs = legs.map { if (it.mode.isTransit) change(it, next.next()) else it })
     }
+
+    /** Minutes on foot before the first ride, or null when it starts at the stop. */
+    val walkToFirstRide: Int?
+        get() = legs.takeWhile { !it.mode.isTransit }.filter { it.mode == LegMode.walk }.sumOf { it.duration }
+            .takeIf { it > 0 && !isWalkOnly }?.let { maxOf(1, (it / 60).roundToInt()) }
 
     val changes: Int get() = maxOf(0, transitLegs.size - 1)
     val walkingTime: Double get() = legs.filter { it.mode == LegMode.walk }.fold(0.0) { sum, leg -> sum + leg.duration }

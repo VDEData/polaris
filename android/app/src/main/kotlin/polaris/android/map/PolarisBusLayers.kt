@@ -105,6 +105,7 @@ internal object PolarisBusLayers {
 
     private const val BUS_RED_DAY = 0xFFDC241F.toInt()
     private const val BUS_RED_NIGHT = 0xFFEF4444.toInt()
+    private const val STALE_OPACITY = 0.45f
     private const val GROUP_STOPS = "stops"
     private const val GROUP_BUSES = "buses"
     private const val GROUP_SHARED = "shared"
@@ -220,6 +221,7 @@ internal object PolarisBusLayers {
                     PropertyFactory.iconAllowOverlap(true),
                     PropertyFactory.iconIgnorePlacement(true),
                     PropertyFactory.iconAnchor(Property.ICON_ANCHOR_CENTER),
+                    PropertyFactory.iconOpacity(Expression.get("opacity")),
                     PropertyFactory.symbolSortKey(Expression.get("priority")),
                 ),
         )
@@ -229,6 +231,7 @@ internal object PolarisBusLayers {
                 PropertyFactory.iconAllowOverlap(true),
                 PropertyFactory.iconIgnorePlacement(true),
                 PropertyFactory.iconAnchor(Property.ICON_ANCHOR_CENTER),
+                PropertyFactory.iconOpacity(Expression.get("opacity")),
                 PropertyFactory.symbolSortKey(Expression.get("priority")),
             ),
         )
@@ -389,6 +392,8 @@ internal object PolarisBusLayers {
                     put("eta", etaLabel)
                     put("etaTier", etaClearanceTier(heading))
                     put("priority", priority)
+                    // Where it was when TfL went quiet, not where it is.
+                    put("opacity", if (bus.isStale) STALE_OPACITY else 1f)
                 },
             )
         }

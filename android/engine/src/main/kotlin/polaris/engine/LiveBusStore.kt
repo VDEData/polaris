@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.time.Duration
 import java.time.Instant
 import java.util.Locale
 import kotlin.math.abs
@@ -176,7 +177,10 @@ class LiveBusStore(
         val lineColor: RGB? = null,
         /** The stop it leaves from, when that isn't the one the ride was planned from. */
         val otherStop: TfLBuses.Route.Stop? = null,
-    )
+    ) {
+        /** Its whole minutes left are fewer than the walk to the stop: it would take a run. */
+        fun isTight(walkMinutes: Int, now: Instant): Boolean = maxOf(0, Duration.between(now, due).toMinutes()) < walkMinutes
+    }
 
     data class SheetState(
         val isLoading: Boolean = false,

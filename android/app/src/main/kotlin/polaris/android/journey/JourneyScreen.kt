@@ -144,7 +144,9 @@ fun JourneyScreen(
         val picked = j.legs.firstOrNull { it.id == focused && BusWatch.fromLeg(it) != null }
         picked ?: j.legs.firstOrNull { BusWatch.fromLeg(it) != null }
     }
-    val activeBusWatch = remember(activeBusLeg) { activeBusLeg?.let { BusWatch.fromLeg(it) } }
+    // The stop's board knows more buses that go your way than the plan may: the map and the card follow those too.
+    val otherBuses = activeBusLeg?.let { ui.boards[it.id]?.value?.alternativeBusLines(it) }.orEmpty()
+    val activeBusWatch = remember(activeBusLeg, otherBuses) { activeBusLeg?.let { BusWatch.fromLeg(it, extraLines = otherBuses) } }
     val liveBusSheet by graph.liveBuses.sheet.collectAsStateWithLifecycle()
 
     val content = remember(journey, query, night, focused, activeBusWatch) {
@@ -504,6 +506,7 @@ private fun Itinerary(
                 notices = journey.notices.filter { it.leg == leg.id },
                 board = ui.boards[leg.id], reachable = ui.reachable(index),
                 liveBusSheet = if (leg.id == activeBusLegId) liveBusSheet else null,
+                walkToBus = journey.walkToFirstRide.takeIf { leg.id == journey.transitLegs.firstOrNull()?.id },
                 now = now,
                 onTapBus = onTapBus,
                 onFocus = { onFocus(leg) }, onBoard = { onBoard(leg) },
@@ -523,6 +526,7 @@ private fun LegRow(
     board: Loadable<DepartureBoard>?,
     reachable: Instant?,
     liveBusSheet: LiveBusStore.SheetState?,
+    walkToBus: Int?,
     now: Instant,
     onTapBus: (String) -> Unit,
     onFocus: () -> Unit,
@@ -564,7 +568,7 @@ private fun LegRow(
                 if (leg.mode.isTransit) RideTitle(leg)
             }
             if (leg.mode.isTransit) {
-                RideDetail(leg, notices, board, reachable, liveBusSheet, now, onTapBus, onBoard)
+                RideDetail(leg, notices, board, reachable, liveBusSheet, walkToBus, now, onTapBus, onBoard)
             } else {
                 // The walk and its directions on one line where they fit.
                 androidx.compose.foundation.layout.FlowRow(
@@ -640,6 +644,7 @@ private fun RideDetail(
     board: Loadable<DepartureBoard>?,
     reachable: Instant?,
     liveBusSheet: LiveBusStore.SheetState?,
+    walkToBus: Int?,
     now: Instant,
     onTapBus: (String) -> Unit,
     onBoard: () -> Unit,
@@ -684,6 +689,8 @@ private fun RideDetail(
             problem = liveBusSheet.problem,
             now = now,
             onTapBus = onTapBus,
+            line = leg.line,
+            walkMinutes = walkToBus,
         )
     }
     DepartureStrip(leg, board, reachable, onOpen = onBoard)

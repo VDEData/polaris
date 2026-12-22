@@ -86,6 +86,23 @@ class OtherBusesTest {
         assertEquals(listOf("244"), assertNotNull(Snapshot.decodeSearch(old)).journeys.single().transitLegs[0].allLines)
     }
 
+    @Test fun anotherBusIsSaidToLeaveFromElsewhereOnlyWhenItDoes() {
+        fun ride(other: Leg.AlternativeLine) = busLeg().copy(alternativeLines = listOf(other)).fromOtherStops.map { it.line }
+        val same = Leg.AlternativeLine("380", fromName = "Woolwich Stop A", start = stopA)
+        assertEquals(emptyList(), ride(same))
+        assertEquals(listOf("380"), ride(same.copy(start = stopANearby)), "80 m away, whatever it is called")
+        assertEquals(listOf("380"), ride(same.copy(fromName = "Belmarsh Road")))
+        assertEquals(emptyList(), ride(same.copy(fromName = null, start = stopANearby)), "nothing to call it")
+    }
+
+    @Test fun theWalkToTheFirstRide() {
+        assertEquals(5, busJourney("244").walkToFirstRide)
+        val bus = busJourney("244")
+        assertEquals(1, busJourney("244", walkMin = 0.2).walkToFirstRide)
+        assertEquals(null, bus.copy(legs = bus.legs.drop(1)).walkToFirstRide, "it starts at the stop")
+        assertEquals(null, bus.copy(legs = bus.legs.take(1)).walkToFirstRide, "a walk all the way has no ride to be late for")
+    }
+
     // One card for buses that do the same job.
 
     private fun cards(journeys: List<Journey>) = JourneyRanker.rank(journeys, arriveBy = false).let { it.top + it.more }

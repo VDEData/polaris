@@ -141,6 +141,7 @@
     <string name="bus_stop_distance_metres">%s\u00A0m</string>
     <string name="bus_stop_problem_unreachable">Couldn\'t reach TfL for live buses.</string>
     <string name="bus_stop_problem_rate_limited">Live buses will show in a moment.</string>
+    <string name="bus_stop_problem_no_times">TfL has no live times for this bus.</string>
     <string name="bus_stop_finding">Finding live buses…</string>
     <string name="bus_stop_none">No buses on the way right now.</string>
     <string name="bus_stop_none_line">No route %s buses on the way right now.</string>
@@ -156,6 +157,9 @@
     <string name="bus_stop_gone">This bus stop wasn\'t kept.</string>
     <string name="bus_where_are_buses">Where are the buses?</string>
     <string name="bus_approaching_yours">Yours</string>
+    <!-- After how many stops away it is: another bus that leaves from a different stop. -->
+    <string name="bus_approaching_from">from %s</string>
+    <string name="bus_approaching_tight">Tight ·\u00A0%s\u00A0min walk</string>
     <plurals name="bus_stops_away">
         <item quantity="one">%d stop away</item>
         <item quantity="other">%d stops away</item>

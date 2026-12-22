@@ -21,6 +21,7 @@ import polaris.engine.MultiBusFixture.json
 import polaris.engine.MultiBusFixture.prediction
 import polaris.engine.MultiBusFixture.routeJson
 import polaris.engine.MultiBusFixture.stopA
+import polaris.engine.MultiBusFixture.t0
 import java.io.IOException
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -327,5 +328,12 @@ class MultiBusTest {
         follow(other, assertNotNull(BusWatch.fromLeg(down, extraLines = listOf(also380))))
         val stops = other.sheet.value.approaching.associate { it.lineName to it.otherStop?.letter }
         assertEquals(mapOf("380" to "K", "244" to null), stops)
+    }
+
+    @Test fun aBusSoonerThanTheWalkToItsStopIsTight() {
+        val in380 = LiveBusStore.ApproachingSummary("V", "380", "380", "Belmarsh", due = after(3.9 * 60), stopsAway = 2, isYours = false)
+        assertTrue(in380.isTight(walkMinutes = 4, now = t0), "3.9 minutes away is 3 whole ones")
+        assertFalse(in380.isTight(walkMinutes = 3, now = t0))
+        assertFalse(in380.copy(due = after(-60)).isTight(walkMinutes = 0, now = t0), "already there")
     }
 }

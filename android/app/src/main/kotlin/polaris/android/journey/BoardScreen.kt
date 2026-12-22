@@ -79,10 +79,13 @@ fun BoardScreen(key: BoardPage, graph: AppGraph, onBack: () -> Unit) {
     // The route stays drawn; the map frames the stop the board is for.
     val journey = ui.journey
     val query = ui.query
-    val content = remember(journey, leg, night) {
+    // The buses to this stop that would do, as on the journey's own page.
+    val otherBuses = leg?.let { ui.boards[it.id]?.value?.alternativeBusLines(it) }.orEmpty()
+    val content = remember(journey, leg, night, otherBuses) {
         val drawing = journey?.let { JourneyMap.drawing(it, night, query?.origin?.takeUnless { p -> p.isCurrentLocation }?.coordinate, query?.destination?.takeUnless { p -> p.isCurrentLocation }?.coordinate) }
         val stop = leg?.start
-        MapScene.Content(drawing, frame = stop?.let { s -> JourneyMap.Bounds(s.latitude - 0.003, s.longitude - 0.005, s.latitude + 0.003, s.longitude + 0.005) } ?: drawing?.bounds)
+        MapScene.Content(drawing, frame = stop?.let { s -> JourneyMap.Bounds(s.latitude - 0.003, s.longitude - 0.005, s.latitude + 0.003, s.longitude + 0.005) } ?: drawing?.bounds,
+            busWatch = leg?.let { BusWatch.fromLeg(it, extraLines = otherBuses) })
     }
     SceneEffect(key, content)
     val title = stringResource(R.string.board_title)
