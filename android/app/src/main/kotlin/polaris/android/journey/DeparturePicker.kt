@@ -144,8 +144,8 @@ internal fun DeparturePicker(
     BoxWithConstraints(modifier.fillMaxWidth()) {
         val more = if (onAll == null) 0f else ALL * maxOf(1f, fontScale)
         val choices = DepartureChoices.make(board, ride, ready, now, differences, pickerRoom(maxWidth.value, fontScale, more)).choices
-        val named = choices.names(ride, isShared)
-        val height = pickerHeight(named != null, fontScale).dp
+        val isNamed = choices.saysLines(isShared)
+        val height = pickerHeight(isNamed, fontScale).dp
         if (choices.isEmpty()) return@BoxWithConstraints NoneLeft(Modifier.height(height), more.dp, board.at(ride), onAll)
         val cells = choices.size + if (onAll == null) 0 else 1
         val corners = MaterialTheme.shapes.medium
@@ -154,7 +154,7 @@ internal fun DeparturePicker(
         ) {
             choices.forEachIndexed { index, choice ->
                 val state = choice.state(now)
-                val line = named?.let { choice.line ?: it }
+                val line = choice.lineSaid(ride, isNamed)
                 val spoken = spokenChoice(choice, state, line)
                 val pick = { onPick(choice.departure) }
                 SegmentedButton(
@@ -219,8 +219,8 @@ private fun NoneLeft(modifier: Modifier, more: Dp, at: String, onAll: (() -> Uni
     }
 }
 
-/** The ride's own line, to be said of each departure where more than one line's would do ([isShared]) or are on show; null where all are the same. */
-private fun List<DepartureChoices.Choice>.names(ride: Leg, isShared: Boolean): String? = if (isNotEmpty() && (isShared || any { it.line != null })) ride.line.orEmpty() else null
+/** Each departure says its line: more than one line's would do ([isShared]), or are on show. */
+private fun List<DepartureChoices.Choice>.saysLines(isShared: Boolean): Boolean = isNotEmpty() && (isShared || any { it.line != null })
 
 /** One departure: its [line] where the ride has more than one, its time, and what it means for you. */
 @Composable
@@ -255,11 +255,11 @@ private fun PickerRows(
 ) {
     val c = polaris
     val choices = DepartureChoices.make(board, ride, ready, now, differences, room = 4).choices
-    val named = choices.names(ride, isShared)
+    val isNamed = choices.saysLines(isShared)
     val take = stringResource(R.string.picker_take)
     Column(modifier.fillMaxWidth().selectableGroup()) {
         choices.forEach { choice ->
-            val line = named?.let { choice.line ?: it }
+            val line = choice.lineSaid(ride, isNamed)
             val state = choice.state(now)
             val spoken = spokenChoice(choice, state, line)
             HorizontalDivider(color = c.hairline)

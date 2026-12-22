@@ -857,9 +857,10 @@ private fun RouteSummary(option: RouteOption, isBest: Boolean, reference: Instan
         if (gone != null) Text(gone, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, color = c.ink)
         else boarding?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = c.inkSoft, maxLines = lineLimit(2), overflow = TextOverflow.Ellipsis) }
         otherStops?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = c.inkSoft) }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp), itemVerticalAlignment = Alignment.CenterVertically) {
+        // On one line where both fit; if not the sources go to a line of their own, together, and the facts keep theirs.
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp), itemVerticalAlignment = Alignment.CenterVertically) {
             Text(details, style = MaterialTheme.typography.bodySmall, color = c.inkSoft)
-            option.providers.forEach { SourceBadge(it) }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) { option.providers.forEach { SourceBadge(it) } }
         }
         if (later.isNotEmpty()) {
             Text(
