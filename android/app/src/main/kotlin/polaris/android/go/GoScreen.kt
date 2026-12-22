@@ -400,7 +400,7 @@ private fun Banner(key: NavKey, trip: LiveTrip, words: GoWords, now: Instant) {
                 Text(primary, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 3, overflow = TextOverflow.Ellipsis)
                 Text(secondary, style = MaterialTheme.typography.titleSmall, color = Color.White)
                 if (trip.isWaiting && then != null) {
-                    // A bus to get on now comes before a faster way, which the sheet still offers.
+                    // A bus to get on now comes before a faster way, which the sheet offers if it's faster still.
                     Text(then, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = Color.White)
                 } else if (offer != null) {
                     // A faster way takes the last line, in gold.

@@ -1905,9 +1905,12 @@ final class LiveTrip {
         return Replan.message(status, timeline: timeline, checked: checked)
     }
 
-    /// The offer on screen, in words.
+    /// The offer on screen, in words. Not while a bus coming to your stop does as well by the last
+    /// ride there is: that's the way to go, and let go, the offer is back.
     var offerMessage: Replan.Message? {
         guard case .offer(let offer, let reason) = replan else { return nil }
+        if let bus = soonerBus, !journey.legs.dropFirst(legIndex + 1).contains(where: \.mode.isTransit),
+           eta.addingTimeInterval(TimeInterval(-60 * bus.sooner)) <= offer.journey.arrival.addingTimeInterval(60) { return nil }
         return Replan.message(offer, reason: reason, timeline: timeline)
     }
 

@@ -440,8 +440,9 @@ class LiveTrip(
      * At the stop, a bus that comes before the one Go counts down to and gets there sooner: another
      * line's, or an earlier one of yours you were too far off for when yours was picked (not by you:
      * then you know). A word, not a switch: letting it go isn't missing yours. One of yours only when
-     * it's seen coming, as the timetable's may be the bus you're for. Only with a fix there, as the
-     * clock alone can put you at a stop you're still walking to; the last one will do, however old.
+     * it's seen coming, as the timetable's may be the bus you're for, and not for a minute: two that
+     * run together are as good as each other. Only with a fix there, as the clock alone can put you at
+     * a stop you're still walking to; the last one will do, however old.
      */
     val soonerBus: Sooner?
         get() {
@@ -452,8 +453,8 @@ class LiveTrip(
             if (fix.coordinate.distance(start) >= TripProgress.atStartDistance(leg)) return null
             val board = board(leg) ?: return null
             val bus = board.earlierThanPlanned(now) ?: return null
-            if (otherLine(bus) == null && (!bus.isRealtime || picks[leg.id]?.byYou == true)) return null
             val gain = board.arrivalDifference(bus)?.takeIf { it < -30 } ?: return null
+            if (otherLine(bus) == null && (!bus.isRealtime || picks[leg.id]?.byYou == true || gain > -90)) return null
             if (bus.otherStop(leg) != null && now.plusSeconds(fix.coordinate.distance(bus.stopCoordinate) / Connection.walkingSpeed) >= bus.expected) return null
             return Sooner(bus, Math.round(-gain / 60).toInt())
         }
@@ -1493,9 +1494,19 @@ class LiveTrip(
             return Replan.message(status, timeline, checked)
         }
 
-    /** The offer on screen, as facts. */
+    /**
+     * The offer on screen, as facts. Not while a bus coming to your stop does as well by the last ride
+     * there is: that's the way to go, and let go, the offer is back.
+     */
     val offerMessage: ReplanMessage.Faster?
-        get() = (replan as? ReplanState.Offered)?.let { Replan.message(it.offer, it.reason, timeline) }
+        get() {
+            val offered = replan as? ReplanState.Offered ?: return null
+            val bus = soonerBus
+            if (bus != null && journey.legs.drop(legIndex + 1).none { it.mode.isTransit } &&
+                eta.plusSeconds(-60.0 * bus.minutes) <= offered.offer.journey.arrival.plusSeconds(60.0)
+            ) return null
+            return Replan.message(offered.offer, offered.reason, timeline)
+        }
 
     val offer: Replan.Offer? get() = (replan as? ReplanState.Offered)?.offer
 

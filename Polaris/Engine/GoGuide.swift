@@ -319,7 +319,8 @@ extension LiveTrip {
     /// At the stop, a bus that comes before the one Go counts down to and gets there sooner, with how
     /// many minutes sooner: another line's, or an earlier one of yours you were too far off for when
     /// yours was picked (not by you: then you know). A word, not a switch: letting it go isn't missing
-    /// yours. One of yours only when it's seen coming, as the timetable's may be the bus you're for.
+    /// yours. One of yours only when it's seen coming, as the timetable's may be the bus you're for,
+    /// and not for a minute: two that run together are as good as each other.
     /// Only with a fix there, as the clock alone can put you at a stop you're still walking to. The
     /// last one will do, however old: standing still sends no more, and walking off does.
     var soonerBus: (bus: Departure, sooner: Int)? {
@@ -328,8 +329,8 @@ extension LiveTrip {
               fix.at >= (log.ended[legIndex - 1] ?? log.began).addingTimeInterval(-30),
               fix.coordinate.distance(to: start) < TripProgress.atStartDistance(for: leg),
               let board = board(for: leg), let bus = board.earlierThanPlanned(after: now),
-              otherLine(bus) != nil || (bus.isRealtime && picks[leg.id]?.byYou != true),
-              let gain = board.arrivalDifference(bus), gain < -30 else { return nil }
+              let gain = board.arrivalDifference(bus), gain < -30,
+              otherLine(bus) != nil || (bus.isRealtime && picks[leg.id]?.byYou != true && gain <= -90) else { return nil }
         if isElsewhere(bus) {
             let walk = fix.coordinate.distance(to: bus.stopCoordinate) / Connection.walkingSpeed
             guard now.addingTimeInterval(walk) < bus.expected else { return nil }

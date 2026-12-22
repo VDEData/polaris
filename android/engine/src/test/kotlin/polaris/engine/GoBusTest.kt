@@ -113,9 +113,41 @@ class GoBusTest {
         assertNull(sooner(bus("tfl-Z", "205", 360, runs = 1200)))
         assertNull(sooner(bus("tfl-Z", "205", 360), place = Go.a))
         assertNull(sooner(bus("tfl-Z", "205", 360), place = null))
+        assertNull(sooner(bus("tfl-W", "25", 720)), "two running together are as good as each other")
         val across = Go.south(Go.b, 145.0)
         assertNull(sooner(bus("tfl-Z", "205", 390, from = across)))
         assertEquals("tfl-Z", sooner(bus("tfl-Z", "205", 420, from = across))?.bus?.id)
+    }
+
+    /** A faster way is held back while the bus coming to your stop does as well, and back once it's let go. */
+    @Test fun aFasterWayWaitsWhileTheNextBusDoesAsWell() = runTest {
+        fun at(seconds: Int) = Go.t0.plusSeconds(seconds.toLong())
+        for ((arrives, isShown) in listOf(1230 to false, 900 to true)) {
+            val way = Journey(departure = at(300), arrival = at(arrives), legs = listOf(
+                Leg(mode = LegMode.tube, line = "Northern", fromName = "B", toName = "C", departure = at(360), arrival = at(arrives - 300), path = listOf(Go.b, Go.c)),
+                Leg(mode = LegMode.walk, fromName = "C", toName = "D", departure = at(arrives - 300), arrival = at(arrives), path = listOf(Go.c, Go.d)),
+            ), sources = listOf(SourceTag(ProviderID.tfl, "Fastest")))
+            fun bus(id: String, seconds: Int) = Departure(
+                id = id, line = "25", mode = LegMode.bus, lineColor = null, headsign = "Ilford", stopName = "B", stopCoordinate = Go.b,
+                scheduled = at(seconds), expected = at(seconds), isRealtime = true, isCancelled = false, arrivalThere = at(seconds + 600),
+            )
+            val planned = Go.busJourney()
+            val leg = planned.legs[1]
+            val yours = bus("tfl-X", 780)
+            val drive = Drive(this, planned, at(240), mapOf(leg.id to DepartureBoard("B", listOf(bus("tfl-W", 330), yours), "tfl-X")), Go.b,
+                Planner(listOf(way)).search, picks = mapOf(leg.id to DeparturePick(yours)))
+            drive.see(at(240), Go.b)
+            drive.refresh()
+            drive.trip.findFaster()
+            testScheduler.advanceUntilIdle()
+            assertNotNull(drive.trip.offer)
+            assertEquals(isShown, drive.trip.offerMessage != null)
+            drive.boards[leg.id] = DepartureBoard("B", listOf(yours), "tfl-X")
+            drive.see(at(350), Go.b)
+            drive.refresh()
+            assertNull(drive.trip.soonerBus)
+            assertTrue(drive.trip.offer == null || drive.trip.offerMessage != null)
+        }
     }
 
     @Test fun goStartsWithThePagesBus() = runTest {

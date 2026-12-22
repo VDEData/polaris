@@ -483,6 +483,35 @@ struct GoBusTests {
         #expect(chosen.trip.phase == .waiting && chosen.trip.banner.then == nil)
     }
 
+    /// Two 25s running together: the first isn't news.
+    @Test func anEarlierOneOfYoursAMinuteAheadIsnt() {
+        let (drive, _) = Self.drive(Self.board([Self.bus("tfl-W", at: 720), Self.bus("tfl-X", at: 780)], planned: "tfl-X"))
+        #expect(drive.trip.phase == .waiting && drive.trip.banner.then == nil)
+    }
+
+    /// A faster way is held back while the bus coming to your stop does as well, and back once it's let go.
+    @Test func aFasterWayWaitsWhileTheNextBusDoesAsWell() async {
+        for (arrives, isShown) in [(1230.0, false), (900.0, true)] {
+            let way = Journey(departure: Self.after(300), arrival: Self.after(arrives), legs: [
+                Leg(mode: .tube, line: "Northern", fromName: "B", toName: "C", departure: Self.after(360), arrival: Self.after(arrives - 300), path: [T.b, T.c]),
+                Leg(mode: .walk, fromName: "C", toName: "D", departure: Self.after(arrives - 300), arrival: Self.after(arrives), path: [T.c, T.d]),
+            ], sources: [SourceTag(provider: .tfl, variant: "Fastest")])
+            let planner = ReplanTests.Planner([way])
+            let journey = T.busJourney(startingAt: T.t0), ride = journey.legs[1].id, yours = Self.bus("tfl-X", at: 780)
+            let drive = T.Drive(journey, at: Self.after(240), boards: [ride: Self.board([Self.bus("tfl-W", at: 330), yours], planned: "tfl-X")], fix: T.b,
+                                search: planner.search, picks: [ride: DeparturePick(yours)])
+            Self.tick(drive, 240, at: T.b)
+            drive.trip.findFaster()
+            await drive.trip.replanTask?.value
+            #expect(drive.trip.offer != nil)
+            #expect((drive.trip.offerMessage != nil) == isShown)
+            drive.boards[ride] = Self.board([yours], planned: "tfl-X")
+            Self.tick(drive, 350, at: T.b)
+            #expect(drive.trip.offer == nil || drive.trip.offerMessage != nil)
+            #expect(drive.trip.banner.then == nil)
+        }
+    }
+
     /// Nothing is said on the walk, by the clock with no fix, or for a bus that gets there no sooner.
     @Test func aSoonerBusIsSaidOnlyWhereYouCanTakeIt() {
         let sooner = Self.bus("tfl-Z", "205", at: 330), yours = Self.bus("tfl-X", at: 540)

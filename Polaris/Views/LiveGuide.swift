@@ -36,8 +36,8 @@ struct GuidanceBanner: View {
                     // lines that takes beside the cover's clock.
                     .lineLimit(typeSize.isAccessibilitySize ? nil : router.isNarrow ? 3 : 2)
                 if trip.phase == .waiting, let sooner = banner.then {
-                    // A bus to get on now comes before a faster way, which the sheet still offers.
-                    Text(sooner).font(.subheadline.weight(.semibold)).lineLimit(typeSize.isAccessibilitySize ? 3 : 2)
+                    // A bus to get on now comes before a faster way, which the sheet offers if it's faster still.
+                    Text(GoWords.keepingUnits(sooner)).font(.subheadline.weight(.semibold)).lineLimit(typeSize.isAccessibilitySize ? 3 : 2)
                 } else if let offer = trip.offerMessage {
                     // A faster way takes the last line, in blue: the whole line where it fits, the
                     // gain and the time where the banner is narrow (beside the cover's clock).
@@ -164,7 +164,7 @@ struct LiveGuide: View {
             // the card follows it.
             if stepLeads { stepButton }
 
-            if !cardIsUrgent, trip.offer == nil, let card {
+            if !cardIsUrgent, trip.offerMessage == nil, let card {
                 GoCardView(card: card, onBoarded: { trip.take(.boarded($0)) }, onMissed: trip.missedIt,
                            onGotOff: { trip.take(.gotOff($0)) }, onFindWay: trip.findFasterFromHere,
                            onOpenSettings: openAppSettings)
