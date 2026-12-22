@@ -17,7 +17,10 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
-/** What live bus tracking is watching for a single line (Journey, Line screen, or Go). */
+/**
+ * What live bus tracking is watching for a ride (Journey, Line screen, or Go): the planned line,
+ * and the other buses that would do just as well.
+ */
 data class BusWatch(
     val lineID: String,
     val lineName: String,
@@ -27,9 +30,32 @@ data class BusWatch(
     val boardingName: String? = null,
     val plannedDeparture: Instant? = null,
     val isGoMode: Boolean = false,
+    /** At most [Leg.MAX_ALTERNATIVES], always in the same order, so a departure board listed another way is the same watch. */
+    val alternatives: List<WatchedLine> = emptyList(),
 ) {
+    /** One line to look out for, with its own stops when it leaves from one nearby. */
+    data class WatchedLine(
+        val lineID: String,
+        val lineName: String,
+        val lineColor: RGB? = null,
+        val directionHint: String? = null,
+        val boarding: Coordinate? = null,
+        val alighting: Coordinate? = null,
+    )
+
+    /** The planned line, then the others. */
+    val allLines: List<WatchedLine>
+        get() = listOf(WatchedLine(lineID, lineName, null, directionHint, boarding, alighting)) + alternatives
+
+    val isMultiLine: Boolean get() = alternatives.isNotEmpty()
+
+    /** Whether [other] is the same ride, even if one of them knows more lines that would do. */
+    fun samePrimary(other: BusWatch): Boolean =
+        lineID == other.lineID && boarding == other.boarding && alighting == other.alighting
+
     companion object {
-        fun fromLeg(leg: Leg, isGoMode: Boolean = false): BusWatch? {
+        /** [extraLines] are other buses known from elsewhere, such as the stop's departure board. */
+        fun fromLeg(leg: Leg, isGoMode: Boolean = false, extraLines: List<Leg.AlternativeLine> = emptyList()): BusWatch? {
             if (leg.mode != LegMode.bus) return null
             val rawLine = leg.line?.trim()?.takeIf { it.isNotEmpty() } ?: return null
             val id = TfLBuses.lineID(rawLine) ?: return null
@@ -44,6 +70,18 @@ data class BusWatch(
                 boardingName = leg.fromName.takeIf { it.isNotBlank() },
                 plannedDeparture = leg.departure,
                 isGoMode = isGoMode,
+                alternatives = (leg.alternativeLines + extraLines).mapNotNull { other ->
+                    val otherID = TfLBuses.lineID(other.line)?.takeIf { it != id } ?: return@mapNotNull null
+                    WatchedLine(
+                        lineID = otherID,
+                        lineName = other.line.trim(),
+                        lineColor = other.lineColor,
+                        directionHint = other.headsign,
+                        boarding = other.start ?: start,
+                        alighting = other.end ?: leg.end,
+                    )
+                }.distinctBy { it.lineID }.take(Leg.MAX_ALTERNATIVES)
+                    .sortedWith { a, b -> TfLBusStops.naturalLineComparator.compare(a.lineName, b.lineName) },
             )
         }
 

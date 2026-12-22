@@ -1,0 +1,137 @@
+package polaris.engine
+
+import java.time.Instant
+
+/**
+ * What TfL last said about the buses for one ride: the planned line and the others that would do.
+ * It never changes; ask it about a moment, and check [isFresh] before trusting the minutes.
+ */
+data class BusSnapshot(
+    val watch: BusWatch,
+    /** The lines found on TfL's routes so far, the planned one first. */
+    val lines: List<Line>,
+    /** TfL's last answer, every line together. */
+    val predictions: List<TfLBuses.Prediction>,
+    /** When TfL last answered: the oldest of the lines' answers when they came apart. */
+    val updatedAt: Instant,
+    /** Calls behind each bus, left out of the last answer: only for placing it on the road. */
+    val passed: List<TfLBuses.Prediction> = emptyList(),
+) {
+    /** A watched line on TfL's route for it, from the stop you get on at to the one you get off at. */
+    data class Line(
+        val line: BusWatch.WatchedLine,
+        val route: TfLBuses.Route,
+        /** Null when none of the route's stops is the ride's. */
+        val stopIndex: Int?,
+        val endIndex: Int?,
+        /** When TfL last answered about this line, if not with the rest. */
+        val answeredAt: Instant? = null,
+    ) {
+        val stop: TfLBuses.Route.Stop? get() = stopIndex?.let(route.stops::getOrNull)
+    }
+
+    /** A bus still to reach the ride's stop. */
+    data class Approach(
+        val vehicleID: String,
+        val lineID: String,
+        val lineName: String,
+        val destination: String,
+        /** When it's due at [stop]. */
+        val due: Instant,
+        /** 1 when your stop is its next, 0 when it's due there now. */
+        val stopsAway: Int,
+        /** The stop it's coming up to. */
+        val nextStopName: String,
+        val stop: TfLBuses.Route.Stop,
+        /** When it's due where you get off, once TfL looks that far ahead. */
+        val arrival: Instant?,
+    )
+
+    /** Whether TfL answered recently enough at [at] to go by. */
+    fun isFresh(at: Instant): Boolean = (at since updatedAt) <= FRESH_SECONDS
+
+    /** The buses still to reach your stop, on any of the lines, soonest first. */
+    fun approaching(at: Instant): List<Approach> =
+        lines.flatMap { approaching(it, at) }.sortedBy { it.due }.distinctBy { it.vehicleID }
+
+    private fun approaching(line: Line, at: Instant): List<Approach> {
+        val stopIndex = line.stopIndex ?: return emptyList()
+        val stop = line.stop ?: return emptyList()
+        val answered = line.answeredAt ?: updatedAt
+        return line.route.own(predictions).groupBy { it.vehicleID }.mapNotNull { (vehicle, times) ->
+            val calls = times.mapNotNull { time -> line.route.indexOf(time.stopID)?.let { it to time.expected } }.sortedBy { it.first }
+            val due = calls.firstOrNull { it.first == stopIndex }?.second ?: return@mapNotNull null
+            val dueNow = due <= at
+            // TfL leaves a bus out once it has gone, so one that was still to come is late, not gone,
+            // until a newer answer says so. Only for a while: nothing newer may be coming.
+            if (dueNow && (due <= answered || (at since due) > DUE_NOW_SECONDS)) return@mapNotNull null
+            if (finishesShort(calls, stopIndex, line.endIndex, answered)) return@mapNotNull null
+            val next = if (dueNow) stopIndex else calls.first { it.second > at }.first
+            Approach(
+                vehicleID = vehicle,
+                lineID = line.line.lineID,
+                lineName = line.line.lineName,
+                destination = times.first().destination,
+                due = due,
+                stopsAway = if (dueNow) 0 else stopIndex - next + 1,
+                nextStopName = line.route.stops[next].name,
+                stop = stop,
+                arrival = line.endIndex?.let { end -> calls.firstOrNull { it.first == end }?.second },
+            )
+        }
+    }
+
+    /**
+     * Whether a bus turns back before your stop off: it has times past your stop, none as far as
+     * yours, and they stop well inside the half hour TfL looks ahead. Where it says it's going
+     * doesn't settle it: "City Thameslink" is on the front of a bus that goes on beyond it.
+     */
+    private fun finishesShort(calls: List<Pair<Int, Instant>>, stopIndex: Int, endIndex: Int?, answered: Instant): Boolean {
+        if (endIndex == null) return false
+        val beyond = calls.filter { it.first > stopIndex }
+        val last = beyond.maxOfOrNull { it.second } ?: return false
+        return beyond.none { it.first >= endIndex } && (last since answered) < SURELY_LISTED_SECONDS
+    }
+
+    /**
+     * The same buses as departures for [ride]. TfL gives one time, so each is scheduled when it's
+     * expected; one with no time yet where you get off is given as long as another of its line takes.
+     */
+    fun departures(ride: Leg, at: Instant): List<Departure> {
+        val coming = approaching(at)
+        val rideTimes = coming.mapNotNull { bus -> bus.arrival?.let { bus.lineID to (it since bus.due) } }.asReversed().toMap()
+        val colors = lines.associate { it.line.lineID to it.line.lineColor }
+        return coming.map { bus ->
+            Departure(
+                id = "tfl-${bus.vehicleID}",
+                line = bus.lineName,
+                mode = LegMode.bus,
+                lineColor = colors[bus.lineID] ?: ride.lineColor,
+                headsign = bus.destination,
+                stopName = bus.stop.name,
+                stopCoordinate = bus.stop.coordinate,
+                scheduled = bus.due,
+                expected = bus.due,
+                isRealtime = true,
+                isCancelled = false,
+                platform = bus.stop.letter,
+                arrivalThere = bus.arrival ?: bus.due.plusSeconds(rideTimes[bus.lineID] ?: ride.duration),
+            )
+        }
+    }
+
+    /** Where [line]'s buses are on its road, for the map. */
+    fun buses(line: Line, at: Instant): List<TfLBuses.Bus> =
+        TfLBuses.buses(line.route, predictions + passed, at, observedAt = line.answeredAt ?: updatedAt)
+
+    companion object {
+        /** TfL's times are good for this long after it gave them. */
+        const val FRESH_SECONDS = 120.0
+
+        /** How long a bus that was still to come stays "due now" past its time: as long as a trip waits before calling one gone. */
+        const val DUE_NOW_SECONDS = 60.0
+
+        /** TfL lists a bus's stops half an hour ahead; times that end sooner than this end because the bus does. */
+        const val SURELY_LISTED_SECONDS = 20 * 60.0
+    }
+}

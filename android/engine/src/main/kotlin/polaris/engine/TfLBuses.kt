@@ -32,7 +32,18 @@ object TfLBuses {
             val coordinate: Coordinate,
         )
 
-        fun indexOf(stopID: String): Int? = stops.indexOfFirst { it.id == stopID }.takeIf { it >= 0 }
+        /** Each stop's place in order, a stop called at twice by its first. */
+        private val places: Map<String, Int> by lazy {
+            buildMap { stops.forEachIndexed { index, stop -> putIfAbsent(stop.id, index) } }
+        }
+
+        fun indexOf(stopID: String): Int? = places[stopID]
+
+        /** TfL's [times] that are for this route: the same line, going this way, at one of its stops. */
+        fun own(times: List<Prediction>): List<Prediction> {
+            val id = lineID(lineID) ?: lineID.lowercase()
+            return times.filter { it.direction == direction && (it.lineID.isEmpty() || it.lineID == id) && it.stopID in places }
+        }
 
         fun nearestStop(point: Coordinate, within: Double = 120.0, after: Int = -1): Pair<Int, Double>? =
             stops.indices
@@ -60,12 +71,29 @@ object TfLBuses {
         /** The stretch of road leading into [stopIndex] (up to [stopsBack] stops behind it). */
         fun approachPath(stopIndex: Int, stopsBack: Int = 8): List<Coordinate> {
             if (stopIndex !in stops.indices || stopIndex <= 0) return emptyList()
-            val startStop = max(0, stopIndex - stopsBack)
+            return road(max(0, stopIndex - stopsBack), stopIndex)
+        }
+
+        /** The road from the stop you get on at to the one you get off at (the end of the route when that isn't known). */
+        fun legPath(stopIndex: Int, endIndex: Int?): List<Coordinate> {
+            val last = min(endIndex ?: stops.lastIndex, stops.lastIndex)
+            if (stopIndex !in stops.indices || last <= stopIndex) return emptyList()
+            return road(stopIndex, last)
+        }
+
+        /** Where to look for your bus and where it takes you: the road into [stopIndex] and on to [endIndex], in one piece. */
+        fun ridePath(stopIndex: Int, endIndex: Int?, stopsBack: Int): List<Coordinate> {
+            val last = min(endIndex ?: stopIndex, stops.lastIndex)
+            val first = max(0, stopIndex - stopsBack)
+            return if (stopIndex !in stops.indices || last <= first) emptyList() else road(first, last)
+        }
+
+        private fun road(from: Int, to: Int): List<Coordinate> {
             val along = stopAlong
-            if (along != null && startStop in along.indices && stopIndex in along.indices && along[stopIndex] > along[startStop]) {
-                return BusGeometry.slice(path, along[startStop], along[stopIndex])
+            if (along != null && from in along.indices && to in along.indices && along[to] > along[from]) {
+                return BusGeometry.slice(path, along[from], along[to])
             }
-            return stops.subList(startStop, stopIndex + 1).map { it.coordinate }
+            return stops.subList(from, to + 1).map { it.coordinate }
         }
     }
 
@@ -99,8 +127,11 @@ object TfLBuses {
     fun routeRequest(lineID: String, direction: String, appKey: String?): HttpRequest =
         request("Line/$lineID/Route/Sequence/$direction", appKey)
 
-    fun arrivalsRequest(lineID: String, appKey: String?): HttpRequest =
-        request("Line/$lineID/Arrivals", appKey)
+    fun arrivalsRequest(lineID: String, appKey: String?): HttpRequest = arrivalsRequest(listOf(lineID), appKey)
+
+    /** Every bus on several lines in one request, so following five costs TfL no more than one. */
+    fun arrivalsRequest(lineIDs: List<String>, appKey: String?): HttpRequest =
+        request("Line/${lineIDs.map { it.trim().lowercase() }.filter { it.isNotEmpty() }.distinct().joinToString(",")}/Arrivals", appKey)
 
     private fun request(path: String, appKey: String?): HttpRequest {
         val items = if (!appKey.isNullOrEmpty()) listOf("app_key" to appKey) else emptyList()
@@ -150,18 +181,34 @@ object TfLBuses {
             )
         }
 
+    /** How long a time that has passed is kept: long enough for the slowest hop between two stops. */
+    const val PASSED_KEPT_SECONDS = 300.0
+
+    /**
+     * The times in [before] that are behind the bus by [at], when TfL's new answer [fresh] came.
+     * TfL drops a stop the moment a bus leaves it; kept, the bus moves on from the stop it just
+     * left instead of being guessed at again from the one ahead, which shows as a stall then a lurch.
+     * A stop the answer skips while listing later ones for the same bus was left early: it counts
+     * as left when the answer came.
+     */
+    fun passed(before: List<Prediction>, fresh: List<Prediction>, at: Instant): List<Prediction> {
+        val listed = fresh.mapTo(HashSet()) { it.vehicleID to it.stopID }
+        val nextCall = fresh.groupBy { it.vehicleID }.mapValues { (_, calls) -> calls.minOf { it.expected } }
+        return before.mapNotNull { call ->
+            when {
+                (call.vehicleID to call.stopID) in listed -> null
+                call.expected <= at -> call.takeIf { (at since it.expected) <= PASSED_KEPT_SECONDS }
+                nextCall[call.vehicleID]?.let { call.expected < it } == true -> call.copy(expected = at)
+                else -> null
+            }
+        }
+    }
+
     fun buses(route: Route, predictions: List<Prediction>, at: Instant, observedAt: Instant? = null): List<Bus> {
-        val index = mutableMapOf<String, Int>()
-        route.stops.forEachIndexed { idx, s -> index.putIfAbsent(s.id, idx) }
-        val routeLineID = lineID(route.lineID) ?: route.lineID.lowercase()
-        val byVehicle = predictions.filter {
-            it.direction == route.direction &&
-                (it.lineID.isEmpty() || it.lineID == routeLineID) &&
-                index.containsKey(it.stopID)
-        }.groupBy { it.vehicleID }
+        val byVehicle = route.own(predictions).groupBy { it.vehicleID }
 
         return byVehicle.mapNotNull { (vehicle, preds) ->
-            val calls = preds.map { (index[it.stopID]!!) to it.expected }.sortedBy { it.first }
+            val calls = preds.mapNotNull { p -> route.indexOf(p.stopID)?.let { it to p.expected } }.sortedBy { it.first }
             val nextCall = calls.indexOfFirst { it.second > at }.takeIf { it >= 0 } ?: return@mapNotNull null
             val next = calls[nextCall]
             val from: Int
