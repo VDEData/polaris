@@ -290,6 +290,18 @@ class LiveTripTest {
         assertEquals(50.0, end.second)
     }
 
+    /** With no turns to name, the sign and the sheet say the same walk, whatever length its source gave it. */
+    @Test fun theRestOfTheWalkIsOneFigure() = runTest {
+        val plan = Go.journey()
+        val longer = plan.copy(legs = plan.legs.mapIndexed { i, leg -> if (i == 0) leg.copy(distanceMeters = 420.0) else leg })
+        val drive = Drive(this, longer, Go.t0, emptyMap(), fix = Go.a)
+        drive.start()
+        drive.see(Go.t0.plusSeconds(60), Coordinate((Go.a.latitude * 2 + Go.b.latitude) / 3, (Go.a.longitude * 2 + Go.b.longitude) / 3))
+        val left = assertNotNull(drive.trip.remainingWalk)
+        assertTrue(left > 50 && left < PathProgress.length(longer.legs[0].path), "$left")
+        assertEquals(left, drive.trip.guidance?.second)
+    }
+
     @Test fun connectionVerdicts() {
         val now = t0
         // 270 m at 1.35 m/s is 200 s, plus 90 s to the platform.

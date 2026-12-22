@@ -533,7 +533,10 @@ class LiveTrip(
         get() {
             val walk = walk ?: return null
             if (leg.mode.isTransit) return null
-            return walk.guidance(walkProgress?.distanceAlong ?: 0.0)
+            val next = walk.guidance(walkProgress?.distanceAlong ?: 0.0)
+            // With no turn left it's the rest of the walk, and there's one figure for that: a source's
+            // own length for the walk isn't always its path's.
+            return if (next.first == null) next.copy(second = remainingWalk ?: next.second) else next
         }
 
     val remainingWalk: Double?
