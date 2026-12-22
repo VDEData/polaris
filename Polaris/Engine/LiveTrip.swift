@@ -550,7 +550,24 @@ final class LiveTrip {
             shown.lineColor = service.lineColor ?? LineColors.color(line: service.line, mode: service.mode)
             if !service.headsign.isEmpty { shown.headsign = service.headsign }
         }
+        // An acceptable bus can leave from another stop close by. Told apart by how far off it is,
+        // as two sources spell one stop's name two ways.
+        if shown.mode == .bus, !service.stopName.isEmpty, let start = shown.start,
+           service.stopCoordinate.distance(to: start) > Self.otherStopDistance {
+            shown.fromName = service.stopName
+        }
         return shown
+    }
+
+    /// A bus leaving from further than this from the plan's stop leaves from another one.
+    static let otherStopDistance: Double = 40
+
+    /// The bus to pick out on the map: the one you're on, else the one the banner counts down to.
+    var markedBusID: String? {
+        if boarded { return yourBus?.id }
+        guard let ride = upcomingRide, let id = timeline.steps[safe: ride]?.service?.id,
+              id.hasPrefix(Self.liveBusPrefix) else { return nil }
+        return String(id.dropFirst(Self.liveBusPrefix.count))
     }
 
     /// When the ride you're on gets you there: from the departure you got on (your
@@ -562,7 +579,12 @@ final class LiveTrip {
 
     /// What missing that ride does to your arrival, through every later change.
     var ifMissed: IfMissed? {
-        upcomingRide.flatMap { IfMissed.make(timeline.journey, ride: $0) { board(for: $0) } }
+        guard var missed = upcomingRide.flatMap({ IfMissed.make(timeline.journey, ride: $0) { board(for: $0) } }) else { return nil }
+        // The change is timed by the service the timeline has you on, so it goes by that one's name.
+        if let change = missed.connection, let index = journey.legs.firstIndex(where: { $0.id == change.id }) {
+            missed.connection?.line = activeLeg(at: index).line
+        }
+        return missed
     }
 
     var guidance: (instruction: String?, distance: Double)? {
@@ -717,7 +739,8 @@ final class LiveTrip {
         switch step {
         case .boarded(let ride):
             guard let index = journey.legs.firstIndex(where: { $0.id == ride.id }) else { return }
-            captureUndo("On \(GoWords.service(ride))")
+            let shown = activeLeg(at: index)
+            captureUndo("On \(GoWords.service(shown))")
             let left = gone?.leg == index ? gone : nil
             let asked = left != nil && !missedRide, said = left != nil && saidMissed
             noteLiveBuses()
@@ -727,19 +750,21 @@ final class LiveTrip {
                 recordBoarding(index, at: left.departure, on: left.service)
             } else if let left, said {
                 // Not the one you said you missed.
-                recordBoarding(index, notBefore: left.departure.addingTimeInterval(TripTimeline.catchGrace))
+                recordBoarding(index, notBefore: left.departure.addingTimeInterval(TripTimeline.catchGrace), line: shown.line)
             } else {
                 // Seen at the stop after it left (or nothing has): the one nearest the tap, which
                 // may be that one, held at the platform.
-                recordBoarding(index)
+                recordBoarding(index, line: shown.line)
             }
+            // The one it turned out to be, which may be another line's that had just left.
+            undoSnapshot?.label = "On \(GoWords.service(activeLeg(at: index)))"
             // Prefer matching the bus we were waiting for if we just tapped onto it.
             if leg.mode == .bus, let bus = yourBus {
                 yourBusID = bus.id
                 captureAlternativeBus(lineName: bus.lineName, destination: bus.destination)
             }
         case .gotOff(let ride):
-            captureUndo("Got off \(GoWords.service(ride))")
+            captureUndo("Got off \(GoWords.service(journey.legs.firstIndex { $0.id == ride.id }.map(activeLeg(at:)) ?? ride))")
             guard legIndex + 1 < journey.legs.count else {
                 arrive()
                 return
@@ -1100,7 +1125,7 @@ final class LiveTrip {
         guard !arrived, !abandoned, journey.legs.indices.contains(index), index != legIndex else { return }
         now = clock()
         let target = journey.legs[index]
-        let label = target.mode.isTransit ? "Jumped to \(GoWords.service(target))" : "Jumped to walk"
+        let label = target.mode.isTransit ? "Jumped to \(GoWords.service(activeLeg(at: index)))" : "Jumped to walk"
         captureUndo(label)
         moveTo(index)
         markActive()
@@ -1206,7 +1231,7 @@ final class LiveTrip {
                 case .alightedEarly:
                     if !suppressedEarlyAlightLegs.contains(legIndex), legIndex + 1 < journey.legs.count {
                         let exitedLeg = legIndex
-                        captureUndo("Got off \(GoWords.service(leg)) early", earlyAlightLeg: exitedLeg)
+                        captureUndo("Got off \(GoWords.service(activeLeg(at: exitedLeg))) early", earlyAlightLeg: exitedLeg)
                         moveTo(legIndex + 1, publish: false)
                         markActive()
                     }
@@ -1373,14 +1398,15 @@ final class LiveTrip {
 
     /// Stamps which departure you got on, once: at `moment`, or now (a tap). `notBefore`: none
     /// that left before then (the one you said you missed). `on`: the very departure you said you
-    /// got on, which needs no working out.
-    private func recordBoarding(_ index: Int, at moment: Date? = nil, on known: Departure? = nil, notBefore: Date? = nil) {
+    /// got on, which needs no working out. `line`: the one on the button you tapped, else the plan's.
+    private func recordBoarding(_ index: Int, at moment: Date? = nil, on known: Departure? = nil, notBefore: Date? = nil,
+                                line: String? = nil) {
         guard log.boardings[index] == nil, journey.legs.indices.contains(index) else { return }
         let at = moment ?? now
         let ride = journey.legs[index]
         let board = boardWithBusesJustLeft(for: ride)
         let departure = known.map { known in board?.departures.first { $0.id == known.id } ?? known }
-            ?? TripLog.departure(boardedAt: at, on: board, notBefore: notBefore, preferredLine: ride.line)
+            ?? TripLog.departure(boardedAt: at, on: board, notBefore: notBefore, preferredLine: line ?? ride.line)
         log.boardings[index] = TripLog.Boarding(at: at, departure: departure)
         if index == legIndex, ride.mode == .bus, let dep = departure {
             captureAlternativeBus(lineName: dep.line, destination: dep.headsign, stopName: dep.stopName, stopCoordinate: dep.stopCoordinate)
@@ -1850,8 +1876,9 @@ final class LiveTrip {
             state.countdownTo = rideDeparture
             if let gone, gone.leg == legIndex {
                 // The one you were at has left: as the card has it, missed or asking.
-                state.detail = missedRide ? "Missed the \(clock(gone.departure))" + (standing(leg).map { ", next from \($0)" } ?? "")
-                                          : "On the \(clock(gone.departure))? Open Polaris to say"
+                let left = clock(gone.departure) + (namesLine(of: gone) ? " \(lineName(of: gone))" : "")
+                state.detail = missedRide ? "Missed the \(left)" + (standing(leg).map { ", next from \($0)" } ?? "")
+                                          : "On the \(left)? Open Polaris to say"
                 state.countdownLabel = "Next"
             }
             if timeline.steps[legIndex].isEstimate { Self.noCountdown(arrival, to: &state) }
@@ -1878,7 +1905,7 @@ final class LiveTrip {
             if let ride = nextRide {
                 let active = activeLeg(at: legIndex + 1)
                 // A change inside a station says so, not "walk to" the station you're in.
-                state.title = phase == .changing ? "Change here for \(GoWords.service(active))" : "Walk to \(ride.fromName)"
+                state.title = phase == .changing ? "Change here for \(GoWords.service(active))" : "Walk to \(active.fromName)"
                 state.detail = "\(pill(active))" + (standing(ride).map { " from \($0)" } ?? " towards \(active.headsign ?? ride.toName)")
                 state.lineName = pill(active)
                 state.lineColor = active.lineColor.map(\.hex)

@@ -259,4 +259,136 @@ struct GoBusTests {
         let older = try JSONDecoder().decode(SavedTrip.self, from: JSONSerialization.data(withJSONObject: object))
         #expect(older.gone?.departure == Self.after(300))
     }
+
+    // MARK: Each time with its own number
+
+    /// The plan's 25 isn't coming, so the timeline has you on the 205: every place that gives the
+    /// 205's time says 205, and the tap logs it.
+    @Test func everyTimeHasItsOwnBusNumber() throws {
+        let (drive, journey) = Self.drive(from: 0, at: T.a, Self.board([Self.bus("tfl-Z", "205", at: 480), Self.bus("tfl-Y", at: 900)], planned: "tfl-Z"),
+                                          others: ["205"])
+        let trip = drive.trip!
+        #expect(trip.legIndex == 0)
+        #expect(trip.banner.then == "Then 205 at \(Self.after(480).clock)")
+        #expect(trip.card?.title.hasSuffix("for the \(Self.after(480).clock) 205") == true)
+        let step = try #require(trip.manualStep)
+        #expect(step == .boarded(journey.legs[1]), "the step is still the plan's ride")
+        #expect(trip.title(of: step) == "I'm on the 205")
+        // At the stop, the same.
+        Self.tick(drive, 440, at: T.b)
+        #expect(trip.banner.detail == "205 leaves towards Ilford")
+        #expect(trip.title(of: try #require(trip.manualStep)) == "I'm on the 205")
+        trip.take(.boarded(journey.legs[1]))
+        #expect(trip.undoLabel == "On the 205")
+        #expect(trip.yourDeparture?.id == "tfl-Z")
+        trip.take(.gotOff(journey.legs[1]))
+        #expect(trip.undoLabel == "Got off the 205")
+    }
+
+    /// Two buses equally near the tap: the one named on the button.
+    @Test func theTapPrefersTheLineOnTheButton() {
+        let (drive, journey) = Self.drive(Self.board([Self.bus("tfl-X", at: 350), Self.bus("tfl-Z", "205", at: 350)], planned: "tfl-Z"), others: ["205"])
+        #expect(drive.trip.title(of: .boarded(journey.legs[1])) == "I'm on the 205")
+        drive.trip.take(.boarded(journey.legs[1]))
+        #expect(drive.trip.yourDeparture?.id == "tfl-Z")
+    }
+
+    /// Undo names the bus Go took the tap to mean, when that's another line's that had just left.
+    @Test func undoNamesTheBusItLogged() {
+        let (drive, journey) = Self.drive(from: 270, Self.board([Self.bus("tfl-Z", "205", at: 280), Self.bus("tfl-X", at: 500)], planned: "tfl-X"), others: ["205"])
+        drive.boards[journey.legs[1].id] = Self.board([Self.bus("tfl-X", at: 500)], planned: "tfl-X")
+        drive.clock = Self.after(290)
+        drive.trip.take(.boarded(journey.legs[1]))
+        #expect(drive.trip.yourDeparture?.id == "tfl-Z")
+        #expect(drive.trip.undoLabel == "On the 205")
+    }
+
+    /// The 25 leaves and the 205 is next: missed (or asked about) by its own number.
+    @Test func theOneThatLeftKeepsItsOwnNumber() throws {
+        for seen in [true, false] {
+            let (drive, journey) = Self.drive(Self.board([Self.bus("tfl-X", at: 300), Self.bus("tfl-Z", "205", at: 450)], planned: "tfl-X"), others: ["205"])
+            let trip = drive.trip!
+            drive.boards[journey.legs[1].id] = Self.board([Self.bus("tfl-Z", "205", at: 450)], planned: "tfl-Z")
+            Self.tick(drive, 365, at: seen ? T.b : nil)
+            let card = try #require(trip.card)
+            let left = Self.after(300).clock, next = Self.after(450).clock
+            if seen {
+                #expect(card.title == "Missed the \(left) 25")
+                #expect(card.detail?.hasPrefix("Next is the 205 at \(next)") == true)
+                #expect(trip.activityState().detail == "Missed the \(left) 25")
+            } else {
+                #expect(card.title == "Did you get on the \(left) 25?")
+                #expect(card.detail?.hasPrefix("If not, the \(next) 205 gets you there at") == true)
+                #expect(trip.activityState().detail == "On the \(left) 25? Open Polaris to say")
+            }
+            #expect(trip.activityState().lineName == "205")
+        }
+    }
+
+    /// What you'd catch instead, and an earlier one worth hurrying for, are named when they're
+    /// another line's.
+    @Test func theNextOneIsNamedWhenItsAnotherLines() throws {
+        // 280 m to go with four minutes to the 25: about half a minute to spare.
+        let (tight, _) = Self.drive(from: 60, at: T.a, Self.board([Self.bus("tfl-X", at: 330), Self.bus("tfl-Z", "205", at: 480)], planned: "tfl-X"), others: ["205"])
+        #expect(tight.trip.card?.title.hasPrefix("Tight") == true)
+        #expect(tight.trip.card?.detail?.hasPrefix("The next is the \(Self.after(480).clock) 205") == true)
+        let (early, _) = Self.drive(from: 0, at: T.a, Self.board([Self.bus("tfl-Z", "205", at: 290), Self.bus("tfl-X", at: 450)], planned: "tfl-X"), others: ["205"])
+        #expect(early.trip.card?.detail?.hasPrefix("You could make the \(Self.after(290).clock) 205:") == true)
+    }
+
+    /// A later ride the same: running late onto another line, its number is the one with that time.
+    @Test func aLaterRideIsNamedByTheOneYoullCatch() {
+        let journey = T.bakerloo
+        var boards = T.bakerlooBoards(journey)
+        boards[journey.legs[3].id] = {
+            var board = boards[journey.legs[3].id]!
+            for i in board.departures.indices where board.departures[i].expected == T.at("06:59:00") { board.departures[i].line = "Metropolitan" }
+            return board
+        }()
+        let drive = T.Drive(journey, at: T.at("06:38:00"), boards: boards, fix: T.paddington)
+        let trip = drive.trip!
+        drive.tick("06:38:00", at: T.paddington)
+        drive.clock = T.at("06:44:10")
+        trip.take(.boarded(journey.legs[1]))
+        #expect(trip.replanStatus?.title == "Running late: the 06:59 Metropolitan")
+        #expect(trip.replanStatus?.short == "Late: 06:59 Metropolitan, arrive 07:24")
+        #expect(trip.banner.then == "Then walk 3 min")
+        drive.tick("06:52:10", at: T.bakerStreet)
+        #expect(trip.card?.title.contains("06:59 Metropolitan") == true)
+    }
+
+    /// The reminder to leave names the bus whose time it gives.
+    @Test func theReminderToLeaveNamesItsBus() {
+        let (drive, _) = Self.drive(from: -600, at: T.a, Self.board([Self.bus("tfl-Z", "205", at: 360)], planned: "tfl-Z"), others: ["205"])
+        #expect(drive.alerts.pending.first { $0.id == "leave" }?.body.hasSuffix("for the \(Self.after(360).clock) 205.") == true)
+    }
+
+    // MARK: Which bus, and from where
+
+    /// The map picks out the bus the banner counts down to, walking or waiting; a timetable's
+    /// departure has no bus to pick out.
+    @Test func theMapMarksTheBusYoureGoingFor() {
+        for place in [T.a, T.b] {
+            let (drive, journey) = Self.drive(at: place, Self.board([Self.bus("tfl-X", at: 420), Self.bus("tfl-Y", at: 660)], planned: "tfl-X"))
+            #expect(drive.trip.markedBusID == "X")
+            drive.boards[journey.legs[1].id] = Self.board([Self.bus("t-5", at: 420)], planned: "t-5")
+            Self.tick(drive, 250, at: place)
+            #expect(drive.trip.markedBusID == nil)
+        }
+    }
+
+    /// An acceptable bus from a stop across the road is said to leave from that stop; the plan's own
+    /// stop keeps the plan's name for it, however TfL spells it.
+    @Test func aBusFromAnotherStopNamesThatStop() {
+        let across = Coordinate(latitude: T.b.latitude + 0.0013, longitude: T.b.longitude)
+        for (stop, name) in [(("Station Road", across), "Station Road"), (("B / High Street", T.b), "B")] {
+            let bus = Self.bus("tfl-Z", "205", at: 480, from: stop)
+            let (walking, _) = Self.drive(from: 0, at: T.a, Self.board([bus], planned: "tfl-Z"), others: ["205"])
+            #expect(walking.trip.activeLeg(at: 1).fromName == name)
+            #expect(walking.trip.banner.headline == .text("Walk to \(name)"))
+            #expect(walking.trip.activityState().title == "Walk to \(name)")
+            let (waiting, _) = Self.drive(Self.board([bus], planned: "tfl-Z"), others: ["205"])
+            #expect(waiting.trip.activityState().title == "205 from \(name)")
+        }
+    }
 }

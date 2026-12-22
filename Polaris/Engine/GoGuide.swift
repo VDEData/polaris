@@ -213,6 +213,19 @@ extension LiveTrip {
         return fix.coordinate.distance(to: start) < TripProgress.atStartDistance(for: leg)
     }
 
+    // MARK: The step
+
+    /// The step button's words, naming the line whose time is on the banner.
+    func title(of step: Step) -> String {
+        switch step {
+        case .boarded(let ride):
+            let shown = journey.legs.firstIndex { $0.id == ride.id }.map(activeLeg(at:)) ?? ride
+            return shown.line.map { "I'm on the \(LinePill.shortName($0))" } ?? "I'm on it"
+        case .gotOff: return isLastLeg ? "I'm there" : "I've got off"
+        case .here: return "I'm here"
+        }
+    }
+
     // MARK: Banner
 
     var banner: GoBanner {
@@ -229,7 +242,7 @@ extension LiveTrip {
                             then: "\(at.clock), \(GoWords.againstPlan(at, planned: journey.arrival))")
         case .upcoming:
             let first = journey.legs.firstIndex(where: \.mode.isTransit) ?? legIndex
-            let ride = journey.legs[first]
+            let ride = activeLeg(at: first)
             let leaves = timeline.steps[first].departure
             // When to leave is the card's; the banner is the ride.
             return GoBanner(icon: .ride(ride), headline: .text(GoWords.when(leaves, now: now)), detail: self.leaves(ride, index: first), then: nil)
@@ -288,7 +301,8 @@ extension LiveTrip {
             return GoBanner(icon: .maneuver(instruction), headline: .text(GoWords.instruction(instruction, place: place)),
                             detail: "In \(Self.distanceText(guidance.distance))", then: afterWalk)
         }
-        return GoBanner(icon: .maneuver(isLastLeg ? "arrive" : nil), headline: .text("Walk to \(place)"),
+        return GoBanner(icon: .maneuver(isLastLeg ? "arrive" : nil),
+                        headline: .text("Walk to \(nextRide == nil ? place : activeLeg(at: legIndex + 1).fromName)"),
                         detail: walkLeftText, then: afterWalk)
     }
 
@@ -327,7 +341,8 @@ extension LiveTrip {
 
     /// After a walk: the ride it leads to.
     private var afterWalk: String? {
-        guard let ride = nextRide, let departure = nextRideDeparture else { return nil }
+        guard nextRide != nil, let departure = nextRideDeparture else { return nil }
+        let ride = activeLeg(at: legIndex + 1)
         // The platform with it: it decides where you walk to inside the station.
         return "Then \(Replan.ride(ride)) at \(departure.clock)" + (platform(for: ride).map { ", \(ride.standing(at: $0))" } ?? "")
     }
@@ -336,9 +351,12 @@ extension LiveTrip {
     private var afterRide: String? {
         let index = legIndex + 1
         guard journey.legs.indices.contains(index) else { return nil }
-        let next = journey.legs[index]
+        let next = activeLeg(at: index)
         guard next.mode.isTransit else {
-            if isChange(at: index), let ride = journey.legs[safe: index + 1] { return "Then change for \(GoWords.service(ride))" }
+            if isChange(at: index), journey.legs.indices.contains(index + 1) {
+                let ride = activeLeg(at: index + 1)
+                return "Then change for \(GoWords.service(ride))"
+            }
             return "Then walk \(next.duration.minutesText)"
         }
         let step = timeline.steps[index]
@@ -446,7 +464,7 @@ extension LiveTrip {
 
     private var upcomingCard: GoCard? {
         guard let first = journey.legs.firstIndex(where: \.mode.isTransit) else { return nil }
-        let ride = journey.legs[first]
+        let ride = activeLeg(at: first)
         let leaves = timeline.steps[first].departure
         let start = timeline.journey.departure
         let detail = first > 0 && !journey.legs[0].mode.isTransit
@@ -459,21 +477,34 @@ extension LiveTrip {
     /// still there, or said so) you missed it, and what the next one does.
     private var goneCard: GoCard? {
         guard let gone, gone.leg == legIndex, !boarded else { return nil }
-        let shown = activeLeg(at: legIndex)
-        let line = Replan.ride(shown)
+        // The time alone doesn't say which bus, where more than one will do.
+        let named = namesLine(of: gone)
         let step = timeline.steps[legIndex]
-        let next = step.isEstimate ? "the next one" : "the \(step.departure.clock)"
+        let next = step.isEstimate ? "the next one" : "the \(step.departure.clock)" + (named ? " \(Replan.ride(activeLeg(at: legIndex)))" : "")
         if missedRide {
             let late = GoWords.minutes(from: journey.arrival, to: eta)
             let platform = platform(for: leg).map { ", \(leg.standing(at: $0))" } ?? ""
-            let when = step.isEstimate ? "Next one soon" : "Next at \(step.departure.clock)"
-            return GoCard(title: "Missed the \(gone.departure.clock) \(line)",
+            let when = step.isEstimate ? "Next one soon"
+                : (named ? "Next is the \(Replan.ride(activeLeg(at: legIndex)))" : "Next") + " at \(step.departure.clock)"
+            return GoCard(title: "Missed the \(gone.departure.clock) \(lineName(of: gone))",
                           detail: "\(when)\(platform): arrive \(eta.clock)" + (late > 0 ? ", \(late) min later." : "."),
                           symbol: "arrow.clockwise", tone: .warning)
         }
-        return GoCard(title: "Did you get on the \(gone.departure.clock)?",
+        return GoCard(title: "Did you get on the \(gone.departure.clock)\(named ? " \(lineName(of: gone))" : "")?",
                       detail: "If not, \(next) gets you there at \(eta.clock).",
                       symbol: "questionmark.circle", tone: .calm, actions: [.boarded(leg), .missed])
+    }
+
+    /// The line of the one that left, which may not be the next one's.
+    func lineName(of gone: Waited) -> String {
+        guard let line = gone.service?.line, !line.isEmpty else { return Replan.ride(journey.legs[gone.leg]) }
+        return LinePill.shortName(line)
+    }
+
+    /// Whether the one that left needs its line said: another line's bus is next, or would do.
+    func namesLine(of gone: Waited) -> Bool {
+        lineName(of: gone) != Replan.ride(activeLeg(at: gone.leg)) || journey.legs[gone.leg].allLines.count > 1
+            || busWatch?.isMultiLine == true
     }
 
     /// What the timeline already did that's worth a line: an earlier or later ride, a long wait.
@@ -488,7 +519,7 @@ extension LiveTrip {
     private var connectionCard: GoCard? {
         guard let connection, let ride = nextRide else { return nil }
         let departure = nextRideDeparture ?? ride.departure
-        let line = Replan.ride(ride)
+        let line = Replan.ride(activeLeg(at: legIndex + 1))
         let platform = platform(for: ride).map { ", \(ride.standing(at: $0))" } ?? ""
         let spare = Int((abs(connection.spare) / 60).rounded())
         let status = Replan.status(plan: journey, timeline: timeline, log: log, current: legIndex, board: loadedBoard)
@@ -517,7 +548,18 @@ extension LiveTrip {
     private func earlierAdvice(ride: Leg) -> String? {
         guard let board, let connection, let earlier = board.earlierThanPlanned(after: now),
               earlier.expected > connection.ready, let gain = board.arrivalDifference(earlier), gain < -30 else { return nil }
-        return "You could make the \(earlier.expected.clock): \(Int((-gain / 60).rounded())) min sooner at \(ride.toName)."
+        return "You could make the \(earlier.expected.clock)\(otherLine(earlier).map { " \($0)" } ?? ""): \(Int((-gain / 60).rounded())) min sooner at \(ride.toName)."
+    }
+
+    /// A departure's line, where it isn't the one you're heading for: its time needs its own number.
+    private func otherLine(_ departure: Departure) -> String? {
+        let line = LinePill.shortName(departure.line)
+        return line.isEmpty || line == Replan.ride(activeLeg(at: legIndex + (nextRide == nil ? 0 : 1))) ? nil : line
+    }
+
+    /// "The next is 08:26", or "The next is the 08:26 380" when it's another line's.
+    private func theNext(_ departure: Departure) -> String {
+        "The next is " + (otherLine(departure).map { "the \(departure.expected.clock) \($0)" } ?? departure.expected.clock)
     }
 
     /// What missing it does to the whole trip, not just this ride.
@@ -526,9 +568,9 @@ extension LiveTrip {
         guard let missed = ifMissed else {
             guard let board, let next = board.nextAfterPlanned else { return nil }
             let cost = board.arrivalDifference(next).map { ", \(Int(($0 / 60).rounded())) min later at \(ride.toName)" } ?? ""
-            return "The next is \(next.expected.clock)\(cost)."
+            return "\(theNext(next))\(cost)."
         }
-        let next = "The next is \(missed.next.expected.clock)"
+        let next = theNext(missed.next)
         let change = missed.connection.map { "the \($0.departure.clock) \(LinePill.shortName($0.line ?? $0.mode.label))" }
         let later: String? = missed.cost.map { minutes in
             if missed.costIsFloor { return "at least \(max(minutes, 1)) min later at \(destination)" }

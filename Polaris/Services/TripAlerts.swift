@@ -53,9 +53,10 @@ enum TripAlerts {
         }
         // Started early: say when to set off for the first ride.
         if index == 0, log.ended[0] == nil, let walk = journey.legs.first, walk.mode == .walk,
-           let ride = journey.legs.first(where: \.mode.isTransit), due("leave", journey.departure.addingTimeInterval(-60), 2 * 60) {
+           let first = journey.legs.firstIndex(where: \.mode.isTransit), due("leave", journey.departure.addingTimeInterval(-60), 2 * 60) {
+            let ride = journey.legs[first]
             alerts.append(TripAlert(id: "leave", date: journey.departure.addingTimeInterval(-60), title: "Time to leave",
-                                    body: "Walk \(walk.duration.minutesText) to \(ride.fromName) for the \(ride.departure.clock) \(LinePill.shortName(ride.line ?? ride.mode.label))."))
+                                    body: "Walk \(walk.duration.minutesText) to \(ride.fromName) for the \(ride.departure.clock) \(Replan.ride(first, of: timeline))."))
         }
         return alerts
     }
@@ -65,9 +66,8 @@ enum TripAlerts {
     static func followUpText(for journey: Journey, timeline: TripTimeline, after offset: Int, destination: String) -> String {
         if let next = journey.legs.indices.dropFirst(offset + 1).first(where: { journey.legs[$0].mode.isTransit }) {
             let ride = journey.legs[next]
-            let line = timeline.steps[safe: next]?.service?.line ?? ride.line ?? ride.mode.label
             let when = timeline.steps[safe: next]?.isEstimate == true ? "" : " at \(ride.departure.clock)"
-            return "Then the \(LinePill.shortName(line))\(when) from \(ride.fromName)."
+            return "Then the \(Replan.ride(next, of: timeline))\(when) from \(ride.fromName)."
         }
         if let walk = journey.legs[safe: offset + 1], !walk.mode.isTransit {
             if walk.duration >= 5 * 60 {

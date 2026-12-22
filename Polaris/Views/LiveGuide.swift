@@ -374,7 +374,7 @@ struct LiveGuide: View {
     @ViewBuilder private var stepButton: some View {
         if let step = trip.manualStep {
             Button { trip.take(step) } label: {
-                Label(title(step), systemImage: symbol(step))
+                Label(trip.title(of: step), systemImage: symbol(step))
                     .font(.subheadline.weight(.semibold))
                     .frame(maxWidth: .infinity, minHeight: 32)
             }
@@ -383,14 +383,6 @@ struct LiveGuide: View {
             // On a table the flat half is the control surface: a bigger target.
             .controlSize(router.inTablePose ? .large : .regular)
             .accessibilityHint(step == .here ? "Ends the journey" : "Moves Go on to the next step")
-        }
-    }
-
-    private func title(_ step: LiveTrip.Step) -> String {
-        switch step {
-        case .boarded(let ride): ride.line.map { "I'm on the \(LinePill.shortName($0))" } ?? "I'm on it"
-        case .gotOff: trip.isLastLeg ? "I'm there" : "I've got off"
-        case .here: "I'm here"
         }
     }
 

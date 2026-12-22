@@ -409,6 +409,12 @@ extension Replan {
 
     static func ride(_ leg: Leg) -> String { LinePill.shortName(leg.line ?? leg.mode.label) }
 
+    /// The line the timeline has you catching at `index`, which may be another that will do.
+    static func ride(_ index: Int, of timeline: TripTimeline) -> String {
+        guard let line = timeline.steps[safe: index]?.service?.line, !line.isEmpty else { return ride(timeline.journey.legs[index]) }
+        return LinePill.shortName(line)
+    }
+
     /// "the DLR to Crossharbour", "the Jubilee, then the 277 to Crossharbour".
     static func summary(_ journey: Journey) -> String {
         let rides = journey.transitLegs
@@ -421,22 +427,22 @@ extension Replan {
         let legs = timeline.journey.legs
         switch status {
         case .otherRide(let index, let service, let by):
-            let leg = legs[index]
+            let line = service.line.isEmpty ? ride(legs[index]) : LinePill.shortName(service.line)
             let minutes = Int((abs(by) / 60).rounded())
             let early = by < 0
             return Message(
-                title: early ? "You're early: the \(service.expected.clock) \(ride(leg))" : "Running late: the \(service.expected.clock) \(ride(leg))",
+                title: early ? "You're early: the \(service.expected.clock) \(line)" : "Running late: the \(service.expected.clock) \(line)",
                 detail: "Arrive \(timeline.arrival.clock), \(minutes) min \(early ? "sooner" : "later").",
-                short: "\(early ? "Early" : "Late"): \(service.expected.clock) \(ride(leg)), arrive \(timeline.arrival.clock)",
+                short: "\(early ? "Early" : "Late"): \(service.expected.clock) \(line), arrive \(timeline.arrival.clock)",
                 compact: "\(early ? "Early" : "Late") · arrive \(timeline.arrival.clock)")
         case .longWait(let index, let wait):
-            let leg = legs[index]
+            let leg = legs[index], line = ride(index, of: timeline)
             let minutes = Int((wait / 60).rounded())
             let at = timeline.steps[index].departure.clock
             return Message(
-                title: "You're early: \(minutes) min wait for the \(ride(leg))",
+                title: "You're early: \(minutes) min wait for the \(line)",
                 detail: "At \(leg.fromName), it leaves \(at)." + (checked ? " Nothing quicker from there." : ""),
-                short: "\(minutes) min wait for the \(at) \(ride(leg))",
+                short: "\(minutes) min wait for the \(at) \(line)",
                 compact: "\(minutes) min wait · \(at)")
         }
     }
@@ -448,7 +454,7 @@ extension Replan {
         let than: String
         switch reason {
         case .longWait(let index, let wait):
-            than = " than waiting \(Int((wait / 60).rounded())) min for the \(ride(timeline.journey.legs[index]))"
+            than = " than waiting \(Int((wait / 60).rounded())) min for the \(ride(index, of: timeline))"
         case .lostConnection, .missed:
             than = " than \(timeline.arrival.clock) this way"
         case .cancelled(let index):
