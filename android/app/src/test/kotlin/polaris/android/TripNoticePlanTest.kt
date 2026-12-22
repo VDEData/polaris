@@ -46,5 +46,7 @@ class TripNoticePlanTest {
     @Test fun everyNudgeHasItsOwnAlarm() {
         val requests = TripAlerts.allIds.map(TripNoticePlan::alarmRequest)
         assertEquals(requests.size, requests.toSet().size)
+        // The one that asks to be opened when a trip set for later begins has an alarm too.
+        assertTrue("follow" in TripAlerts.allIds)
     }
 }

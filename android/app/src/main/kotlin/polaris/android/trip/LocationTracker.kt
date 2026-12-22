@@ -15,9 +15,21 @@ import java.time.Instant
 interface LocationTracking {
     /** The latest usable fix; null before the first, and after [stop]. */
     val latest: LiveTrip.Fix?
+    /** Why there can be no fix at all, read afresh each time (it changes in the phone's settings); null when there can. */
+    val problem: LocationProblem? get() = null
     /** Starts listening, if location is allowed (else does nothing; call again once it is). */
     fun start()
     fun stop()
+}
+
+/** Why Go can't see where you are. */
+enum class LocationProblem {
+    /** Polaris isn't allowed any location. */
+    Denied,
+    /** Only approximate location, a kilometre or more out. */
+    Approximate,
+    /** Location is switched off for the whole phone. */
+    PhoneOff,
 }
 
 /**
@@ -79,6 +91,13 @@ class AndroidLocationTracker(
 ) : LocationTracking {
     private val keeper = FixKeeper(clock)
     override val latest: LiveTrip.Fix? get() = keeper.latest
+    override val problem: LocationProblem?
+        get() = when {
+            approximateOnly(context) -> LocationProblem.Approximate
+            !hasPrecise(context) -> LocationProblem.Denied
+            manager?.let { androidx.core.location.LocationManagerCompat.isLocationEnabled(it) } == false -> LocationProblem.PhoneOff
+            else -> null
+        }
     private var listening = false
     private val manager get() = context.getSystemService(LocationManager::class.java)
 

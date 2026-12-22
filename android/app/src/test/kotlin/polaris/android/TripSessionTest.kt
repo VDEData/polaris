@@ -21,7 +21,12 @@ import polaris.engine.LiveTrip
 import polaris.engine.Place
 import polaris.engine.SourceTag
 import polaris.engine.ProviderID
+import polaris.engine.ReplanMessage
 import polaris.engine.TimeMode
+import polaris.engine.TripAlert
+import polaris.engine.TripAlertScheduling
+import polaris.engine.TripCard
+import polaris.engine.TripPresenter
 import polaris.engine.TripStore
 import java.time.Instant
 import kotlin.test.Test
@@ -72,12 +77,28 @@ class TripSessionTest {
         override fun stop() { stopped += 1 }
     }
 
-    private fun kotlinx.coroutines.test.TestScope.session(store: TripStore, clock: () -> Instant, pending: polaris.engine.SavedTrip? = null, tracker: Tracker = Tracker(), requests: Requests = Requests(), cutoffs: MutableList<Instant?> = mutableListOf()) =
+    private class Presenter : TripPresenter {
+        val started = mutableListOf<String>()
+        override fun start(destination: String, card: TripCard, adopt: Boolean) { started += destination }
+        override fun update(card: TripCard) {}
+        override fun end() {}
+    }
+
+    private class Alerts : TripAlertScheduling {
+        var planned = emptyList<TripAlert>()
+        fun time(id: String) = planned.firstOrNull { it.id == id }?.date
+        override fun schedule(alerts: List<TripAlert>) { planned = alerts }
+        override fun cancel() { planned = emptyList() }
+        override fun offer(message: ReplanMessage?) {}
+        override fun notifyNow(alert: TripAlert) {}
+    }
+
+    private fun kotlinx.coroutines.test.TestScope.session(store: TripStore, clock: () -> Instant, pending: polaris.engine.SavedTrip? = null, tracker: Tracker = Tracker(), requests: Requests = Requests(), cutoffs: MutableList<Instant?> = mutableListOf(), alerts: TripAlertScheduling = Alerts(), presenter: TripPresenter = Presenter(), ended: MutableList<Boolean> = mutableListOf()) =
         TripSession(
             scope = backgroundScope,
             departures = DepartureStore(DepartureProvider(HTTP(requests, "test")), clock),
             tracker = tracker, store = store, clock = clock, search = null, isOnline = { true }, pending = pending,
-            cutoffAlarm = { cutoffs += it },
+            cutoffAlarm = { cutoffs += it }, alerts = alerts, presenter = presenter, endedByItself = { arrived, _ -> ended += arrived },
         )
 
     @Test fun goStartsOneTripAndEndDeletesWhatARelaunchWouldPickUp() = runTest {
@@ -291,6 +312,100 @@ class TripSessionTest {
         }
         assertNull(trips.trip.value, "still running four hours later")
         assertTrue(now < t0.plusSeconds(2 * 3600L), "ended only at $now, by the cap rather than the rule")
+    }
+
+    /** Go tapped the evening before: no GPS and no notification overnight, only the nudges, till an hour before the first ride. */
+    @Test fun aTripForTomorrowWaitsToFollowYou() = runTest {
+        val tracker = Tracker()
+        val presenter = Presenter()
+        val alerts = Alerts()
+        // The evening before the 06:37.
+        var now = t0.minusSeconds(9 * 3600L)
+        val trips = session(TripStore.Memory(), { now }, tracker = tracker, presenter = presenter, alerts = alerts)
+        val trip = trips.start(journey(), query)
+        runCurrent()
+        val ride = journey().legs[1].departure
+        assertTrue(trip.isUpcoming)
+        assertEquals(0, tracker.started)
+        assertTrue(presenter.started.isEmpty())
+        assertNotNull(alerts.time("leave"))
+        // A phone asleep has no looks: this one asks to be opened when Go means to follow.
+        assertEquals(ride.minusSeconds(3600), alerts.time("follow"))
+
+        now = ride.minusSeconds(3600 + 60)
+        advanceTimeBy(2_000); runCurrent()
+        assertTrue(trip.isUpcoming)
+        assertEquals(0, tracker.started)
+        assertTrue(presenter.started.isEmpty())
+
+        now = ride.minusSeconds(3600 - 30)
+        advanceTimeBy(2_000); runCurrent()
+        assertFalse(trip.isUpcoming)
+        assertTrue(tracker.started > 0)
+        assertEquals(listOf("End"), presenter.started)
+        assertNull(alerts.time("follow"))
+        assertSame(trip, trips.trip.value)
+    }
+
+    /** A look every two seconds, but the page is told only when something it shows has changed. */
+    @Test fun thePageIsToldOnlyWhenWhatItShowsHasChanged() = runTest {
+        var now = t0
+        val trips = session(TripStore.Memory(), { now })
+        val trip = trips.start(journey(), query)
+        runCurrent()
+        now = t0.plusSeconds(2); advanceTimeBy(2_000); runCurrent()
+        val looks = trip.version.value
+        val told = trips.version.value
+        // Twenty looks inside the same minute.
+        repeat(20) { now = now.plusSeconds(2); advanceTimeBy(2_000); runCurrent() }
+        assertEquals(looks + 20, trip.version.value)
+        assertEquals(told, trips.version.value, "drawn again with nothing new to show")
+        now = t0.plusSeconds(62); advanceTimeBy(2_000); runCurrent()
+        assertTrue(trips.version.value > told, "a new minute isn't shown")
+    }
+
+    /** Ride then walk: standing somewhere short of the end long after it was due, the trip ends and doesn't say you arrived. */
+    @Test fun abandonedTripAutoEndsSilentlyLongPastArrival() = runTest {
+        val tracker = Tracker()
+        val ended = mutableListOf<Boolean>()
+        var now = t0.plusSeconds(1000)
+        val trips = session(TripStore.Memory(), { now }, tracker = tracker, ended = ended)
+        val short = Coordinate(51.5225, -0.1105)
+        tracker.latest = LiveTrip.Fix(short, now, speed = 0.0, accuracy = 10.0)
+        val trip = trips.start(withLastWalk(), query)
+        runCurrent()
+        while (now < t0.plusSeconds(2 * 3600L) && trips.trip.value != null) {
+            now = now.plusSeconds(20)
+            tracker.latest = LiveTrip.Fix(short, now, speed = 0.0, accuracy = 10.0)
+            advanceTimeBy(2_000); runCurrent()
+            assertFalse(trip.arrived)
+        }
+        assertNull(trips.trip.value)
+        assertEquals(listOf(false), ended)
+    }
+
+    /** On a Tube held in a tunnel, with nothing heard: past its arrival, the trip is still there. */
+    @Test fun undergroundTubeHeldInTunnelDoesNotAutoEndAsAbandoned() = runTest {
+        var now = t0.plusSeconds(420)
+        val trips = session(TripStore.Memory(), { now })
+        val journey = withLastWalk()
+        val trip = trips.start(journey, query)
+        runCurrent()
+        trip.take(LiveTrip.Step.Boarded(journey.legs[1]))
+        while (now < journey.arrival.plusSeconds(25 * 60L)) {
+            now = now.plusSeconds(60)
+            advanceTimeBy(2_000); runCurrent()
+        }
+        assertSame(trip, trips.trip.value)
+        assertFalse(trip.arrived)
+    }
+
+    /** The same journey with a walk of 400 m at its end. */
+    private fun withLastWalk(): Journey {
+        val journey = journey()
+        val off = Coordinate(51.5235, -0.1090)
+        val ride = journey.legs[1].copy(arrival = t0.plusSeconds(900), toName = "Next station", path = listOf(b, off))
+        return journey.copy(legs = listOf(journey.legs[0], ride, Leg(id = "j1-e", mode = LegMode.walk, fromName = "Next station", toName = "End", departure = t0.plusSeconds(900), arrival = t0.plusSeconds(1200), path = listOf(off, c))))
     }
 
     /** However much news comes, a trip ends three hours past its planned arrival. */
