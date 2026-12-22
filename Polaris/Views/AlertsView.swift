@@ -49,7 +49,8 @@ struct AlertsView: View {
                         NavigationLink {
                             AlertEditor(alert: alert, isNew: false)
                         } label: {
-                            AlertRow(alert: alert, status: store.status[alert.id])
+                            // Why is in the section's footer.
+                            AlertRow(alert: alert, status: store.status[alert.id], problem: store.statusProblem == nil ? nil : "Not checked")
                         }
                     }
                     .onDelete { offsets in offsets.map { store.alerts[$0].id }.forEach(store.delete) }
@@ -213,6 +214,8 @@ struct AlertsView: View {
 struct AlertRow: View {
     var alert: RouteAlert
     var status: AlertStatus.Entry?
+    /// Why there is no status, once a check has failed.
+    var problem: String?
     var compact = false
 
     var body: some View {
@@ -226,7 +229,7 @@ struct AlertRow: View {
             if !compact {
                 Text(alert.whenText).font(.caption).foregroundStyle(.secondary)
             }
-            AlertSummary(status: status)
+            AlertSummary(status: status, problem: problem)
         }
         .padding(.vertical, 2)
         .accessibilityElement(children: .combine)
@@ -236,6 +239,12 @@ struct AlertRow: View {
 /// "Good service", the worst of what's wrong, or what's planned on your days.
 struct AlertSummary: View {
     var status: AlertStatus.Entry?
+    var problem: String?
+
+    /// What to say with no status: that it's being asked only while it is.
+    static func unknown(configured: Bool, problem: String?) -> String {
+        configured ? problem ?? "Checking TfL…" : "Not checked: no alerts server"
+    }
 
     var body: some View {
         if let status {
@@ -263,7 +272,7 @@ struct AlertSummary: View {
                 .lineLimit(1)
             }
         } else {
-            Text(AlertStore.shared.isConfigured ? "Checking TfL…" : "Not checked: no alerts server").font(.caption).foregroundStyle(.tertiary)
+            Text(Self.unknown(configured: AlertStore.shared.isConfigured, problem: problem)).font(.caption).foregroundStyle(.tertiary)
         }
     }
 }

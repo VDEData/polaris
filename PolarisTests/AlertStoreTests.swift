@@ -97,6 +97,34 @@ struct AlertStoreTests {
         #expect(wire.requests.map { $0.url?.host() } == ["mine.example.com"], "once readable, the entered server")
     }
 
+    /// Last night's "Good service" isn't this morning's: once it's old, a check that fails leaves
+    /// nothing but that it failed.
+    @Test func anOldStatusDoesntOutliveAFailedCheck() async throws {
+        let wire = Wire()
+        let store = store(wire: wire)
+        let id = try #require(store.alerts.first).id
+        func reply(checked: Date) -> Data {
+            Data(#"{"checkedAt":"\#(Time.isoString(checked))","alerts":[{"id":"\#(id)","issues":[],"upcoming":[]}]}"#.utf8)
+        }
+        wire.reply = reply(checked: .now.addingTimeInterval(-5 * 60))
+        await store.refreshStatus()
+        #expect(store.status[id] != nil)
+        wire.failing = ["built.example.com"]
+        await store.refreshStatus()
+        #expect(store.status[id] != nil, "five minutes old still says something")
+
+        wire.failing = []
+        wire.reply = reply(checked: .now.addingTimeInterval(-9 * 3600))
+        await store.refreshStatus()
+        wire.failing = ["built.example.com"]
+        await store.refreshStatus()
+        #expect(store.status.isEmpty)
+        #expect(store.statusProblem != nil)
+        #expect(AlertSummary.unknown(configured: true, problem: store.statusProblem) == "Couldn't check TfL just now.")
+        #expect(AlertSummary.unknown(configured: true, problem: nil) == "Checking TfL…")
+        #expect(AlertSummary.unknown(configured: false, problem: nil) == "Not checked: no alerts server")
+    }
+
     @Test func aLockedSecretIsNeverReplaced() throws {
         let secrets = Secrets()
         let store = store(secrets: secrets)
