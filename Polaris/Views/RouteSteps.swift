@@ -399,8 +399,7 @@ private struct RouteStep: View {
                                         notRunningShown: notRunningShown) {
             line(status)
         }
-        // The line's status, unless TfL's notice above already says it.
-        if step.notices.isEmpty, let alert = step.board?.alerts.first { AlertLine(alert: alert) }
+        if let alert = step.board?.alert(besides: step.notices, line: step.service?.line ?? leg.line) { AlertLine(alert: alert) }
     }
 
     private func quiet(_ text: String) -> some View {

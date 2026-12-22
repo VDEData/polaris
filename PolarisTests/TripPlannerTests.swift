@@ -205,6 +205,17 @@ struct TripPlannerTests {
         #expect(BusRenderState.coming(all, yours: nil, selected: "past").map(\.id) == ["a", "c", "d", "past"])
     }
 
+    /// The bus behind yours doesn't sit on the minutes under yours; one a little way off still shows.
+    @Test func aDotNeverCoversWhenYoursIsDue() {
+        let yours = Coordinate(latitude: 51.53, longitude: -0.12), scale = 0.0001
+        func under(down: Double, across: Double = 0) -> Bool {
+            BusRenderState.isUnder(yours, Coordinate(latitude: 51.53 - down * scale, longitude: -0.12 + across * scale), degreesPerPoint: scale)
+        }
+        #expect(under(down: 20) && under(down: 20, across: 30) && under(down: -10))
+        #expect(!under(down: 60) && !under(down: -30) && !under(down: 10, across: 70))
+        #expect(!BusRenderState.isUnder(yours, yours, degreesPerPoint: 0))
+    }
+
     @Test func busesStopWhenTfLStopsAnswering() {
         let render = BusRenderState()
         render.buses = [BusRenderState.Bus(id: "a", lineID: "244", lineName: "244", coordinate: Plan.stop, destination: "", dueAtStop: Plan.at(3), stopsAway: 2, waiting: false)]

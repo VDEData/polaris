@@ -99,4 +99,17 @@ struct DepartureTests {
         #expect(bus.standing(at: "G") == "stop\u{00A0}G")
         #expect(tube.standing(at: "4") == "platform\u{00A0}4")
     }
+
+    /// A closed stop is not the line's status, so TfL's word on the line doesn't hide it.
+    @Test func aStopsOwnAlertShowsBesideTheLinesStatus() {
+        let delays = ServiceNotice(title: "Minor delays on the Jubilee", detail: "Train cancellations.", severity: .delays, source: .tfl, leg: UUID())
+        let board = DepartureBoard(stopName: "Stop", departures: [], alerts: [
+            ServiceAlert(header: "Jubilee line: minor delays"), ServiceAlert(header: "Train cancellations"), ServiceAlert(header: "No lift to platform 3"),
+        ])
+        #expect(board.alert(besides: [], line: "Jubilee")?.header == "Jubilee line: minor delays")
+        #expect(board.alert(besides: [delays], line: "Jubilee")?.header == "No lift to platform 3")
+        // A bus's number is a word, not any digit in one.
+        let bus = DepartureBoard(stopName: "Stop", departures: [], alerts: [ServiceAlert(header: "Stop closed until 17 March")])
+        #expect(bus.alert(besides: [delays], line: "7") != nil)
+    }
 }

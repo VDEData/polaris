@@ -80,6 +80,7 @@ struct MapCanvas: View {
                     allowAmbientPulse: router.trip == nil && busStopWatch != nil,
                     onlyComing: router.trip == nil && scene.isJourney,
                     isWholeRoute: router.trip == nil && scene.isJourney && !scene.isAtStop,
+                    degreesPerPoint: (rawMapRegion?.span.latitudeDelta ?? 0) / max(mapSize.height, 1),
                     scene: scene,
                     onSelectBus: selectBus
                 )
@@ -415,7 +416,10 @@ struct MapCanvas: View {
         return Router.lowHeight
     }
 
-    private var sheetInset: CGFloat { router.restHeight ?? mapSize.height * 0.48 }
+    /// The sheet's height, and enough over it that MapKit's logo and Legal link clear its rounded corner.
+    private var sheetInset: CGFloat {
+        (router.restHeight ?? router.halfHeight ?? mapSize.height * (router.isShort ? 0.58 : 0.49)) + 12
+    }
 
     /// Viewport-driven, Citymapper-style bus stops across the visible map.
     @MapContentBuilder private var mapBusStops: some MapContent {
@@ -614,13 +618,14 @@ struct TripBusMarkersLayer: MapContent {
     var allowAmbientPulse: Bool
     var onlyComing: Bool
     var isWholeRoute: Bool
+    var degreesPerPoint: Double
     var scene: MapScene
     var onSelectBus: (BusRenderState.Bus) -> Void
 
     var body: some MapContent {
         LiveBusMarkersLayer(render: render, yours: trip.map(\.markedBusID) ?? scene.yourBus, selected: selected,
                             allowAmbientPulse: allowAmbientPulse, onlyComing: onlyComing, isWholeRoute: isWholeRoute,
-                            scene: scene, onSelectBus: onSelectBus)
+                            degreesPerPoint: degreesPerPoint, scene: scene, onSelectBus: onSelectBus)
     }
 }
 

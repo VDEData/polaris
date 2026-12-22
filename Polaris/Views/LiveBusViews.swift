@@ -186,11 +186,19 @@ struct LiveBusMarkersLayer: MapContent {
     /// one you've tapped) is named with when it's due, the others are dots. The page's times say
     /// the rest.
     var isWholeRoute = false
+    /// The map's scale, north to south.
+    var degreesPerPoint = 0.0
     var scene: MapScene
     var onSelectBus: (BusRenderState.Bus) -> Void
 
     var body: some MapContent {
-        let buses = onlyComing ? BusRenderState.coming(render.buses, yours: yours, selected: selected) : render.buses
+        let coming = onlyComing ? BusRenderState.coming(render.buses, yours: yours, selected: selected) : render.buses
+        let named = isWholeRoute && yours != nil ? coming.filter { $0.id == yours || $0.id == selected } : []
+        let buses = named.isEmpty ? coming : coming.filter { bus in
+            named.contains { $0.id == bus.id } || !named.contains {
+                BusRenderState.isUnder($0.coordinate, bus.coordinate, degreesPerPoint: degreesPerPoint)
+            }
+        }
         let pulseBuses = allowAmbientPulse && !render.isStale && buses.count <= 6
         ForEach(buses) { bus in
             Annotation("", coordinate: bus.coordinate.clLocation, anchor: .center) {

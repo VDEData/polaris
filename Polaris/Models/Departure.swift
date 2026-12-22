@@ -50,6 +50,20 @@ struct DepartureBoard: Hashable, Sendable {
 
     var planned: Departure? { departures.first { $0.id == plannedID } }
 
+    /// What the stop's own feed warns of, unless `notices` on the ride already say it: TfL's word on
+    /// the line is the better one, but "Stop closed" is not about the line.
+    func alert(besides notices: [ServiceNotice], line: String?) -> ServiceAlert? {
+        guard !notices.isEmpty else { return alerts.first }
+        return alerts.first { alert in
+            let header = alert.header
+            if let line, !line.isEmpty, header.range(of: "\\b\(NSRegularExpression.escapedPattern(for: line))\\b",
+                                                     options: [.regularExpression, .caseInsensitive]) != nil { return false }
+            return !notices.contains {
+                $0.title.localizedCaseInsensitiveContains(header) || $0.detail.localizedCaseInsensitiveContains(header)
+            }
+        }
+    }
+
     /// The board as it reads at `now`: a departure struck on TfL's word goes back to the timetable,
     /// keeping when TfL said so, once that word is older than a search would use. A board left
     /// open never shows old status as certain.

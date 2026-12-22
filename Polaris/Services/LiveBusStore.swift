@@ -176,6 +176,15 @@ final class BusRenderState {
         return buses.filter { next.contains($0.id) || $0.id == yours || $0.id == selected }
     }
 
+    /// Whether this bus's dot would land on the pill and minutes of a named one. MapKit draws
+    /// whatever is further south in front, so the bus behind yours would cover when yours is due.
+    static func isUnder(_ named: Coordinate, _ dot: Coordinate, degreesPerPoint: Double) -> Bool {
+        guard degreesPerPoint > 0 else { return false }
+        let across = (dot.longitude - named.longitude) * cos(named.latitude * .pi / 180) / degreesPerPoint
+        let down = (named.latitude - dot.latitude) / degreesPerPoint
+        return abs(across) < 32 && down > -20 && down < 40
+    }
+
     func clear() {
         buses = []
         polylines = []

@@ -73,7 +73,10 @@ final class Router {
     /// The window, as `WindowShapeReader` last measured it, and what its safe area takes off.
     var windowSize = CGSize(width: 440, height: 956) {
         // Each shape has its own rests; a rest this one doesn't have becomes the nearest it does.
-        didSet { normalise() }
+        didSet {
+            if windowSize != oldValue { halfHeight = nil }
+            normalise()
+        }
     }
     var safeArea = EdgeInsets(top: 62, leading: 0, bottom: 34, trailing: 0)
     /// Where the Duo's fold runs down the window, wide open; nil everywhere else.
@@ -91,7 +94,25 @@ final class Router {
     /// Settings, Alerts. Each sits over the one that opened it.
     private(set) var covers: [PaneItem] = []
     /// Where the sheet's top edge is in the window, as drawn: what floats over the map stays above it.
-    var sheetTop: CGFloat?
+    var sheetTop: CGFloat? {
+        didSet { if sheetTop != oldValue { measureHalf() } }
+    }
+    /// How tall the sheet stands at its half rest, as drawn: the system's half is more than half on
+    /// a short window, and nothing says by how much. Nil until it has rested there in this shape.
+    private(set) var halfHeight: CGFloat?
+    @ObservationIgnored private var measuring: Task<Void, Never>?
+
+    /// Once it has come to rest: a drag passes every height on its way.
+    private func measureHalf() {
+        measuring?.cancel()
+        guard detent == .medium, let sheetTop else { return }
+        let height = (windowSize.height - sheetTop).rounded()
+        guard height > windowSize.height * 0.4, height < windowSize.height * 0.7, height != halfHeight else { return }
+        measuring = Task {
+            try? await Task.sleep(for: .milliseconds(350))
+            if !Task.isCancelled, detent == .medium { halfHeight = height }
+        }
+    }
     /// The system has moved the bars into a column at the side (the Duo's cover, and wide open).
     /// Go's rest depends on it, and a fold can report it after the new window size.
     var hasSideBar = false {

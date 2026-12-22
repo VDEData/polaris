@@ -446,7 +446,9 @@ keeps to these limits, and changes should too:
 - **OpenFreeMap** (Android's map tiles, run by one person, free with attribution): tiles only
   for what is on screen, MapLibre's default cache, no offline downloads or prefetching, and
   the app's User-Agent on every request. Its credit is always visible on the map.
-- **TfL**: network status is two requests per search, kept three minutes. Live buses are one
+- **TfL**: network status is two requests per search, kept three minutes. During Go it is asked for
+  again as you get on a ride and as you set off for the next, never on a timer, and only while a
+  line TfL reports on is still ahead. Live buses are one
   arrivals request every 30 seconds for all the lines on show (a route's bus rides leaving
   within 35 minutes, and the map), shared between them, and each line's route
   once per launch. The alerts server asks TfL only while someone is inside their travel
