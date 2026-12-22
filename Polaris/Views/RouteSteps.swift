@@ -124,6 +124,8 @@ struct RouteSteps: View {
             metres = metres.map { $0 * left / leg.duration }
             duration = left
         }
+        // TfL counts the way down to the platform in the minutes and not in the metres: "7 min, 80 m".
+        if let far = metres, far < duration * 0.5 { metres = nil }
         return [isChange ? "Change, \(duration.minutesText)" : "Walk \(duration.minutesText)",
                 metres.flatMap { $0 > 0 ? LiveTrip.distanceText($0) : nil }].compactMap { $0 }.joined(separator: " · ")
     }

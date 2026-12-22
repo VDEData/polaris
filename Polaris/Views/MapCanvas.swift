@@ -72,7 +72,11 @@ struct MapCanvas: View {
                 .annotationTitles(.visible)
             }
             if busWatch != nil || busStopWatch != nil {
-                LiveBusRoutesLayer(render: buses.render)
+                // The road your bus comes in by. With the whole route in view and no bus of yours on
+                // the road yet it's a smudge beside the stop.
+                if router.trip != nil || !scene.isJourney || scene.isAtStop || scene.yourBus != nil {
+                    LiveBusRoutesLayer(render: buses.render)
+                }
                 TripBusMarkersLayer(
                     trip: router.trip,
                     render: buses.render,
@@ -632,6 +636,7 @@ struct TripBusMarkersLayer: MapContent {
 
     var body: some MapContent {
         LiveBusMarkersLayer(render: render, yours: trip.map(\.markedBusID) ?? scene.yourBus, selected: selected,
+                            from: trip.map(\.busesFrom) ?? scene.busesFrom,
                             allowAmbientPulse: allowAmbientPulse, onlyComing: onlyComing, isRoute: isRoute, isWholeRoute: isWholeRoute,
                             degreesPerPoint: degreesPerPoint, scene: scene, onSelectBus: onSelectBus)
     }

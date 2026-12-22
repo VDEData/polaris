@@ -567,6 +567,12 @@ final class LiveTrip {
         return BusWatch(leg: ride, extraLines: extras)
     }
 
+    /// When the soonest bus you could catch is due, while you're on the way to one; nil once you're on it.
+    var busesFrom: Date? {
+        guard !(leg.mode == .bus && boarded), let ride = leg.mode == .bus ? leg : nextRide, ride.mode == .bus else { return nil }
+        return ready(for: ride).map(BusRenderState.from(ready:))
+    }
+
     /// Active road path for the current transit leg: uses the matched live bus's own stop-to-stop
     /// TfL geometry when riding an alternative bus line, else the planned leg's path.
     private var activeRidePath: [Coordinate] {

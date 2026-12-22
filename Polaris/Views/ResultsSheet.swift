@@ -943,19 +943,16 @@ struct RouteRow: View {
                     .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
             }
 
-            // The facts and the sources on one line; at the largest sizes the sources get their own.
-            let factsLayout = typeSize.isAccessibilitySize
-                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6)) : AnyLayout(HStackLayout(spacing: 6))
-            factsLayout {
-                JourneyMetrics(journey: journey, showsTimes: false)
-                    .font(.footnote)
-                if !typeSize.isAccessibilitySize { Spacer(minLength: 8) }
-                // Wrapping where they have a line of their own (the largest sizes); in a row beside
-                // the facts they keep their own width.
-                if typeSize.isAccessibilitySize {
-                    FlowLayout(spacing: 6) { ForEach(option.providers, id: \.self) { SourceBadge(provider: $0) } }
-                } else {
-                    HStack(spacing: 6) { ForEach(option.providers, id: \.self) { SourceBadge(provider: $0) } }.fixedSize()
+            // The facts and the sources on one line, or the sources on their own where both don't fit:
+            // two of them on a narrow card, and at the largest sizes.
+            let facts = JourneyMetrics(journey: journey, showsTimes: false).font(.footnote)
+            let sources = FlowLayout(spacing: 6) { ForEach(option.providers, id: \.self) { SourceBadge(provider: $0) } }
+            if typeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 6) { facts; sources }
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 6) { facts.fixedSize(); Spacer(minLength: 8); sources.fixedSize() }
+                    VStack(alignment: .leading, spacing: 8) { facts; sources }
                 }
             }
 

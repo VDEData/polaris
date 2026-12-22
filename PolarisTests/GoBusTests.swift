@@ -42,6 +42,24 @@ struct GoBusTests {
         drive.trip.refresh()
     }
 
+    // MARK: The buses on the map
+
+    /// On the way to the stop only the buses you could be there for; at it every one still to come;
+    /// on the bus the map is left as it is.
+    @Test func theMapShowsOnlyBusesYouCouldCatch() throws {
+        let board = Self.board([Self.bus("tfl-X", at: 400), Self.bus("tfl-Y", at: 960)], planned: "tfl-X")
+        let (walking, _) = Self.drive(from: 0, at: T.a, board)
+        #expect(walking.trip.legIndex == 0)
+        let from = try #require(walking.trip.busesFrom)
+        #expect(from > Self.after(60) && from <= Self.after(300), "\(from)")
+        let (there, journey) = Self.drive(board)
+        #expect(there.trip.isWaiting)
+        #expect(try #require(there.trip.busesFrom) <= Self.after(240))
+        there.trip.take(.boarded(journey.legs[1]))
+        Self.tick(there, 410, at: T.b)
+        #expect(there.trip.busesFrom == nil)
+    }
+
     // MARK: A late bus
 
     /// The timetable's 10:05 turns out to be TfL's bus at 10:08: one bus, three minutes late. It

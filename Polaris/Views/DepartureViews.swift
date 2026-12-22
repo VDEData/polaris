@@ -47,8 +47,8 @@ struct BoardSheet: View {
                 .navigationTitle(StopName.short(shown.board?.stopName ?? leg.fromName))
                 .navigationSubtitle(shared(by: shown, now: context.date).heading ?? "Calling at \(StopName.short(leg.toName))")
                 // A train's departures leave the buses you're waiting for on the map.
-                .onChange(of: watching(shown.board), initial: true) { _, watching in
-                    if trip == nil, leg.mode == .bus { scene.watch(watching.watch, yours: watching.yours) }
+                .onChange(of: watching(shown), initial: true) { _, watching in
+                    if trip == nil, leg.mode == .bus { scene.watch(watching.watch, yours: watching.yours, from: watching.from) }
                 }
         }
         .lowRestBar()
@@ -100,11 +100,13 @@ struct BoardSheet: View {
     private struct Watching: Equatable {
         var watch: BusWatch?
         var yours: String?
+        var from: Date?
     }
 
-    private func watching(_ board: DepartureBoard?) -> Watching {
+    private func watching(_ shown: Shown) -> Watching {
         Watching(watch: TripPlanner.isSoon(leg, at: .now) ? planner.watch(leg) : nil,
-                 yours: board?.planned.flatMap { BusSnapshot.vehicle($0.id) })
+                 yours: shown.board?.planned.flatMap { BusSnapshot.vehicle($0.id) },
+                 from: shown.ready.map(BusRenderState.from(ready:)))
     }
 
     private func list(_ shown: Shown, now: Date) -> some View {

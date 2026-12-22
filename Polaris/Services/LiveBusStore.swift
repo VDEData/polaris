@@ -182,11 +182,24 @@ final class BusRenderState {
     /// TfL hasn't answered for a while: these are where the buses last were, not where they are.
     var isStale = false
 
-    /// While a route is being planned, the buses that matter: the next few coming to your stop, the
-    /// one you're going for, and one you've tapped. Not the ones already past it.
-    static func coming(_ buses: [Bus], yours: String?, selected: String?) -> [Bus] {
-        let next = Set(buses.lazy.filter { $0.dueAtStop != nil && !$0.waiting }.prefix(3).map(\.id))
+    /// While a route is being planned, the buses that matter: the next few coming to your stop that
+    /// you could be there for, the one you're going for, and one you've tapped. Not the ones already
+    /// past it, nor one a minute away from a stop you're half an hour from.
+    static func coming(_ buses: [Bus], yours: String?, selected: String?, from: Date? = nil) -> [Bus] {
+        let next = Set(buses.lazy.filter { bus in bus.dueAtStop.map { $0 >= from ?? .distantPast } ?? false && !bus.waiting }.prefix(3).map(\.id))
         return buses.filter { next.contains($0.id) || $0.id == yours || $0.id == selected }
+    }
+
+    /// During Go, on the way to a bus: without those that will have left before you're at its stop.
+    static func catchable(_ buses: [Bus], yours: String?, selected: String?, from: Date?) -> [Bus] {
+        guard let from else { return buses }
+        return buses.filter { bus in bus.id == yours || bus.id == selected || bus.dueAtStop.map { $0 >= from } ?? true }
+    }
+
+    /// The soonest due bus worth showing, for someone at the stop at `ready`: one you'd have to hurry
+    /// for counts. To the half minute, so the map isn't told of every second.
+    static func from(ready: Date) -> Date {
+        Date(timeIntervalSinceReferenceDate: ((ready.timeIntervalSinceReferenceDate - PlannedTrip.hurry) / 30).rounded(.down) * 30)
     }
 
     /// How much a bus on a route's map says: when it's due, which line it is, or only that it's there.

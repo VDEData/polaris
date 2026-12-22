@@ -490,6 +490,9 @@ struct HonestTimesTests {
         #expect(RouteSteps.walkText(walk, left: 0, to: .bus) == "You're at the stop")
         #expect(RouteSteps.walkText(walk, left: 0, to: .tube) == "You're at the station")
         #expect(RouteSteps.walkText(walk, isChange: true) == "Change, 3 min · 210 m")
+        var down = walk
+        (down.arrival, down.distanceMeters) = (now.addingTimeInterval(420), 80)
+        #expect(RouteSteps.walkText(down) == "Walk 7 min", "no one takes seven minutes over 80 m")
     }
 
     // MARK: The timeline's "Now"

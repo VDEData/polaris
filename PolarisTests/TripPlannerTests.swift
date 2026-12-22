@@ -206,6 +206,21 @@ struct TripPlannerTests {
         #expect(BusRenderState.coming(all, yours: nil, selected: "past").map(\.id) == ["a", "c", "d", "past"])
     }
 
+    /// Half an hour from the stop, the bus a minute away from it is nobody's.
+    @Test func aBusYouCantBeThereForIsNotOnTheMap() {
+        func bus(_ id: String, due: Double?) -> BusRenderState.Bus {
+            BusRenderState.Bus(id: id, lineID: "244", lineName: "244", coordinate: Plan.stop, destination: "", dueAtStop: due.map { Plan.at($0) }, waiting: false)
+        }
+        let all = [bus("a", due: 1), bus("b", due: 9), bus("c", due: 26), bus("d", due: 28), bus("past", due: nil)]
+        let from = BusRenderState.from(ready: Plan.at(27))
+        #expect(from == Plan.at(26), "a minute late is a run")
+        #expect(BusRenderState.coming(all, yours: nil, selected: nil, from: from).map(\.id) == ["c", "d"])
+        #expect(BusRenderState.coming(all, yours: "b", selected: "a", from: from).map(\.id) == ["a", "b", "c", "d"])
+        #expect(BusRenderState.catchable(all, yours: nil, selected: nil, from: from).map(\.id) == ["c", "d", "past"])
+        #expect(BusRenderState.catchable(all, yours: "a", selected: nil, from: from).map(\.id) == ["a", "c", "d", "past"])
+        #expect(BusRenderState.catchable(all, yours: nil, selected: nil, from: nil).count == 5, "on the bus, all of them as before")
+    }
+
     /// The bus behind yours doesn't sit on the minutes under yours; one a little way off still shows.
     @Test func aDotNeverCoversWhenYoursIsDue() {
         let yours = Coordinate(latitude: 51.53, longitude: -0.12), scale = 0.0001

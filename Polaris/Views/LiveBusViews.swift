@@ -179,6 +179,8 @@ struct LiveBusMarkersLayer: MapContent {
     var render: BusRenderState
     var yours: String?
     var selected: String?
+    /// When the soonest you could catch is due, on the way to a bus.
+    var from: Date?
     var allowAmbientPulse: Bool = false
     /// Planning a route: only the buses still coming to its stop.
     var onlyComing = false
@@ -193,7 +195,8 @@ struct LiveBusMarkersLayer: MapContent {
     var onSelectBus: (BusRenderState.Bus) -> Void
 
     var body: some MapContent {
-        let coming = onlyComing ? BusRenderState.coming(render.buses, yours: yours, selected: selected) : render.buses
+        let coming = onlyComing ? BusRenderState.coming(render.buses, yours: yours, selected: selected, from: from)
+            : BusRenderState.catchable(render.buses, yours: yours, selected: selected, from: from)
         let marks = isRoute ? BusRenderState.marks(coming, yours: yours, selected: selected, isWholeRoute: isWholeRoute, degreesPerPoint: degreesPerPoint) : nil
         let buses = marks.map { marks in coming.filter { marks[$0.id] != nil } } ?? coming
         let pulseBuses = allowAmbientPulse && !render.isStale && buses.count <= 6
