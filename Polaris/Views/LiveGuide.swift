@@ -160,9 +160,15 @@ struct LiveGuide: View {
                            onSwitch: trip.acceptOffer, onKeep: trip.keepRoute)
             }
 
+            // On the way to a bus, which to go for is the thing to decide; at the stop, or where Go
+            // can't see you, the step you tap comes first.
+            let ahead = trip.departuresAhead
+            let isOnTheWay = ahead != nil && trip.nextRide != nil && trip.trustedPosition != nil
+            if isOnTheWay, let ahead { departures(ahead) }
             // Where the low sheet has room for one more thing, the step you tap comes first and
             // the card follows it.
-            if stepLeads { stepButton }
+            if stepLeads, !isOnTheWay { stepButton }
+            if !isOnTheWay, let ahead { departures(ahead) }
 
             if !cardIsUrgent, trip.offerMessage == nil, let card {
                 GoCardView(card: card, onBoarded: { trip.take(.boarded($0)) }, onMissed: trip.missedIt,
@@ -176,24 +182,18 @@ struct LiveGuide: View {
                 rideProgressRow(stopsLeft: stopsLeft, progress: progress)
             }
 
-            if let watch = trip.busWatch, trip.nextRide != nil || trip.isWaiting, !trip.isUpcoming {
+            // No departures to choose from yet: what's coming, from TfL alone.
+            if ahead == nil, let watch = trip.busWatch, trip.nextRide != nil || trip.isWaiting, !trip.isUpcoming {
                 let walkMins: Int? = if trip.nextRide != nil, let remaining = trip.remainingWalk {
                     max(1, Int((remaining / Connection.walkingSpeed / 60).rounded()))
                 } else {
                     nil
                 }
-                LiveBusSummary(watch: watch, walkMinutes: walkMins) {
-                    let stopCoord = watch.from
-                    let approaching = buses.approaching
-                    if let first = approaching.first {
-                        let nearby = approaching.prefix(2).filter { $0.bus.coordinate.distance(to: stopCoord) <= 2_500 }
-                        let targets = nearby.isEmpty ? [first.bus.coordinate] : nearby.map(\.bus.coordinate)
-                        scene.frame([stopCoord] + targets, margin: 350)
-                    }
-                }
+                let reach = trip.busReach
+                LiveBusSummary(watch: watch, reach: reach, walkMinutes: walkMins) { showBuses(on: watch, reach: reach) }
             }
 
-            if !stepLeads { stepButton }
+            if !stepLeads || isOnTheWay { stepButton }
 
             replanRow
 
@@ -229,6 +229,47 @@ struct LiveGuide: View {
             // Back from Settings, perhaps.
             if phase == .active { Task { await trip.checkPermissions() } }
         }
+    }
+
+    /// The times the route's page has, so another bus is one tap away while you're going for yours;
+    /// under them where yours is, which shows the buses on the map.
+    private func departures(_ ahead: (ride: Leg, board: DepartureBoard)) -> some View {
+        let ride = ahead.ride
+        return VStack(alignment: .leading, spacing: 0) {
+            DeparturePicker(board: ahead.board, ride: ride, reach: trip.reach(for: ride) ?? BusReach(ready: trip.now, now: trip.now, at: ride.stop), now: trip.now,
+                            differences: trip.differences(for: ride), isShared: !(ride.alternativeLines ?? []).isEmpty) {
+                trip.pick($0, for: ride)
+            } onAll: {
+                router.path.append(.board(ride, of: trip.journey, leaving: trip.query.time))
+            }
+            if let watch = trip.busWatch, buses.isFresh(at: trip.now), let yours = buses.approaching.first(where: { $0.bus.id == trip.markedBusID }) {
+                Button { showBuses(on: watch, reach: trip.busReach, with: yours) } label: {
+                    HStack(alignment: .firstTextBaseline, spacing: 5) {
+                        LiveDot()
+                        Text(LiveBusSummary.stopsAway(yours)).fixedSize(horizontal: false, vertical: true)
+                    }
+                    .font(.footnote)
+                    .foregroundStyle(Theme.ink)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, 8)
+                    .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityElement(children: .combine)
+                .accessibilityHint("Shows the buses on the map")
+            }
+        }
+    }
+
+    /// The stop and the next couple you could catch, on the map, with `yours` where it was asked for by name.
+    private func showBuses(on watch: BusWatch, reach: BusReach?, with yours: BusSnapshot.Approach? = nil) {
+        let approaching = buses.approaching.filter { reach?.canCatch(due: $0.due, at: $0.stop) ?? true }
+        guard let first = yours ?? approaching.first else { return }
+        let nearby = approaching.prefix(2).filter { $0.bus.id != yours?.bus.id && $0.bus.coordinate.distance(to: watch.from) <= 2_500 }
+        let shown = (yours.map { [$0] } ?? []) + nearby
+        // At full height the sheet is over the map.
+        if router.foldX == nil, !router.inTablePose, router.detent == .large { router.settle(.medium) }
+        scene.frame([watch.from] + (shown.isEmpty ? [first] : shown).map(\.bus.coordinate), margin: 350)
     }
 
     private func openAppSettings() {
@@ -576,5 +617,14 @@ struct LiveGuideHeader: View {
                     Text(trip.endingStops)
                 }
         }
+    }
+}
+
+extension LiveTrip {
+    /// The bus ride you're walking to or waiting for, with departures to choose from.
+    var departuresAhead: (ride: Leg, board: DepartureBoard)? {
+        guard busWatch != nil, !isUpcoming, !arrived, !abandoned, let ride = nextRide ?? (isWaiting ? leg : nil), ride.mode == .bus,
+              let board = board(for: ride), !board.departures.isEmpty else { return nil }
+        return (ride, board)
     }
 }

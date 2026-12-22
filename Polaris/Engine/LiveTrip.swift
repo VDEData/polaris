@@ -88,6 +88,7 @@ final class LiveTrip {
         var boardedAlternativeBus: Leg.AlternativeLine?
         var confirmedBusMatch: (lineName: String, destination: String)?
         var earlyAlightLeg: Int?
+        var walkedTo: BusReach.Stop?
     }
 
     private var undoSnapshot: UndoSnapshot?
@@ -155,6 +156,8 @@ final class LiveTrip {
         var speed: Double? = nil
         var course: Double? = nil
         var accuracy: Double? = nil
+        /// The phone hasn't moved since: where you are now, though nothing newer has come in.
+        var isStill = false
     }
 
     private let location: LocationService
@@ -292,7 +295,8 @@ final class LiveTrip {
                     at: loc.timestamp,
                     speed: loc.speed >= 0 && (loc.speedAccuracy < 0 || loc.speedAccuracy <= 4) ? loc.speed : nil,
                     course: loc.course >= 0 && (loc.courseAccuracy < 0 || loc.courseAccuracy <= 45) ? loc.course : nil,
-                    accuracy: loc.horizontalAccuracy >= 0 ? loc.horizontalAccuracy : nil)
+                    accuracy: loc.horizontalAccuracy >= 0 ? loc.horizontalAccuracy : nil,
+                    isStill: location.isStill)
             }
         }
         self.timetable = boards ?? { [departures] in departures.board($0)?.value }
@@ -467,13 +471,186 @@ final class LiveTrip {
         return pick.flatMap { board.keeping($0, at: now) } ?? board
     }
 
-    /// When you can be at the stop of a ride still ahead, at the soonest.
-    func ready(for ride: Leg) -> Date? {
-        guard let index = journey.legs.firstIndex(where: { $0.id == ride.id }), index >= legIndex else { return nil }
+    /// When you can be at the stop of a ride still ahead, at the soonest: its own, or the one your walk
+    /// goes to where the bus you're taking leaves from another.
+    func ready(for ride: Leg) -> Date? { places(for: ride).first?.ready }
+
+    /// When you can be at the soonest at the stop the departure you're taking leaves from.
+    func standBy(for ride: Leg) -> Date? {
+        let places = places(for: ride)
+        guard let index = journey.legs.firstIndex(where: { $0.id == ride.id }), let stop = timeline.steps[safe: index]?.service?.stop else { return places.first?.ready }
+        return places.map { $0.ready.addingTimeInterval($0.stop?.walk(to: stop) ?? 0) }.min()
+    }
+
+    /// Which departures of a ride still ahead you could be there for.
+    func reach(for ride: Leg) -> BusReach? {
+        let all = places(for: ride).map { BusReach(ready: $0.ready, run: $0.run, now: now, at: $0.stop) }
+        return all.dropFirst().reduce(all.first) { $0?.or($1) }
+    }
+
+    /// A stop a ride could be caught from, when you could be there at a walk, and what a run would save.
+    private struct Standing {
+        var stop: BusReach.Stop?
+        var ready: Date
+        var run: TimeInterval = 0
+    }
+
+    /// The stop you're at or on your way to first; then the others its departures leave from.
+    private func places(for ride: Leg) -> [Standing] {
+        guard let index = journey.legs.firstIndex(where: { $0.id == ride.id }), index >= legIndex else { return [] }
         let planned = Reach.forRide(index, of: timeline.journey, leaving: query.time, underWay: true).earliest(at: now)
+        let own = ride.stop
+        if index == legIndex {
+            guard let ways = timedWith.ways else { return [Standing(stop: own, ready: planned)] }
+            return ways.to.map { Standing(stop: $0.stop, ready: planned.addingTimeInterval($0.left)) }.sorted { $0.ready < $1.ready }
+        }
+        let isOnFoot = index == legIndex + 1 && !leg.mode.isTransit
         // On the walk there: by the walking that's left, as you may have set off before the plan did.
-        guard index == legIndex + 1, !leg.mode.isTransit else { return planned }
-        return min(planned, now.addingTimeInterval(timedWith.walkLeft ?? leg.duration))
+        let left = isOnFoot ? timedWith.walkLeft : nil
+        guard let own else {
+            guard isOnFoot else { return [Standing(stop: nil, ready: planned)] }
+            return [Standing(stop: nil, ready: min(max(now, planned), now.addingTimeInterval(left ?? leg.duration)), run: run(to: ride))]
+        }
+        if left != nil {
+            return (timedWith.ways?.to ?? []).map { Standing(stop: $0.stop, ready: now.addingTimeInterval($0.left), run: Self.saved($0.left, over: $0.left * pace)) }
+        }
+        // The plan's walk to a first ride is timed to the stop its departure leaves from.
+        guard let ways = journey.ways(to: index, for: rawBoard(for: ride)?.departures ?? []) else { return [Standing(stop: own, ready: planned)] }
+        let isFirst = !journey.legs[..<index].contains(where: \.mode.isTransit)
+        let aimed = isFirst ? timeline.steps[safe: index]?.service?.stop ?? own : own
+        return ways.to.map { way in
+            let there = max(now, planned.addingTimeInterval(way.left - ways.left(to: aimed)))
+            guard isOnFoot else { return Standing(stop: way.stop, ready: there) }
+            return Standing(stop: way.stop, ready: min(there, now.addingTimeInterval(way.left)), run: PlannedTrip.run(way.left))
+        }
+    }
+
+    /// Within this of a bus stop, you're at it.
+    private static let atStopDistance: Double = 60
+
+    /// Waiting for a bus: the stops you may be at that aren't the ride's own. The one you walked to,
+    /// and the one the bus you're taking leaves from.
+    private var otherStops: [BusReach.Stop] {
+        guard isWaiting, leg.mode == .bus else { return [] }
+        let taking = timeline.steps[safe: legIndex]?.service.flatMap { $0.otherStop(from: leg) == nil ? nil : $0.stop }
+        return [walkedTo, taking].compactMap { $0 }.uniqued()
+    }
+
+    /// How far each stop of the ride at hand is from you. On the way there with no fix yet, by the
+    /// plan's walk. Waiting, only where you may be at another stop than its own: a fix can be that far out.
+    private func ways(walkLeft: TimeInterval?) -> TripTimeline.Ways? {
+        if leg.mode.isTransit {
+            let others = otherStops
+            guard let own = leg.stop, !others.isEmpty else { return nil }
+            guard let here = trustedPosition else { return walkedTo.map { TripTimeline.Ways(to: [.init(stop: $0, left: 0)]) } }
+            return TripTimeline.Ways(to: ([own] + others).map { stop in
+                let metres = here.distance(to: stop.at)
+                return .init(stop: stop, left: metres > Self.atStopDistance ? metres * Departure.alongStreets / pace : 0)
+            })
+        }
+        guard let ride = nextRide, let own = ride.stop else { return nil }
+        let departures = rawBoard(for: ride)?.departures ?? []
+        guard let walkLeft else { return journey.ways(to: legIndex + 1, for: departures) }
+        let aim = walkGoesTo?.stop ?? own
+        let others = ([own] + departures.stops(besides: own)).filter { $0.walk(to: aim) > 0 }
+        return TripTimeline.Ways(to: [.init(stop: aim, left: walkLeft)] + others.compactMap { stop in
+            metres(to: stop).map { .init(stop: stop, left: $0 / pace) }
+        })
+    }
+
+    /// Metres on foot to a stop the walk isn't drawn to: along it for as long as you're on it and the
+    /// stop's ahead, never nearer than in a straight line.
+    private func metres(to stop: BusReach.Stop) -> Double? {
+        guard let here = lastSeen else { return nil }
+        let straight = here.distance(to: stop.at)
+        for path in [leg.path, walk?.path ?? []] where path.count > 1 {
+            guard let from = PathProgress.locate(here, on: path), from.distanceFromPath <= Self.offWalkDistance,
+                  let to = PathProgress.locate(stop.at, on: path), to.distanceAlong >= from.distanceAlong else { continue }
+            return max(to.distanceAlong - from.distanceAlong + to.distanceFromPath * Departure.alongStreets, straight)
+        }
+        let all = leg.distanceMeters.map { $0 + (nextRide?.stop?.at.distance(to: stop.at) ?? 0) }
+        return Self.offWalk(straight, all: all)
+    }
+
+    /// With no path to measure along: the walk's own length while that's likely, from how far off its end is.
+    private static func offWalk(_ straight: Double, all: Double?) -> Double {
+        min(max(all ?? .infinity, straight), straight * Departure.alongStreets)
+    }
+
+    /// Further than this from a walk, you aren't on it.
+    private static let offWalkDistance: Double = 150
+
+    /// Where you are, or were when the phone last knew: walking on with no fix, you're no nearer than
+    /// that for certain.
+    private var lastSeen: Coordinate? { trustedPosition ?? seenOnWalk }
+    private var seenOnWalk: Coordinate?
+
+    /// How far off the walk's end is in a straight line: the least there is left to do before a ride.
+    /// Nil with no fix to go by.
+    private var straightToEnd: Double? {
+        guard nextRide != nil, let end = walkGoesTo?.stop.at ?? walk?.path.last ?? leg.end else { return nil }
+        return lastSeen?.distance(to: end)
+    }
+
+    /// How far along the walk you are. Catching up, a fix far from it may be past it: jumping to that comes next.
+    private func placeOnWalk() {
+        guard !leg.mode.isTransit, let here = trustedPosition else { return }
+        seenOnWalk = here
+        guard let walk else { return }
+        let progress = PathProgress.locate(here, on: walk.path)
+        walkProgress = catchingUp && (progress?.distanceFromPath ?? 0) > Self.offWalkDistance ? nil : progress
+    }
+
+    /// The walk to the stop the departure you're taking leaves from, where that isn't the ride's own:
+    /// off the plan's walk where that comes nearest, the last of it (`stretch`) in a straight line.
+    private struct Aim: Equatable {
+        var walk: Leg
+        var stop: BusReach.Stop
+        var stretch: Double
+    }
+
+    private var aim: Aim? {
+        guard !leg.mode.isTransit, let ride = nextRide, let service = timeline.steps[safe: legIndex + 1]?.service,
+              let further = service.otherStop(from: ride), let stop = service.stop else { return nil }
+        var walk = leg
+        guard leg.path.count > 1, let off = PathProgress.locate(stop.at, on: leg.path) else {
+            walk.path.append(stop.at)
+            walk.distanceMeters = leg.distanceMeters.map { $0 + further }
+            return Aim(walk: walk, stop: stop, stretch: further)
+        }
+        let share = off.distanceAlong / max(1, off.distanceAlong + off.remaining)
+        walk.path = PathProgress.path(leg.path, upTo: off.distanceAlong) + [stop.at]
+        walk.distanceMeters = leg.distanceMeters.map { $0 * share + off.distanceFromPath }
+        return Aim(walk: walk, stop: stop, stretch: off.distanceFromPath)
+    }
+
+    /// Where the walk you're on is drawn to, where that isn't the ride's own stop; and the one you
+    /// walked to, where you still are once that bus has gone.
+    private var walkGoesTo: Aim?
+    private var walkedTo: BusReach.Stop?
+
+    /// How much sooner than `ready` a run would have you at the stop you're walking to. Less when
+    /// you're going at more than a walk already.
+    func run(to ride: Leg) -> TimeInterval {
+        guard let index = journey.legs.firstIndex(where: { $0.id == ride.id }), index == legIndex + 1, !leg.mode.isTransit else { return 0 }
+        guard walkProgress != nil || lastSeen != nil, let metres = metresToWalk else { return PlannedTrip.run(leg.duration) }
+        return Self.saved(timedWith.walkLeft ?? metres / pace, over: metres)
+    }
+
+    /// What running the rest of a walk would save on `left`, at twice an ordinary walk.
+    private static func saved(_ left: TimeInterval, over metres: Double) -> TimeInterval {
+        min(max(0, left - metres / (2 * Connection.walkingSpeed)), PlannedTrip.longestRun)
+    }
+
+    /// You'd miss the next ride at this pace but not at a run: a bus by what marks it above and on the
+    /// map, a train by its platform too.
+    var isARun: Bool {
+        guard let ride = nextRide, let departure = nextRideDeparture, let connection, connection.verdict == .missing else { return false }
+        let service = timeline.steps[safe: legIndex + 1]?.service
+        // Nobody's told to run for one that may not be coming.
+        guard service?.reportedClosed == nil else { return false }
+        guard ride.mode == .bus else { return departure >= connection.ready.addingTimeInterval(-run(to: ride)) }
+        return reach(for: ride)?.needsRun(due: departure, at: service?.stop ?? ride.stop) ?? false
     }
 
     /// What `differences(for:)` was worked out from.
@@ -496,10 +673,8 @@ final class LiveTrip {
         let boards = journey.legs.map { $0.mode.isTransit ? rawBoard(for: $0) : nil }
         let from = Compared(timeline: timeline, boards: boards, leg: legIndex, minute: JourneyRanker.minute(now))
         if let known = compared[ride.id], known.from == from { return known.differences }
-        let ready = ready(for: ride) ?? now
-        let open = boards[index]?.departures.filter {
-            !$0.isCancelled && $0.id != yours && $0.expected >= ready.addingTimeInterval($0.extraWalk(from: ride) - PlannedTrip.hurry)
-        } ?? []
+        let reach = reach(for: ride) ?? BusReach(ready: now, now: now, at: ride.stop)
+        let open = boards[index]?.departures.filter { !$0.isCancelled && $0.id != yours && !$0.isTooSoon(for: reach) } ?? []
         let differences: [String: TimeInterval] = open.prefix(24).reduce(into: [:]) { found, departure in
             let other = timed(liveArrival: timedWith.liveArrival, walkLeft: timedWith.walkLeft, insisting: ride.id) { leg in
                 guard let at = journey.legs.firstIndex(where: { $0.id == leg.id }) else { return nil }
@@ -567,11 +742,14 @@ final class LiveTrip {
         return BusWatch(leg: ride, extraLines: extras)
     }
 
-    /// When the soonest bus you could catch is due, while you're on the way to one; nil once you're on it.
-    var busesFrom: Date? {
-        guard !(leg.mode == .bus && boarded), let ride = leg.mode == .bus ? leg : nextRide, ride.mode == .bus else { return nil }
-        return ready(for: ride).map(BusRenderState.from(ready:))
+    /// Which buses you could still catch, while you're on the way to one; nil once you're on it.
+    var busReach: BusReach? {
+        guard !isOnBus, let ride = leg.mode == .bus ? leg : nextRide, ride.mode == .bus else { return nil }
+        return reach(for: ride)
     }
+
+    /// Aboard a bus: the others on its road are no use to you now.
+    var isOnBus: Bool { leg.mode == .bus && boarded }
 
     /// Active road path for the current transit leg: uses the matched live bus's own stop-to-stop
     /// TfL geometry when riding an alternative bus line, else the planned leg's path.
@@ -718,6 +896,9 @@ final class LiveTrip {
         return String(id.dropFirst(Self.liveBusPrefix.count))
     }
 
+    /// The bus you were last going for, which stays yours when its live times drop out.
+    var heldBusID: String? { upcomingRide.flatMap { chosenBus(journey.legs[$0]) } }
+
     /// When the ride you're on gets you there: from the departure you got on (your
     /// bus's own time where TfL has it).
     var rideArrival: Date { timeline.steps[safe: legIndex]?.arrival ?? leg.arrival }
@@ -740,23 +921,40 @@ final class LiveTrip {
         return walk.guidance(at: walkProgress?.distanceAlong ?? 0)
     }
 
+    /// On the way to a ride never less than it is in a straight line, and off the walk by how far that is.
+    /// Off the last walk it's all of it.
     var remainingWalk: Double? {
         guard !leg.mode.isTransit else { return nil }
-        return walkProgress?.remaining ?? walk?.distance ?? leg.distanceMeters
+        let straight = straightToEnd
+        if let walkProgress { return max(walkProgress.remaining, straight ?? 0) }
+        let all = walk?.distance ?? (walkGoesTo?.walk ?? leg).distanceMeters
+        return straight.map { Self.offWalk($0, all: all) } ?? all
     }
 
-    /// Your walking pace while moving, else an ordinary one.
-    private var pace: Double {
-        if let speed = trustedFix?.speed, speed > 0.6, speed < 3 { return speed }
-        return location.live.flatMap { $0.speed > 0.6 && $0.speed < 3 ? $0.speed : nil } ?? Connection.walkingSpeed
+    /// The same as it takes to walk: on to a stop there's no path drawn to, it's further along the
+    /// streets than the line there.
+    private var metresToWalk: Double? {
+        guard let left = remainingWalk else { return nil }
+        let streets = left + min(left, walkGoesTo?.stretch ?? 0) * (Departure.alongStreets - 1)
+        if walkProgress != nil { return streets }
+        return min(streets, max(left, (straightToEnd ?? .infinity) * Departure.alongStreets))
     }
+
+    /// Your pace on foot while moving, else an ordinary walk.
+    private var speed: Double? { Connection.pace(trustedFix?.speed) ?? Connection.pace(location.live?.speed) }
+    private var pace: Double { speed ?? Connection.walkingSpeed }
 
     var connection: Connection? {
-        guard let ride = nextRide, let departure = nextRideDeparture, let remaining = remainingWalk,
+        guard let ride = nextRide, let departure = nextRideDeparture, let remaining = metresToWalk,
               trustedPosition != nil else { return nil }
-        let measured = trustedFix?.speed ?? location.live?.speed
-        let speed = measured.flatMap { $0 > 0.6 && $0 < 3 ? $0 : nil }
-        return Connection.make(remaining: remaining, speed: speed, now: now, departure: departure, mode: ride.mode)
+        var connection = Connection.make(remaining: remaining, speed: speed, now: now, departure: departure, mode: ride.mode)
+        // The half minute at the pole is no reason to call it missed, or a run, where the map and the
+        // departures don't.
+        if connection.verdict == .missing, ride.mode == .bus, let reach = reach(for: ride) {
+            let stop = timeline.steps[safe: legIndex + 1]?.service?.stop ?? ride.stop
+            if reach.canCatch(due: departure, at: stop), !reach.needsRun(due: departure, at: stop) { connection.spare = 0 }
+        }
+        return connection
     }
 
     /// Missed the departure you were at the stop for (`gone`): seen still there after it left, or
@@ -814,7 +1012,7 @@ final class LiveTrip {
             replan: replan, replanWatch: replanWatch, checkedWaits: checkedWaits, overshotStop: overshotStop,
             splicedFrom: splicedFrom, splicedProvider: splicedProvider, picks: picks,
             boardedAlternativeBus: boardedAlternativeBus, confirmedBusMatch: confirmedBusMatch,
-            earlyAlightLeg: earlyAlightLeg
+            earlyAlightLeg: earlyAlightLeg, walkedTo: walkedTo
         )
         undoExpiryTask?.cancel()
         undoExpiryTask = Task { [weak self] in
@@ -885,8 +1083,12 @@ final class LiveTrip {
         routing = nil
         walk = nil
         walkProgress = nil
+        walkGoesTo = nil
+        walkedTo = snap.walkedTo
+        seenOnWalk = nil
         lastRoute = nil
         if !leg.mode.isTransit { walk = WalkRouter.fallback(for: leg) }
+        placeOnWalk()
         retime()
         markActive()
     }
@@ -1259,6 +1461,9 @@ final class LiveTrip {
         boardedAlternativeBus = nil
         walk = nil
         walkProgress = nil
+        walkGoesTo = nil
+        walkedTo = nil
+        seenOnWalk = nil
         lastRoute = nil
         detector.reset()
         alightingDetector.reset()
@@ -1309,6 +1514,8 @@ final class LiveTrip {
         refresh()
         let hadFix = !arrived && jumpToFix()
         catchingUp = false
+        // With a fix off the walk counted again, now that it's known not to be past it.
+        if !arrived { retime() }
         lastReplanEvent = replanEvent
         // Tracking has only just started, so there's usually no fix yet: the first one gets
         // the same look, if it comes within two minutes.
@@ -1338,6 +1545,7 @@ final class LiveTrip {
                return true
            }), min(reached + 1, journey.legs.count - 1) > legIndex {
             walkProgress = nil
+            seenOnWalk = nil
             retime()
             // At the end itself: on the last leg, there.
             moveTo(min(reached + 1, journey.legs.count - 1), publish: false)
@@ -1438,7 +1646,7 @@ final class LiveTrip {
             if let ride = detector.ride(journey, from: scanFrom, through: nil, coordinate: fix.coordinate,
                                         at: fix.at, speed: fix.speed, course: fix.course,
                                         accuracy: fix.accuracy, corroboratedLeg: corroborated,
-                                        alternatePaths: altPaths) {
+                                        alternatePaths: altPaths, boardingAt: otherStopAhead) {
                 let refusedDeparture = (ride == legIndex && missedSaid?.leg == legIndex)
                     ? missedSaid?.departure.addingTimeInterval(TripTimeline.catchGrace) : nil
                 if ride != legIndex { moveTo(ride, publish: false) }
@@ -1482,6 +1690,8 @@ final class LiveTrip {
             }
         }
 
+        // By where you are now, not where you were at the last look, which may be a while ago.
+        placeOnWalk()
         holdChosenBus()
         noteLiveBuses()
         retime()
@@ -1505,7 +1715,7 @@ final class LiveTrip {
         jumpAhead()
 
         if !leg.mode.isTransit {
-            if let walk, let position = trustedPosition { walkProgress = PathProgress.locate(position, on: walk.path) }
+            placeOnWalk()
             if needsRoute { reroute() }
             if isLastLeg, let fix = trustedFix {
                 let target: Coordinate = if let end = leg.end {
@@ -1556,15 +1766,17 @@ final class LiveTrip {
 
     /// Works the timeline out again from what's happened, where you are and the boards.
     private func retime() {
-        var walkLeft: TimeInterval?
-        if !leg.mode.isTransit, let progress = walkProgress { walkLeft = progress.remaining / pace }
+        // With a fix, the walk left at your pace, as the will-you-make-it check counts it. Catching up, a
+        // fix off the walk may be past it, so it keeps its planned time, as with no fix.
+        let isSeen = !leg.mode.isTransit && (walkProgress != nil || (!catchingUp && lastSeen != nil))
+        let walkLeft = isSeen ? metresToWalk.map { $0 / pace } : nil
         let live = boarded ? yourBus.flatMap(buses.arrival(of:)) : nil
         // The train you're on, held or late since you got on: when its board now has it getting in.
         if let yours = log.boardings[legIndex]?.departure, log.ended[legIndex] == nil,
            let gets = knownBoard(for: leg)?.departures.first(where: { $0.id == yours.id })?.arrivalThere, gets != yours.arrivalThere {
             log.boardings[legIndex]?.departure?.arrivalThere = gets
         }
-        timedWith = (live, walkLeft)
+        timedWith = (live, walkLeft, ways(walkLeft: walkLeft))
         timeline = timed(liveArrival: live, walkLeft: walkLeft) { rawBoard(for: $0) }
         if live == nil, let late = arrivalWhenBehind() {
             timedWith.liveArrival = late
@@ -1572,23 +1784,35 @@ final class LiveTrip {
         }
     }
 
-    /// The operator's (or our own) arrival for the ride you're on and the walking left, as last timed.
-    @ObservationIgnored private var timedWith: (liveArrival: Date?, walkLeft: TimeInterval?) = (nil, nil)
+    /// The operator's (or our own) arrival for the ride you're on, the walking left and how far each
+    /// stop of the ride at hand is, as last timed.
+    @ObservationIgnored private var timedWith: (liveArrival: Date?, walkLeft: TimeInterval?, ways: TripTimeline.Ways?) = (nil, nil, nil)
 
     private func timed(liveArrival: Date?, walkLeft: TimeInterval?, insisting ride: UUID? = nil,
                        board: (Leg) -> DepartureBoard?) -> TripTimeline {
         var insisted = Set(picks.filter(\.value.byYou).keys)
         if let ride { insisted.insert(ride) }
-        func make(_ journey: Journey) -> TripTimeline {
-            TripTimeline.make(journey, log: log, current: legIndex, now: now,
-                              liveArrival: liveArrival, walkLeft: walkLeft, insisted: insisted, held: Set(picks.keys), board: board)
+        /// With the walk timed to `aim`, or to the ride's own stop.
+        func make(_ journey: Journey, to aim: BusReach.Stop?, board: (Leg) -> DepartureBoard?) -> TripTimeline {
+            let end = aim ?? nextRide?.stop
+            let left = walkLeft.map { left in end.flatMap { timedWith.ways?.left(to: $0) } ?? left }
+            return TripTimeline.make(journey, log: log, current: legIndex, now: now,
+                                     liveArrival: liveArrival, walkLeft: left, ways: timedWith.ways, aim: aim,
+                                     insisted: insisted, held: Set(picks.keys), board: board)
         }
-        let timeline = make(journey)
+        let first = journey.legs.firstIndex(where: \.mode.isTransit) ?? -1
+        let timeline = make(journey, to: legIndex > first && walkLeft != nil ? walkGoesTo?.stop : nil, board: board)
         // Not at the first ride yet: the walk there is for the departure you're going for, which may not
-        // be the plan's. When to leave, and the alert that says so, go by it.
-        guard let first = journey.legs.firstIndex(where: \.mode.isTransit), legIndex < first,
-              let service = timeline.steps[first].service else { return timeline }
-        return make(journey.leaving(for: service, at: first, walk: nil, notBefore: max(log.began, query.time.leaveAt ?? log.began)))
+        // be the plan's, nor leave from its stop. When to leave, and the alert that says so, go by it.
+        guard legIndex < first, let service = timeline.steps[first].service else { return timeline }
+        let on = service.stop.map { journey.walkOn(to: $0, for: first) } ?? 0
+        let leaving = journey.leaving(for: service, at: first, walk: nil, on: on, notBefore: max(log.began, query.time.leaveAt ?? log.began))
+        return make(leaving, to: service.stop) { leg in
+            // It's the one the walk is for now, whichever the board had.
+            var known = board(leg)
+            if leg.id == journey.legs[first].id { known?.plannedID = service.id }
+            return known
+        }
     }
 
     /// Past this much later than it was due, a ride is clearly behind.
@@ -1816,19 +2040,26 @@ final class LiveTrip {
     }
 
     /// The journey with the walk you're on ending where you're really going: the departure you're
-    /// taking may leave from the next stop along.
+    /// taking may leave from the next stop along, or from one you pass.
     private var onFoot: Journey {
-        guard let ride = nextRide, let service = timeline.steps[safe: legIndex + 1]?.service, service.otherStop(from: ride) != nil else { return journey }
+        guard let aim else { return journey }
         var journey = journey
-        journey.legs[legIndex].path.append(service.stopCoordinate)
+        journey.legs[legIndex] = aim.walk
         return journey
+    }
+
+    /// The ride you're taking from another stop than its own, and where that is: on foot along its
+    /// road until then, however fast.
+    private var otherStopAhead: (ride: Int, stop: Coordinate)? {
+        guard let ride = upcomingRide, let service = timeline.steps[safe: ride]?.service, service.otherStop(from: journey.legs[ride]) != nil else { return nil }
+        return (ride, service.stopCoordinate)
     }
 
     private var needsRoute: Bool {
         guard routing == nil, let end = onFoot.legs[legIndex].end else { return false }
         guard let last = lastRoute, last.legIndex == legIndex else { return true }
         // A departure from another stop: that's where to walk.
-        if last.end.distance(to: end) > Self.otherStopDistance { return true }
+        if walkGoesTo?.stop != aim?.stop || last.end.distance(to: end) > Self.otherStopDistance { return true }
         let since = now.timeIntervalSince(last.at)
         // Re-route once you've strayed.
         if since > 15, let progress = walkProgress, progress.distanceFromPath > Self.offRouteDistance { return true }
@@ -1839,6 +2070,7 @@ final class LiveTrip {
     }
 
     private func reroute() {
+        let aim = aim
         guard let end = onFoot.legs[legIndex].end else { return }
         let from = trustedPosition ?? leg.start ?? end
         let index = legIndex
@@ -1846,11 +2078,19 @@ final class LiveTrip {
         routing = Task { [weak self, routeWalk] in
             let route = await routeWalk(from, end)
             guard let self, !Task.isCancelled, self.legIndex == index else { return }
-            if let route { self.walk = route } else if self.walk == nil { self.walk = WalkRouter.fallback(for: self.leg) }
-            if let walk = self.walk, let position = self.trustedPosition {
-                self.walkProgress = PathProgress.locate(position, on: walk.path)
+            if let route {
+                self.walk = route
+                self.walkGoesTo = aim
+                self.walkGoesTo?.stretch = 0
+            } else if self.walk == nil || self.walkGoesTo?.stop != aim?.stop {
+                self.walk = WalkRouter.fallback(for: aim?.walk ?? self.leg)
+                self.walkGoesTo = aim
+                self.walkProgress = nil
             }
             self.routing = nil
+            guard !self.arrived, !self.abandoned, !self.ended else { return }
+            self.placeOnWalk()
+            self.retime()
         }
     }
 
@@ -1867,6 +2107,9 @@ final class LiveTrip {
         }
         routing?.cancel()
         routing = nil
+        walkedTo = index == legIndex + 1 ? walkGoesTo?.stop : nil
+        walkGoesTo = nil
+        seenOnWalk = nil
         legIndex = index
         gone = nil
         waitingFor = nil
@@ -2200,10 +2443,14 @@ final class LiveTrip {
         if !leg.mode.isTransit {
             walk = WalkRouter.fallback(for: leg)
             walkProgress = nil
+            walkGoesTo = nil
             lastRoute = nil
+            placeOnWalk()
         } else if replacedCurrent {
             walk = nil
             walkProgress = nil
+            walkGoesTo = nil
+            walkedTo = nil
             lastRoute = nil
         }
         // The new rides' boards, once each (only the next ride's refreshes after).

@@ -24,6 +24,8 @@ struct BusWatch: Hashable, Sendable {
     var from: Coordinate
     var to: Coordinate?
     var headsign: String?
+    /// The letter on the stop's flag, where the plan has it.
+    var platform: String?
     /// Other acceptable bus lines serving this same trip leg (e.g. 380 alongside 244), capped at 4.
     var alternatives: [WatchedLine] = []
 
@@ -44,13 +46,14 @@ struct BusWatch: Hashable, Sendable {
     var arrivalsKey: String { allLines.map(\.lineID).sorted().joined(separator: ",") }
 
     init(lineID: String, lineName: String? = nil, color: RGB? = nil, from: Coordinate, to: Coordinate?,
-         headsign: String? = nil, alternatives: [WatchedLine] = []) {
+         headsign: String? = nil, platform: String? = nil, alternatives: [WatchedLine] = []) {
         self.lineID = lineID
         self.lineName = lineName ?? lineID.uppercased()
         self.color = color
         self.from = from
         self.to = to
         self.headsign = headsign
+        self.platform = platform
         var seen: Set<String> = [lineID]
         let deduped = alternatives.filter { seen.insert($0.lineID).inserted }.prefix(4)
         self.alternatives = deduped.sorted { TfLBusStops.naturalLineSort($0.lineName, $1.lineName) }
@@ -73,7 +76,7 @@ struct BusWatch: Hashable, Sendable {
             if alts.count >= 4 { break }
         }
         self.init(lineID: id, lineName: leg.line, color: leg.lineColor, from: start, to: leg.end,
-                  headsign: leg.headsign, alternatives: alts)
+                  headsign: leg.headsign, platform: leg.platform, alternatives: alts)
     }
 
     init?(nearby line: NearbyLine) {
@@ -149,6 +152,141 @@ struct BusStopWatch: Hashable, Sendable {
     var selectedLineID: String? = nil
 }
 
+/// Which departures somebody on their way to a stop could still catch. The one rule for it: the map,
+/// the departures and Go all ask here, so none offers a bus another says is too soon.
+struct BusReach: Hashable, Sendable {
+    /// A bus stop, as the walk on from it to another is measured: where it is, and the letter on its flag.
+    struct Stop: Hashable, Sendable {
+        var at: Coordinate
+        var letter: String?
+
+        init(_ at: Coordinate, platform: String?) {
+            self.at = at
+            letter = platform.flatMap(Departure.flag)
+        }
+
+        /// The walk on to another; nothing where it's the same stop by another name.
+        func walk(to other: Stop) -> TimeInterval { Departure.extraWalk(from: self, to: other) }
+    }
+
+    /// A stop you're at or could be at: buses from any other are a walk on from there.
+    private struct Place: Hashable, Sendable {
+        var stop: Stop?
+        /// The soonest one worth running for is due, or worth hurrying for where that says more.
+        var from: Date
+        /// When you'd be there at a walk: due before this, it's a run.
+        var walking: Date
+        /// At the stop already, there's nothing to run for but another line's stop.
+        var isThere: Bool
+
+        func walk(to other: Stop?) -> TimeInterval {
+            guard let stop, let other else { return 0 }
+            return stop.walk(to: other)
+        }
+        func canCatch(_ due: Date, at other: Stop?) -> Bool { due >= from.addingTimeInterval(walk(to: other)) }
+        func canWalk(_ due: Date, at other: Stop?) -> Bool {
+            let walk = walk(to: other)
+            return isThere && walk <= BusReach.atStop || due >= walking.addingTimeInterval(walk)
+        }
+    }
+
+    private var places: [Place]
+
+    /// - Parameters:
+    ///   - ready: when you'd be there at a walk.
+    ///   - run: how much sooner a run would have you there.
+    ///   - stop: where that is. Without it every bus is taken to leave from there.
+    init(ready: Date, run: TimeInterval = 0, now: Date, at stop: Stop? = nil) {
+        places = [Place(stop: stop, from: Self.soonest(ready: ready, run: run), walking: Self.halfMinute(ready),
+                        isThere: ready <= now.addingTimeInterval(Self.atStop))]
+    }
+
+    /// The same, from another stop too: whichever gets you to a bus sooner.
+    func or(_ other: BusReach) -> BusReach {
+        var both = self
+        both.places += other.places
+        return both
+    }
+
+    func canCatch(due: Date, at stop: Stop? = nil) -> Bool { places.contains { $0.canCatch(due, at: stop) } }
+    /// A run would do it, and a walk wouldn't.
+    func needsRun(due: Date, at stop: Stop? = nil) -> Bool { canCatch(due: due, at: stop) && !places.contains { $0.canWalk(due, at: stop) } }
+
+    /// The soonest that's offered.
+    static func soonest(ready: Date, run: TimeInterval = 0) -> Date { halfMinute(ready.addingTimeInterval(-max(run, PlannedTrip.hurry))) }
+    /// One you've taken is kept a minute past that, so it isn't dropped as its time shifts. Never
+    /// less than it was offered by.
+    static func kept(ready: Date, run: TimeInterval = 0) -> Date { min(soonest(ready: ready, run: run), ready.addingTimeInterval(-run - PlannedTrip.hurry)) }
+
+    /// This near to being at a stop, you're there.
+    static let atStop: TimeInterval = 30
+
+    /// To the half minute, so the map isn't told of every second.
+    private static func halfMinute(_ date: Date) -> Date {
+        Date(timeIntervalSinceReferenceDate: (date.timeIntervalSinceReferenceDate / 30).rounded(.down) * 30)
+    }
+}
+
+extension BusSnapshot.Approach {
+    /// The stop it's coming to, which may not be the ride's own.
+    var stop: BusReach.Stop? { stopCoordinate.map { BusReach.Stop($0, platform: stopLetter) } }
+}
+
+extension Leg {
+    /// The stop a bus ride leaves from.
+    var stop: BusReach.Stop? { mode == .bus ? start.map { BusReach.Stop($0, platform: platform) } : nil }
+}
+
+extension Departure {
+    /// The stop a bus leaves from.
+    var stop: BusReach.Stop? { mode == .bus ? BusReach.Stop(stopCoordinate, platform: platform) : nil }
+}
+
+/// How much room a bus takes on the map, about where it is, in points: as `BusMarker` draws it.
+enum BusTag {
+    static func width(_ line: String) -> CGFloat { line.count <= 2 ? 42 : line.count == 3 ? 48 : 54 }
+    static let height: CGFloat = 24
+    /// The pill sits this far up from where the bus is, its minutes hanging under it.
+    private static let lift: CGFloat = 9
+
+    static func pill(_ line: String, at point: CGPoint) -> CGRect {
+        CGRect(x: point.x - width(line) / 2, y: point.y - lift - height / 2, width: width(line), height: height)
+    }
+
+    /// "12 min", the widest it says.
+    static func minutes(at point: CGPoint, isAbove: Bool = false) -> CGRect {
+        CGRect(x: point.x - 23, y: point.y + (isAbove ? -46 : 8), width: 46, height: 18)
+    }
+
+    static func dot(at point: CGPoint) -> CGRect { CGRect(x: point.x - 7, y: point.y - 7, width: 14, height: 14) }
+
+    // MARK: Beside the road
+
+    /// Its line and minutes in one, on the end of a line from where the bus is.
+    static func aside(_ line: String, at point: CGPoint, by offset: CGSize) -> CGRect {
+        let width = asideWidth(line)
+        return CGRect(x: point.x + offset.width - width / 2, y: point.y + offset.height - asideHeight / 2, width: width, height: asideHeight)
+    }
+
+    static func asideWidth(_ line: String) -> CGFloat { width(line) + 50 }
+    static let asideHeight: CGFloat = 22
+
+    /// Where it can go, the nearest first: over and under the bus, and off to each side.
+    static func asides(_ line: String) -> [CGSize] { places[width(line)] ?? places(width(line)) }
+
+    /// Worked out once for each width there is: every crowded bus asks at every move.
+    private static let places = Dictionary(uniqueKeysWithValues: ["9", "380", "SL11"].map { (width($0), places(width($0))) })
+    private static func places(_ width: CGFloat) -> [CGSize] {
+        let across = (width + 50) / 2 + 4
+        let places = [-36, 34, -62, 60, -88, 86].flatMap { y in [0, across, -across, across * 1.7, -across * 1.7].map { CGSize(width: $0, height: y) } }
+            + [across + 22, -across - 22].map { CGSize(width: $0, height: 0) }
+        return places.enumerated().sorted { a, b in
+            let (far, near) = (hypot(a.element.width, a.element.height), hypot(b.element.width, b.element.height))
+            return far == near ? a.offset < b.offset : far < near
+        }.map(\.element)
+    }
+}
+
 /// Map render state isolated from `LiveBusStore`'s sheet properties so motion ticks update only
 /// `LiveBusRoutesLayer` and `LiveBusMarkersLayer`, never triggering `StopSheet` body evaluations.
 @MainActor @Observable
@@ -165,6 +303,8 @@ final class BusRenderState {
         var stopsAway: Int?
         var nearStop: String?
         var waiting: Bool
+        /// The stop it's coming to, which may not be the ride's own.
+        var stop: BusReach.Stop?
     }
 
     struct RouteOverlay: Identifiable, Hashable, Sendable {
@@ -182,64 +322,176 @@ final class BusRenderState {
     /// TfL hasn't answered for a while: these are where the buses last were, not where they are.
     var isStale = false
 
-    /// While a route is being planned, the buses that matter: the next few coming to your stop that
-    /// you could be there for, the one you're going for, and one you've tapped. Not the ones already
-    /// past it, nor one a minute away from a stop you're half an hour from.
-    static func coming(_ buses: [Bus], yours: String?, selected: String?, from: Date? = nil) -> [Bus] {
-        let next = Set(buses.lazy.filter { bus in bus.dueAtStop.map { $0 >= from ?? .distantPast } ?? false && !bus.waiting }.prefix(3).map(\.id))
+    /// The buses worth showing somebody on their way to a stop, or at it: every one still coming that
+    /// they could catch, soonest first, whichever they're going for. The one you had in mind is only
+    /// ever the best guess. Yours and one you've tapped are always among them.
+    static func catchable(_ buses: [Bus], yours: String?, selected: String?, reach: BusReach?) -> [Bus] {
+        let next = Set(buses.filter { bus in bus.dueAtStop.map { reach?.canCatch(due: $0, at: bus.stop) ?? true } ?? false }
+            .sorted { ($0.dueAtStop ?? .distantFuture, $0.id) < ($1.dueAtStop ?? .distantFuture, $1.id) }.prefix(most).map(\.id))
         return buses.filter { next.contains($0.id) || $0.id == yours || $0.id == selected }
     }
 
-    /// During Go, on the way to a bus: without those that will have left before you're at its stop.
-    static func catchable(_ buses: [Bus], yours: String?, selected: String?, from: Date?) -> [Bus] {
-        guard let from else { return buses }
-        return buses.filter { bus in bus.id == yours || bus.id == selected || bus.dueAtStop.map { $0 >= from } ?? true }
+    /// More than this and it's a map of buses.
+    static let most = 8
+
+    /// The next couple you could get on before yours, or at all where none is yours.
+    func sooner(than yours: Bus?, reach: BusReach?) -> [Bus] {
+        guard !isStale else { return [] }
+        let before = yours.map { $0.dueAtStop ?? .distantPast } ?? .distantFuture
+        return Array(Self.catchable(buses, yours: nil, selected: nil, reach: reach)
+            .filter { $0.id != yours?.id && $0.dueAtStop ?? .distantFuture < before }
+            .sorted { ($0.dueAtStop ?? .distantFuture, $0.id) < ($1.dueAtStop ?? .distantFuture, $1.id) }.prefix(2))
     }
 
-    /// The soonest due bus worth showing, for someone at the stop at `ready`: one you'd have to hurry
-    /// for counts. To the half minute, so the map isn't told of every second.
-    static func from(ready: Date) -> Date {
-        Date(timeIntervalSinceReferenceDate: ((ready.timeIntervalSinceReferenceDate - PlannedTrip.hurry) / 30).rounded(.down) * 30)
+    /// Aboard, only yours: when the ones behind reach the stop you've left is nothing to you. Until
+    /// it's known which is yours, any of them may be, so they're all there, saying only their line.
+    static func aboard(_ buses: [Bus], yours: String?, selected: String?) -> [Bus] {
+        guard buses.contains(where: { $0.id == yours }) else { return buses }
+        return buses.filter { $0.id == yours || $0.id == selected }
+    }
+
+    /// With no word from TfL they're where they last were, and which you could catch isn't known: only
+    /// yours. Where that was never known, the ones that were on show stay.
+    static func lastSeen(_ buses: [Bus], yours: String?, selected: String?, drawn: Set<String>) -> [Bus] {
+        let kept = buses.filter { $0.id == yours || $0.id == selected }
+        return kept.isEmpty ? buses.filter { drawn.contains($0.id) } : kept
     }
 
     /// How much a bus on a route's map says: when it's due, which line it is, or only that it's there.
-    enum Mark: Equatable, Sendable { case due, line, dot }
+    enum Mark: Equatable, Sendable {
+        /// Its line and its minutes, which go over it where something's in the way under it.
+        case due(isAbove: Bool)
+        /// Both in a tag beside the road, this far from it, where there's no room for them on it. Its
+        /// line starts at `from`, the edge of whatever the bus is under, or at a dot where it's clear.
+        case aside(by: CGSize, from: CGSize, hasDot: Bool)
+        case line, dot
+    }
 
-    /// What each bus on a route's map is drawn as. With one you're going for, only that one and one
-    /// you've tapped say when they're due: the page has the rest's times, and on a street with a bus a
-    /// minute the minutes ran into each other. The others are their line's name, or a dot where a name
-    /// would sit on another; with the whole route in view (`isWholeRoute`), dots. One that would
-    /// cover yours isn't drawn.
-    static func marks(_ buses: [Bus], yours: String?, selected: String?, isWholeRoute: Bool, degreesPerPoint: Double) -> [String: Mark] {
-        let named = buses.filter { $0.id == yours || $0.id == selected }
-        var marks = Dictionary(named.map { ($0.id, Mark.due) }, uniquingKeysWith: { a, _ in a })
-        var words = named
-        let others = buses.filter { marks[$0.id] == nil }.sorted { ($0.dueAtStop ?? .distantFuture, $0.id) < ($1.dueAtStop ?? .distantFuture, $1.id) }
-        let own: Mark = named.contains { $0.id == yours } ? (isWholeRoute ? .dot : .line) : .due
-        for bus in others where !named.contains(where: { isUnder($0.coordinate, bus.coordinate, degreesPerPoint: degreesPerPoint) }) {
-            let isClear = !words.contains { isUnder($0.coordinate, bus.coordinate, across: 58, degreesPerPoint: degreesPerPoint) }
-            marks[bus.id] = isClear ? own : .dot
-            if isClear, own != .dot { words.append(bus) }
+    /// More tags than this beside the road and they hide the map.
+    static let mostAside = 3
+
+    /// What each bus on a route's map is drawn as, so that no two run into each other and none is cut
+    /// off at the edge. Yours comes first and one you've tapped next, and both always say when they're
+    /// due; then the soonest, while there's room: with its minutes, on the road or in a tag beside it,
+    /// or its line's name alone, or a dot. One whose dot would sit on another's words isn't drawn until
+    /// you're nearer in.
+    /// - Parameters:
+    ///   - points: where each is on the screen.
+    ///   - before: what each was last drawn as: a tag stays put while it can, not hopping about as
+    ///     the buses move.
+    ///   - view: the part of the map that shows, where that's known.
+    ///   - covered: what sits over it, the map's own buttons.
+    ///   - keepingOff: the stop, and you, which minutes keep off.
+    ///   - saysDue: false aboard, when the minutes to the stop behind you say nothing.
+    static func marks(_ buses: [Bus], at points: [String: CGPoint], yours: String?, selected: String?, in view: CGRect? = nil,
+                      covered: [CGRect] = [], keepingOff places: [CGPoint] = [], before: [String: Mark] = [:], saysDue: Bool = true) -> [String: Mark] {
+        var marks: [String: Mark] = [:]
+        var taken: [CGRect] = []
+        let rings = places.map { CGRect(x: $0.x - 9, y: $0.y - 9, width: 18, height: 18) }
+        func isOffPlaces(_ rect: CGRect) -> Bool { !rings.contains { $0.intersects(rect) } }
+        func isFree(_ rect: CGRect) -> Bool { !taken.contains { $0.intersects(rect) } }
+        /// Whole, or so far off that none of it shows.
+        func isWhole(_ rect: CGRect) -> Bool {
+            (view.map { $0.contains(rect) || !$0.intersects(rect) } ?? true) && !covered.contains { $0.intersects(rect) }
+        }
+
+        /// On the road whatever's in the way, its minutes on the better side.
+        func due(_ bus: Bus, at point: CGPoint) {
+            let (under, over) = (BusTag.minutes(at: point), BusTag.minutes(at: point, isAbove: true))
+            let isAbove = !(isOffPlaces(under) && isWhole(under)) && isWhole(over)
+            marks[bus.id] = .due(isAbove: isAbove)
+            taken += [BusTag.pill(bus.lineName, at: point), isAbove ? over : under]
+        }
+        /// On the road where there's room for its line and its minutes.
+        func dueWithRoom(_ bus: Bus, at point: CGPoint) -> Bool {
+            let pill = BusTag.pill(bus.lineName, at: point)
+            guard isFree(pill), isWhole(pill), let isAbove = [false, true].first(where: { isAbove in
+                let rect = BusTag.minutes(at: point, isAbove: isAbove)
+                return isFree(rect) && isWhole(rect) && isOffPlaces(rect)
+            }) else { return false }
+            marks[bus.id] = .due(isAbove: isAbove)
+            taken += [pill, BusTag.minutes(at: point, isAbove: isAbove)]
+            return true
+        }
+        var dots: [CGRect] = []
+        /// Where a line out from the bus comes clear of what it's under; nil where it would cross
+        /// another's words. It can pass a dot.
+        func start(from point: CGPoint, to offset: CGSize) -> CGSize? {
+            let words = taken.filter { !dots.contains($0) }
+            let under = words.filter { $0.contains(point) }, over = words.filter { !$0.contains(point) }
+            var start: CGSize?
+            for step in 0...24 {
+                let part = CGFloat(step) / 24, by = CGSize(width: offset.width * part, height: offset.height * part)
+                let at = CGPoint(x: point.x + by.width, y: point.y + by.height)
+                if over.contains(where: { $0.contains(at) }) { return nil }
+                if start == nil, !under.contains(where: { $0.contains(at) }) { start = by }
+            }
+            return start
+        }
+
+        /// In a tag beside the road, where there's room for one.
+        func isAside(_ bus: Bus, at point: CGPoint) -> Bool {
+            guard view.map({ $0.contains(point) }) ?? true else { return false }
+            var offsets = BusTag.asides(bus.lineName)
+            if case .aside(let last, _, _) = before[bus.id] { offsets.insert(last, at: 0) }
+            let free = offsets.lazy.compactMap { offset -> (CGSize, CGSize)? in
+                let rect = BusTag.aside(bus.lineName, at: point, by: offset)
+                guard view?.contains(rect) ?? true, isFree(rect), isWhole(rect), isOffPlaces(rect), let start = start(from: point, to: offset) else { return nil }
+                return (offset, start)
+            }.first
+            guard let (offset, start) = free else { return false }
+            let hasDot = isFree(BusTag.dot(at: point))
+            marks[bus.id] = .aside(by: offset, from: start, hasDot: hasDot)
+            taken.append(BusTag.aside(bus.lineName, at: point, by: offset))
+            if hasDot {
+                dots.append(BusTag.dot(at: point))
+                taken.append(BusTag.dot(at: point))
+            }
+            return true
+        }
+
+        if let bus = buses.first(where: { $0.id == yours }) {
+            if let point = points[bus.id] { due(bus, at: point) } else { marks[bus.id] = .due(isAbove: false) }
+        }
+        // Tapped with yours beside it: off to the side, not over yours. With no minutes to say there's
+        // nothing to put there, so it's a dot, or under yours, until they're apart.
+        if let bus = buses.first(where: { $0.id == selected && $0.id != yours }) {
+            if let point = points[bus.id] {
+                let says = saysDue && bus.dueAtStop != nil
+                if !dueWithRoom(bus, at: point), !(says && isAside(bus, at: point)) {
+                    if says || isFree(BusTag.pill(bus.lineName, at: point)) { due(bus, at: point) } else if isFree(BusTag.dot(at: point)) {
+                        marks[bus.id] = .dot
+                        taken.append(BusTag.dot(at: point))
+                    }
+                }
+            } else {
+                marks[bus.id] = .due(isAbove: false)
+            }
+        }
+        let yoursAndTapped = taken
+        var aside = 0
+        let others = buses.filter { marks[$0.id] == nil }
+            .sorted { ($0.dueAtStop ?? .distantFuture, $0.id) < ($1.dueAtStop ?? .distantFuture, $1.id) }
+        for bus in others {
+            guard let point = points[bus.id] else { continue }
+            let pill = BusTag.pill(bus.lineName, at: point), says = saysDue && bus.dueAtStop != nil
+            if says, dueWithRoom(bus, at: point) { continue }
+            if says, aside < mostAside, isAside(bus, at: point) {
+                aside += 1
+                continue
+            }
+            if isFree(pill), isWhole(pill) {
+                marks[bus.id] = .line
+                taken.append(pill)
+                continue
+            }
+            // It can lap the end of another's pill, but not its words, and nothing of yours.
+            let dot = BusTag.dot(at: point)
+            guard isFree(dot.insetBy(dx: 4, dy: 4)), !yoursAndTapped.contains(where: { $0.intersects(dot) }) else { continue }
+            marks[bus.id] = .dot
+            taken.append(dot)
         }
         return marks
-    }
-
-    /// Whether this bus's dot would land on the pill and minutes of a named one. MapKit draws
-    /// whatever is further south in front, so the bus behind yours would cover when yours is due.
-    static func isUnder(_ named: Coordinate, _ dot: Coordinate, across reach: Double = 32, degreesPerPoint: Double) -> Bool {
-        guard degreesPerPoint > 0 else { return false }
-        let across = (dot.longitude - named.longitude) * cos(named.latitude * .pi / 180) / degreesPerPoint
-        let down = (named.latitude - dot.latitude) / degreesPerPoint
-        return abs(across) < reach && down > -max(20, reach / 2) && down < 40
-    }
-
-    /// Whether a stop is where a bus's minutes would hang, under it: its ring, and you beside it,
-    /// would cover them.
-    static func isMinutesPlace(of bus: Coordinate, _ stop: Coordinate, degreesPerPoint: Double) -> Bool {
-        guard degreesPerPoint > 0 else { return false }
-        let across = (stop.longitude - bus.longitude) * cos(bus.latitude * .pi / 180) / degreesPerPoint
-        let down = (bus.latitude - stop.latitude) / degreesPerPoint
-        return abs(across) < 40 && down > -6 && down < 40
     }
 
     func clear() {
@@ -300,6 +552,8 @@ final class LiveBusStore {
     var selectedVehicleID: String? {
         didSet { syncSelectedBus() }
     }
+    /// The bus a route or Go is going for: drawn even while it waits to start behind another.
+    @ObservationIgnored var yours: String?
 
     struct StopFraming: Equatable, Sendable {
         var key: String
@@ -436,7 +690,8 @@ final class LiveBusStore {
     }
 
     /// Of the buses still to start, only the one about to: the rest would pile up at the first stop.
-    private static func filterDrawn(_ all: [TfLBuses.Bus], on route: TfLBuses.Route?, at now: Date, selectedID: String? = nil) -> [TfLBuses.Bus] {
+    /// Those `kept`, yours and one you've tapped, are there whatever they're doing.
+    static func filterDrawn(_ all: [TfLBuses.Bus], on route: TfLBuses.Route?, at now: Date, kept: Set<String> = []) -> [TfLBuses.Bus] {
         guard let route, !route.stops.isEmpty else { return [] }
         let startTime: (TfLBuses.Bus) -> Date = { bus in
             if route.stops.indices.contains(bus.nextStop), let due = bus.due[route.stops[bus.nextStop].id] {
@@ -447,7 +702,7 @@ final class LiveBusStore {
         let leaving = all.filter(\.waiting).min { startTime($0) < startTime($1) }
         return all.filter {
             !$0.waiting
-                || $0.id == selectedID
+                || kept.contains($0.id)
                 || ($0.id == leaving?.id && startTime($0) < now.addingTimeInterval(10 * 60))
         }
     }
@@ -1268,6 +1523,7 @@ final class LiveBusStore {
         var seen = Set<String>()
         let multi = watch.isMultiLine
         let known = snapshot
+        let kept = Set([selectedVehicleID, yours].compactMap { $0 })
 
         for item in watch.allLines {
             guard let entry = resolvedLines[item.lineID], isFresh(item.lineID, at: tick) else { continue }
@@ -1275,6 +1531,8 @@ final class LiveBusStore {
             // Due since TfL's last answer, by our clock alone: at the stop until TfL says it has left.
             let placedAt = max(observedAt ?? tick, tick.addingTimeInterval(-TripTimeline.catchGrace))
             let boardingID = entry.route.stops[entry.stopIndex].id
+            let stop = entry.route.stops[entry.stopIndex]
+            let calls = BusReach.Stop(stop.coordinate, platform: stop.letter)
             let held = placedAt >= tick ? [:] : Dictionary(
                 TfLBuses.buses(on: entry.route, from: predictions, at: placedAt, observedAt: observedAt)
                     .filter { $0.nextStop <= entry.stopIndex && $0.due[boardingID].map { $0 <= tick } ?? false }
@@ -1283,9 +1541,9 @@ final class LiveBusStore {
             // On multi-bus journey watches, show buses approaching your stop (or currently on your leg
             // / selected) so distant buses miles past your destination don't clutter the map.
             let candidate = multi
-                ? rawAll.filter { $0.nextStop <= (entry.endIndex ?? entry.stopIndex) + 1 || $0.id == selectedVehicleID }
+                ? rawAll.filter { $0.nextStop <= (entry.endIndex ?? entry.stopIndex) + 1 || kept.contains($0.id) }
                 : rawAll
-            let raw = Self.filterDrawn(candidate, on: entry.route, at: tick, selectedID: selectedVehicleID)
+            let raw = Self.filterDrawn(candidate, on: entry.route, at: tick, kept: kept)
             let routeKey = "\(item.lineID)|\(entry.route.direction)"
             let color = item.color ?? LineColors.color(line: item.lineName, mode: .bus)
 
@@ -1303,7 +1561,7 @@ final class LiveBusStore {
                 rendered.append(BusRenderState.Bus(
                     id: bus.id, lineID: item.lineID, lineName: item.lineName, color: color,
                     coordinate: bus.coordinate, heading: bus.heading, destination: bus.destination,
-                    dueAtStop: due, stopsAway: away, nearStop: near, waiting: bus.waiting
+                    dueAtStop: due, stopsAway: away, nearStop: near, waiting: bus.waiting, stop: calls
                 ))
             }
         }
@@ -1323,6 +1581,7 @@ final class LiveBusStore {
         render.isStale = false
         let busRed = LineColors.color(line: nil, mode: .bus)
         let arrivalsByVehicle = Dictionary(grouping: stopArrivals, by: \.vehicleID)
+        let kept = Set([selectedVehicleID].compactMap { $0 })
         var rendered: [BusRenderState.Bus] = []
         var seen = Set<String>()
 
@@ -1331,11 +1590,11 @@ final class LiveBusStore {
             let rawBuses = TfLBuses.buses(on: entry.route, from: stopPredictions, at: tick, observedAt: lastObservedAt)
             let filtered: [TfLBuses.Bus]
             if stopWatch.selectedLineID != nil {
-                filtered = Self.filterDrawn(rawBuses, on: entry.route, at: tick, selectedID: selectedVehicleID)
+                filtered = Self.filterDrawn(rawBuses, on: entry.route, at: tick, kept: kept)
             } else {
                 // In All-lines mode show buses approaching this stop (not already passed).
                 filtered = Self.filterDrawn(rawBuses.filter { $0.nextStop <= entry.stopIndex },
-                                            on: entry.route, at: tick, selectedID: selectedVehicleID)
+                                            on: entry.route, at: tick, kept: kept)
             }
             for rawBus in filtered where seen.insert(rawBus.id).inserted {
                 let bus = motion.smooth(rawBus, on: entry.route, routeKey: routeKey, at: tick)

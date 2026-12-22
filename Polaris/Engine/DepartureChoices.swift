@@ -10,8 +10,10 @@ struct DepartureChoices: Equatable, Sendable {
         var caption: String
         /// The caption is the time until it leaves, where nothing says what it would do to the trip.
         var isWait = false
-        /// You can't be at the stop by then.
+        /// You can't be at the stop by then, even at a run.
         var isTooSoon = false
+        /// Walking wouldn't get you there in time for it; running would.
+        var needsRun = false
         /// Its line, where it isn't the ride's.
         var line: String?
 
@@ -27,20 +29,20 @@ struct DepartureChoices: Equatable, Sendable {
     var yours: Choice? { choices.first(where: \.isYours) }
 
     /// - Parameters:
-    ///   - ready: when you can be at the stop at the soonest.
+    ///   - reach: which of them you could be there for.
     ///   - differences: what each would do to when you get there, where the route has worked it out;
     ///     one it leaves out is past what the later rides' departures cover.
     ///   - room: how many fit.
-    static func make(_ board: DepartureBoard?, for ride: Leg, ready: Date, now: Date, differences: [String: TimeInterval]? = nil,
+    static func make(_ board: DepartureBoard?, for ride: Leg, reach: BusReach, now: Date, differences: [String: TimeInterval]? = nil,
                      room: Int) -> DepartureChoices {
         guard let board else { return DepartureChoices() }
         // Gone ones are no choice; yours stays until the route moves on from it.
         let open = board.departures.filter { !$0.hasGone(at: now) || $0.id == board.plannedID }
         guard !open.isEmpty, room > 0 else { return DepartureChoices() }
-        // From the one before the first you can make, so there's one to run for. It doesn't move when
-        // you tap: what you tapped stays under your finger.
-        let first = open.firstIndex { !$0.isCancelled && !$0.isTooSoon(for: ride, ready: ready) } ?? open.count - 1
-        var start = max(0, first - 1)
+        // From the first you'd run for; with none, from the one just before the first you can make.
+        // It doesn't move when you tap: what you tapped stays under your finger.
+        let first = open.firstIndex { !$0.isCancelled && !$0.isTooSoon(for: reach) } ?? open.count - 1
+        var start = open[first].needsRun(for: reach) ? first : max(0, first - 1)
         if let yours = open.firstIndex(where: { $0.id == board.plannedID }) {
             if yours < start { start = yours }
             // With one after it, to see what missing it costs.
@@ -49,14 +51,14 @@ struct DepartureChoices: Equatable, Sendable {
         start = max(0, min(start, open.count - room))
         let shown = open[start..<min(open.count, start + room)]
         return DepartureChoices(choices: shown.map { departure in
-            choice(departure, on: board, for: ride, ready: ready, now: now, difference: differences?[departure.id], isWholeRoute: differences != nil)
+            choice(departure, on: board, for: ride, reach: reach, now: now, difference: differences?[departure.id], isWholeRoute: differences != nil)
         }, more: open.count - shown.count)
     }
 
-    private static func choice(_ departure: Departure, on board: DepartureBoard, for ride: Leg, ready: Date, now: Date,
+    private static func choice(_ departure: Departure, on board: DepartureBoard, for ride: Leg, reach: BusReach, now: Date,
                                difference: TimeInterval?, isWholeRoute: Bool) -> Choice {
         let yours = departure.id == board.plannedID
-        let tooSoon = !yours && departure.isTooSoon(for: ride, ready: ready)
+        let tooSoon = !yours && departure.isTooSoon(for: reach)
         let isWait = yours || (isWholeRoute && difference == nil)
         let caption: String = if departure.notRunning != nil {
             "not running"
@@ -73,7 +75,8 @@ struct DepartureChoices: Equatable, Sendable {
             change(difference ?? board.shownDifference(departure) ?? departure.expected.timeIntervalSince(ride.departure))
         }
         let line = ride.line.flatMap { Journey.normalise($0) == Journey.normalise(departure.line) ? nil : LinePill.shortName(departure.line) }
-        return Choice(departure: departure, isYours: yours, caption: caption, isWait: isWait, isTooSoon: tooSoon, line: line)
+        return Choice(departure: departure, isYours: yours, caption: caption, isWait: isWait, isTooSoon: tooSoon,
+                      needsRun: !tooSoon && departure.needsRun(for: reach), line: line)
     }
 
     /// "in 6 min", "now". Past an hour the time above says enough.
@@ -105,6 +108,7 @@ struct DepartureChoices: Equatable, Sendable {
         } else {
             parts.append(spokenChange(choice.caption))
         }
+        if choice.needsRun, !choice.isOff { parts.append("if you run") }
         if choice.departure.isRealtime, !choice.isOff { parts.append("live") }
         return parts.joined(separator: ", ")
     }
@@ -145,13 +149,13 @@ enum RideStatus: Equatable, Sendable {
             return .warning(service.map { "\(went) This is the \($0.expected.clock)." } ?? went)
         }
         guard let service else { return nil }
-        // Leaving before you can walk there: worth hurrying for, or not.
-        let tight = service.expected < ready
+        // Leaving before you can walk there: worth hurrying for, or a run. At the stop already it's neither.
+        let short = ready > now.addingTimeInterval(BusReach.atStop) ? ready.timeIntervalSince(service.expected) : 0
         if let bus {
             let place = LiveBusSummary.stopsAway(bus)
-            return .live(tight ? "Tight: hurry for this one. \(place)" : place)
+            return .live(short > PlannedTrip.hurry ? "Run for this one. \(place)" : short > 0 ? "Tight: hurry for this one. \(place)" : place)
         }
-        if tight { return .warning("Tight: you'd have to hurry") }
+        if short > 0 { return .warning(short > PlannedTrip.hurry ? "You'd have to run for this one" : "Tight: you'd have to hurry") }
         if service.isLate { return .late("\(Int((service.delay / 60).rounded())) min late") }
         switch state {
         case .loading: return .looking
@@ -166,8 +170,15 @@ enum RideStatus: Equatable, Sendable {
 }
 
 extension Departure {
-    /// It leaves before you could be at its stop, even hurrying.
-    func isTooSoon(for ride: Leg, ready: Date) -> Bool {
-        expected < ready.addingTimeInterval(extraWalk(from: ride) - PlannedTrip.hurry)
+    /// It leaves before you could be at its stop, even running there.
+    func isTooSoon(for reach: BusReach) -> Bool { !reach.canCatch(due: expected, at: stop) }
+
+    /// Walking, you'd be there after it has left; running, in time. Nobody's told to run for one
+    /// that may not be coming.
+    func needsRun(for reach: BusReach) -> Bool { reportedClosed == nil && reach.needsRun(due: expected, at: stop) }
+
+    /// The same, for a ride's own stop.
+    func isTooSoon(for ride: Leg, ready: Date, run: TimeInterval = 0) -> Bool {
+        isTooSoon(for: BusReach(ready: ready, run: run, now: ready, at: ride.stop))
     }
 }

@@ -350,14 +350,29 @@ final class MapScene {
     private(set) var busWatch: BusWatch?
     /// The bus a route is going for, by its registration: ringed among the others.
     private(set) var yourBus: String?
-    /// When the soonest bus you could catch is due at the watched ride's stop.
-    private(set) var busesFrom: Date?
+    /// The last of those TfL was following: still the one to show when its times drop out.
+    private(set) var lastBus: String?
+    /// Which of the watched ride's buses you could catch.
+    private(set) var busReach: BusReach?
+    /// How each bus was last drawn, so a tag beside the road stays put as they move.
+    @ObservationIgnored var busMarks: [String: BusRenderState.Mark] = [:]
+    /// The buses on show when TfL last answered: the ones to keep there while it doesn't.
+    @ObservationIgnored var lastShown: Set<String> = []
     /// The bus stop pressed on the map, showing live buses across its routes.
     private(set) var busStopWatch: BusStopWatch?
     /// Places a search turned up, pinned while the search is a page beside the map.
     private(set) var pins: [Place] = []
 
     var isJourney: Bool { if case .journey = content { true } else { false } }
+
+    /// The page that shows isn't a route's: which bus it was for, and which you could catch, go with it.
+    private func leaveRoute() {
+        yourBus = nil
+        lastBus = nil
+        busReach = nil
+        busMarks = [:]
+        lastShown = []
+    }
 
     func showHome() {
         // Leaving a pressed bus stop keeps the map where the rider was browsing (like Citymapper)
@@ -367,6 +382,7 @@ final class MapScene {
         case .home, .results, .journey: false
         }
         content = .home
+        leaveRoute()
         focusedLeg = nil
         busWatch = nil
         busStopWatch = nil
@@ -378,6 +394,7 @@ final class MapScene {
 
     func showResults(_ journeys: [Journey]) {
         let top = Array(journeys.prefix(4))
+        leaveRoute()
         busWatch = nil
         busStopWatch = nil
         guard content != .results(top) else { return }
@@ -392,8 +409,7 @@ final class MapScene {
             return
         }
         content = .journey(journey, destination: destination)
-        yourBus = nil
-        busesFrom = nil
+        leaveRoute()
         focusedLeg = nil
         busWatch = nil
         busStopWatch = nil
@@ -420,25 +436,32 @@ final class MapScene {
         frame(leg.path, withBus: holdsBus)
     }
 
-    /// The bus ride a route's page is following, the bus it's going for, and when the soonest you
-    /// could catch is due. The camera stays put.
-    func watch(_ watch: BusWatch?, yours: String?, from: Date?) {
+    /// The bus ride a route's page is following, the bus it's going for, and which others you could
+    /// catch. The camera stays put.
+    func watch(_ watch: BusWatch?, yours: String?, reach: BusReach?) {
         guard isJourney, busStopWatch == nil else { return }
+        if watch.map({ busWatch?.samePrimary(as: $0) != true }) ?? true { lastBus = nil }
         if busWatch != watch { busWatch = watch }
         if yourBus != yours { yourBus = yours }
-        if busesFrom != from { busesFrom = from }
+        if let yours, lastBus != yours { lastBus = yours }
+        if busReach != reach { busReach = reach }
     }
 
     /// Your bus is on the map: a route's page widens to take it in, unless you've moved the map or
-    /// the bus is so far off that your own route would shrink to fit it.
-    func takeIn(bus: Coordinate) {
+    /// the bus is so far off that your own route would shrink to fit it. Those you could get on
+    /// `sooner` come in on the same terms.
+    func takeIn(bus: Coordinate, sooner: [Coordinate] = []) {
         guard isJourney, busStopWatch == nil, !movedByYou, let frame = busFrame else { return }
-        let (own, both) = (Self.rect(frame.coordinates), Self.rect(frame.coordinates + [bus]))
+        let own = Self.rect(frame.coordinates)
         // A lone stop has no size of its own: a bus within a mile or so is worth the zoom.
         let limit = max(max(own.width, own.height) * 1.6, 2000 * MKMapPointsPerMeterAtLatitude(bus.latitude))
-        guard max(both.width, both.height) <= limit else { return }
+        let shown = ([bus] + sooner).reduce(into: frame.coordinates) { shown, bus in
+            let both = Self.rect(shown + [bus])
+            if max(both.width, both.height) <= limit { shown.append(bus) }
+        }
+        guard shown.count > frame.coordinates.count else { return }
         let atStop = isAtStop
-        self.frame(frame.coordinates + [bus], margin: frame.margin)
+        self.frame(shown, margin: frame.margin)
         (busFrame, isAtStop) = (frame, atStop)
     }
 
@@ -466,6 +489,7 @@ final class MapScene {
     /// A stop near you and one line leaving it, live where it's a London bus.
     func showStop(_ line: NearbyLine) {
         content = .stop(line.stopCoordinate, name: line.stopName, color: line.lineColor)
+        leaveRoute()
         focusedLeg = nil
         busStopWatch = nil
         busWatch = BusWatch(nearby: line)
@@ -476,6 +500,7 @@ final class MapScene {
     /// corridors, and live moving buses stay unobstructed.
     func showBusStop(_ stop: BusStop, selectedLine: String? = nil) {
         content = .busStop(stop)
+        leaveRoute()
         focusedLeg = nil
         busWatch = nil
         busStopWatch = BusStopWatch(stop: stop, selectedLineID: selectedLine)
@@ -526,8 +551,8 @@ final class MapScene {
                 follow(near: trip.leg.start, followsHeading: false)
             }
         case .waiting:
-            if let comingBus, let stop = trip.leg.start {
-                frame([stop, comingBus], metres: 120)
+            if !comingBuses.isEmpty, let stop = trip.leg.start {
+                frame([stop] + comingBuses, metres: 120)
             } else {
                 follow(near: trip.leg.start, followsHeading: false)
             }
@@ -538,14 +563,15 @@ final class MapScene {
         }
     }
 
-    /// Your bus on its way to the stop you're waiting at, where it was when last framed.
-    @ObservationIgnored private var comingBus: Coordinate?
+    /// Your bus on its way to the stop you're waiting at, and any before it, where they were when last framed.
+    @ObservationIgnored private var comingBuses: [Coordinate] = []
 
-    /// Waiting at a stop, the map holds you and the bus you're waiting for, and closes in as it
-    /// comes; without one it goes back to you. Moved by you, it stays where you put it.
-    func keepInView(comingBus bus: Coordinate?, for trip: LiveTrip) {
-        guard bus != nil || comingBus != nil else { return }
-        comingBus = bus
+    /// Waiting at a stop, the map holds you, the bus you're waiting for and any you could get on
+    /// first, and closes in as they come; without one it goes back to you. Moved by you, it stays
+    /// where you put it.
+    func keepInView(comingBuses buses: [Coordinate], for trip: LiveTrip) {
+        guard !buses.isEmpty || !comingBuses.isEmpty else { return }
+        comingBuses = buses
         if trip.phase == .waiting, !movedByYou { follow(trip: trip) }
     }
 

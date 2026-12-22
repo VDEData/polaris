@@ -42,6 +42,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
@@ -54,6 +55,7 @@ import polaris.android.ui.PolarisColors
 import polaris.android.ui.Symbol
 import polaris.android.ui.polaris
 import polaris.android.ui.shortLineName
+import polaris.engine.BusReach
 import polaris.engine.Departure
 import polaris.engine.DepartureBoard
 import polaris.engine.DepartureChoices
@@ -102,6 +104,9 @@ internal fun choiceState(departure: Departure, isYours: Boolean, isTooSoon: Bool
 /** One you'd have to run for is yours to run for. */
 internal val ChoiceState.canBeTaken: Boolean get() = this != ChoiceState.off && this != ChoiceState.gone
 
+/** It can be taken, at a run. */
+internal fun DepartureChoices.Choice.isRun(state: ChoiceState): Boolean = needsRun && state.canBeTaken
+
 /** On its way, by a live feed, and one you can be there for. */
 private fun DepartureChoices.Choice.isLive(state: ChoiceState) = departure.isRealtime && (state == ChoiceState.yours || state == ChoiceState.open)
 
@@ -125,25 +130,25 @@ internal fun PolarisColors.words(state: ChoiceState): Color = when (state) {
  * another takes it, re-timing the whole route. The last cell opens every departure ([onAll]; null
  * where there's nowhere to open them).
  *
- * @param ready when you can be at the stop at the soonest.
+ * @param reach which of them you could be there for.
  * @param differences what each would do to when you get there, in minutes.
  * @param isShared more than one line serves the ride, so each time says whose it is, whichever are on show.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun DeparturePicker(
-    board: DepartureBoard, ride: Leg, ready: Instant, now: Instant, differences: Map<String, Int>?,
+    board: DepartureBoard, ride: Leg, reach: BusReach, now: Instant, differences: Map<String, Int>?,
     onPick: (Departure) -> Unit, onAll: (() -> Unit)?, modifier: Modifier = Modifier, isShared: Boolean = false,
 ) {
     val fontScale = LocalDensity.current.fontScale
-    if (fontScale >= STACKED) return PickerRows(board, ride, ready, now, differences, onPick, onAll, modifier, isShared)
+    if (fontScale >= STACKED) return PickerRows(board, ride, reach, now, differences, onPick, onAll, modifier, isShared)
     val c = polaris
     val outline = MaterialTheme.colorScheme.outlineVariant
     val label = stringResource(R.string.picker_label)
     val take = stringResource(R.string.picker_take)
     BoxWithConstraints(modifier.fillMaxWidth()) {
         val more = if (onAll == null) 0f else ALL * maxOf(1f, fontScale)
-        val choices = DepartureChoices.make(board, ride, ready, now, differences, pickerRoom(maxWidth.value, fontScale, more)).choices
+        val choices = DepartureChoices.make(board, ride, reach, now, differences, pickerRoom(maxWidth.value, fontScale, more)).choices
         val isNamed = choices.saysLines(isShared)
         val height = pickerHeight(isNamed, fontScale).dp
         if (choices.isEmpty()) return@BoxWithConstraints NoneLeft(Modifier.height(height), more.dp, board.at(ride), onAll)
@@ -240,21 +245,29 @@ private fun Cell(choice: DepartureChoices.Choice, state: ChoiceState, line: Stri
             // On the time it's true of, and hung off it so the times stay in line.
             if (choice.isLive(state)) Box(Modifier.align(Alignment.TopEnd).offset(x = 7.dp, y = 2.dp).size(5.dp).background(polaris.live, androidx.compose.foundation.shape.CircleShape))
         }
-        Text(
-            choiceText(choice, state), style = MaterialTheme.typography.labelSmall.tabular,
-            fontWeight = if (isYours) FontWeight.SemiBold else FontWeight.Medium, color = polaris.words(state), textAlign = TextAlign.Center,
-        )
+        val style = MaterialTheme.typography.labelSmall.tabular.copy(fontWeight = if (isYours) FontWeight.SemiBold else FontWeight.Medium, textAlign = TextAlign.Center)
+        if (choice.isRun(state)) RunLabel(runText(choice, state), style, color = if (isYours) polaris.warningOnChosen else polaris.warning)
+        else Text(choiceText(choice, state), style = style, color = polaris.words(state))
+    }
+}
+
+/** What a departure you'd have to run for means, with the figure its bus has on the map. */
+@Composable
+internal fun RunLabel(text: String, style: TextStyle, modifier: Modifier = Modifier, color: Color = polaris.warning) {
+    Row(modifier, horizontalArrangement = Arrangement.spacedBy(1.dp), verticalAlignment = Alignment.CenterVertically) {
+        Symbol(R.drawable.sym_directions_run, null, Modifier.size(with(LocalDensity.current) { style.fontSize.toDp() }), tint = color)
+        Text(text, style = style, color = color)
     }
 }
 
 /** At large text they would be cut off side by side: one under another, yours ticked. */
 @Composable
 private fun PickerRows(
-    board: DepartureBoard, ride: Leg, ready: Instant, now: Instant, differences: Map<String, Int>?,
+    board: DepartureBoard, ride: Leg, reach: BusReach, now: Instant, differences: Map<String, Int>?,
     onPick: (Departure) -> Unit, onAll: (() -> Unit)?, modifier: Modifier, isShared: Boolean,
 ) {
     val c = polaris
-    val choices = DepartureChoices.make(board, ride, ready, now, differences, room = 4).choices
+    val choices = DepartureChoices.make(board, ride, reach, now, differences, room = 4).choices
     val isNamed = choices.saysLines(isShared)
     val take = stringResource(R.string.picker_take)
     Column(modifier.fillMaxWidth().selectableGroup()) {
@@ -279,7 +292,9 @@ private fun PickerRows(
                         if (choice.isLive(state)) LiveDot()
                     }
                     Text(
-                        listOfNotNull(line?.let(::shortLineName)?.ifEmpty { null }, choiceText(choice, state)).joinToString(", "),
+                        listOfNotNull(
+                            line?.let(::shortLineName)?.ifEmpty { null }, choiceText(choice, state), if (choice.isRun(state)) stringResource(R.string.picker_if_you_run) else null,
+                        ).joinToString(", "),
                         style = MaterialTheme.typography.bodyMedium, color = c.words(if (state == ChoiceState.yours) ChoiceState.open else state),
                     )
                 }

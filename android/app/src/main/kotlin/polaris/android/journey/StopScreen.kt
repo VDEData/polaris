@@ -78,6 +78,7 @@ import polaris.engine.Coordinate
 import polaris.engine.Journey
 import polaris.engine.JourneyMap
 import polaris.engine.LegMode
+import polaris.engine.BusReach
 import polaris.engine.LiveBusStore
 import polaris.engine.Loadable
 import polaris.engine.RGB
@@ -910,12 +911,15 @@ fun LiveBusesCard(
     modifier: Modifier = Modifier,
     /** The line planned for: a row for any other names its own, however few rows there are. */
     line: String? = null,
-    /** The walk from here to the stop, when there is one, to say which buses would take a run. */
+    /** Which of them you could still catch, as on the map: one that will have gone before you could run there isn't shown, and one you'd run for says so. */
+    reach: BusReach? = null,
+    /** The walk still to do, for those. */
     walkMinutes: Int? = null,
 ) {
     val c = polaris
     val largeText = LocalDensity.current.fontScale >= 1.5f
-    val lines = (listOfNotNull(line) + approaching.map { it.lineName }).distinctBy(Journey::normalise)
+    val shown = approaching.filter { reach?.canCatch(it.due, it.stop) ?: true }
+    val lines = (listOfNotNull(line) + shown.map { it.lineName }).distinctBy(Journey::normalise)
     Column(modifier.fillMaxWidth().surface(c).padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Symbol(R.drawable.sym_directions_bus, null, Modifier.size(16.dp), tint = c.tint)
@@ -937,8 +941,11 @@ fun LiveBusesCard(
             approaching.isEmpty() && !isLoading -> {
                 Text(stringResource(R.string.bus_stop_none), style = MaterialTheme.typography.bodySmall, color = c.inkSoft)
             }
+            shown.isEmpty() && approaching.isNotEmpty() -> {
+                Text(stringResource(R.string.bus_approaching_gone), style = MaterialTheme.typography.bodySmall, color = c.inkSoft)
+            }
             else -> {
-                approaching.take(4).forEachIndexed { index, item ->
+                shown.take(4).forEachIndexed { index, item ->
                     if (index > 0) HorizontalDivider(color = c.hairline)
                     val eta = formatEta(item.due, now)
                     val stopsText = item.stopsAway?.takeIf { it > 0 }?.let {
@@ -948,7 +955,6 @@ fun LiveBusesCard(
                         stop.letter?.takeIf { it.isNotEmpty() }?.let { stringResource(R.string.bus_stop_flag, it) } ?: stop.name.ifEmpty { null }
                     }
                     val detail = listOfNotNull(stopsText, otherStop?.let { stringResource(R.string.bus_approaching_from, it) }).joinToString(SEPARATOR)
-                    val tight = walkMinutes?.takeIf { item.isTight(it, now) }
                     Row(
                         Modifier
                             .fillMaxWidth()
@@ -997,10 +1003,10 @@ fun LiveBusesCard(
                             if (detail.isNotEmpty()) {
                                 Text(detail, style = MaterialTheme.typography.bodySmall, color = c.inkSoft)
                             }
-                            if (tight != null) {
-                                Text(
-                                    stringResource(R.string.bus_approaching_tight, tight),
-                                    style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, color = c.warning,
+                            if (reach?.needsRun(item.due, item.stop) == true) {
+                                RunLabel(
+                                    walkMinutes?.let { stringResource(R.string.bus_approaching_run, it) } ?: stringResource(R.string.bus_approaching_run_only),
+                                    MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
                                 )
                             }
                         }

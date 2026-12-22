@@ -34,6 +34,7 @@ import polaris.android.journey.LiveBusesCard
 import polaris.android.results.RouteCard
 import polaris.android.ui.PolarisTheme
 import polaris.android.ui.polaris
+import polaris.engine.BusReach
 import polaris.engine.Coordinate
 import polaris.engine.Journey
 import polaris.engine.Leg
@@ -92,7 +93,7 @@ class OtherBusesDeviceTest {
                             bus("244", "Abbey Wood", 6, 5, yours = true),
                             bus("178", "Woolwich Arsenal Station and Town Centre", 9, 8, yours = false),
                         ),
-                        isLoading = false, problem = null, now = now, onTapBus = {}, line = "244", walkMinutes = 5,
+                        isLoading = false, problem = null, now = now, onTapBus = {}, line = "244", reach = BusReach.of(now.plusSeconds(300), run = 150.0, now = now), walkMinutes = 5,
                         // As narrow as it is beside the times and the rail on the journey's page.
                         modifier = Modifier.padding(start = 84.dp),
                     )
@@ -107,7 +108,7 @@ class OtherBusesDeviceTest {
         compose.onNode(hasContentDescription("244, 380, 178, 96 or 422 and Jubilee", substring = true)).assertExists()
         // 08:55 has gone.
         compose.onNode(hasContentDescription("08:55", substring = true)).assertDoesNotExist()
-        compose.onNode(hasText("Tight\u00A0· 5\u00A0min walk")).assertExists()
+        compose.onNode(hasText("Run, 5\u00A0min walk")).assertExists()
         compose.onNode(hasText("2 stops away\u00A0· from Stop G")).assertExists()
         // The row is one thing to TalkBack, and its line is part of what it says.
         compose.onNode(hasText("380") and hasText("Belmarsh Prison") and hasClickAction()).assertExists()
@@ -116,7 +117,7 @@ class OtherBusesDeviceTest {
 
     @Test fun severalBusesOnOneCardAtTheLargestText() {
         show(night = true, fontScale = 2f)
-        compose.onNode(hasText("Tight\u00A0· 5\u00A0min walk")).assertExists()
+        compose.onNode(hasText("Run, 5\u00A0min walk")).assertExists()
         saveShot("21-other-buses-large-text")
     }
 

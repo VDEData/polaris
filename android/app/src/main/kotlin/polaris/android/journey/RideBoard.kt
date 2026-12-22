@@ -59,6 +59,7 @@ import polaris.android.ui.polaris
 import polaris.android.ui.shortLineName
 import polaris.android.ui.spokenList
 import polaris.android.ui.surface
+import polaris.engine.BusReach
 import polaris.engine.Departure
 import polaris.engine.DepartureBoard
 import polaris.engine.DepartureChoices
@@ -73,6 +74,7 @@ import polaris.engine.PlannedTrip
 import polaris.engine.StopName
 import polaris.engine.isTooSoon
 import polaris.engine.isTracked
+import polaris.engine.needsRun
 import java.time.Instant
 
 /** Every departure of a ride as its list shows them: worked out here, laid out below. */
@@ -88,6 +90,8 @@ internal data class RideDepartures(val board: DepartureBoard?, val list: Departu
         val named: Instant?,
         /** What it does to when you get there, in minutes; null for yours, and where it isn't known. */
         val change: Int?,
+        /** Walking, you'd be there after it; at a run you'd have it. */
+        val needsRun: Boolean = false,
     ) {
         /** Never one that's off or has gone: it isn't a choice any more. */
         val isYours: Boolean get() = state == ChoiceState.yours
@@ -95,7 +99,7 @@ internal data class RideDepartures(val board: DepartureBoard?, val list: Departu
         val isTooSoon: Boolean get() = state == ChoiceState.tooSoon
         /** It can be taken: not gone, cancelled or on a line with no service. */
         val isOpen: Boolean get() = state.canBeTaken
-        /** Gone, or before you can be there: further back than the ones to take. */
+        /** Gone, or before you can be there however you go: further back than the ones to take. */
         val isOut: Boolean get() = isGone || isTooSoon
         /** Its time is a live one and still matters: the dot beside it, which the list's last line explains. */
         val isLive: Boolean get() = departure.isRealtime && !isOut && state != ChoiceState.off
@@ -103,17 +107,17 @@ internal data class RideDepartures(val board: DepartureBoard?, val list: Departu
 
     companion object {
         /**
-         * @param ready when you can be at the stop at the soonest.
+         * @param reach which of them you could be there for; null where it isn't known.
          * @param differences what each would do to when the whole route gets there, in minutes.
          * @param arrival when it gets there now; null where it isn't worked out.
          * @param isLastRide no ride comes after it, so sooner at the stop off is sooner there.
          */
         fun of(
-            board: DepartureBoard?, ride: Leg, ready: Instant?, differences: Map<String, Int>, arrival: Instant?, now: Instant, isLastRide: Boolean = true,
+            board: DepartureBoard?, ride: Leg, reach: BusReach?, differences: Map<String, Int>, arrival: Instant?, now: Instant, isLastRide: Boolean = true,
         ): RideDepartures {
             val list = DepartureList.of(board, now)
             return RideDepartures(board, list, list.departures.map { departure ->
-                val state = choiceState(departure, isYours = departure.id == board?.plannedId, isTooSoon = ready != null && departure.isTooSoon(ride, ready), now)
+                val state = choiceState(departure, isYours = departure.id == board?.plannedId, isTooSoon = reach != null && departure.isTooSoon(reach), now)
                 val isYours = state == ChoiceState.yours
                 val difference = differences[departure.id]
                 val arrives = arrival?.let { if (isYours) it else difference?.let { minutes -> it.plusSeconds(minutes * 60L) } }
@@ -123,6 +127,7 @@ internal data class RideDepartures(val board: DepartureBoard?, val list: Departu
                     named = if (arrival != null && arrives == null && state == ChoiceState.open) departure.arrivalThere else null,
                     // Of the whole route, as the arrival beside it is; at the stop off where that's all there is.
                     change = if (isYours) null else difference ?: if (arrival == null && isLastRide) board?.arrivalMinutes(departure) else null,
+                    needsRun = state == ChoiceState.open && reach != null && departure.needsRun(reach),
                 )
             })
         }
@@ -130,13 +135,13 @@ internal data class RideDepartures(val board: DepartureBoard?, val list: Departu
         /** As the route's page has it, before Go. */
         fun of(plan: PlannedTrip, ride: Leg, now: Instant): RideDepartures {
             val differences = plan.differences[ride.id].orEmpty()
-            return of(plan.board(ride), ride, plan.ready[ride.id], differences, plan.journey.arrival.takeUnless { plan.needsAnother || differences.isEmpty() }, now, plan.journey.isLastRide(ride))
+            return of(plan.board(ride), ride, plan.reach(ride, now), differences, plan.journey.arrival.takeUnless { plan.needsAnother || differences.isEmpty() }, now, plan.journey.isLastRide(ride))
         }
 
         /** During Go. */
         fun of(trip: LiveTrip, ride: Leg, now: Instant): RideDepartures {
             val differences = trip.differences(ride)
-            return of(trip.board(ride)?.asOf(now), ride, trip.ready(ride), differences, trip.timeline.arrival.takeIf { differences.isNotEmpty() }, now, trip.journey.isLastRide(ride))
+            return of(trip.board(ride)?.asOf(now), ride, trip.reach(ride), differences, trip.timeline.arrival.takeIf { differences.isNotEmpty() }, now, trip.journey.isLastRide(ride))
         }
 
         private fun Journey.isLastRide(ride: Leg): Boolean = transitLegs.lastOrNull()?.id == ride.id
@@ -355,12 +360,11 @@ private fun Wait(row: RideDepartures.Row, now: Instant, side: Alignment.Horizont
             ChoiceState.tooSoon -> stringResource(R.string.board_too_soon)
             else -> change?.let { captionText(it) }
         }
-        val said = change?.let { spokenChange(it) }
-        means?.let {
-            Text(
-                it, if (said != null) Modifier.semantics { contentDescription = said } else Modifier, style = MaterialTheme.typography.labelMedium.tabular,
-                fontWeight = if (row.isYours) FontWeight.SemiBold else FontWeight.Medium, color = c.words(row.state),
-            )
-        }
+        val said = listOfNotNull(change?.let { spokenChange(it) }, if (row.needsRun) stringResource(R.string.picker_if_you_run) else null)
+            .joinToString(", ").ifEmpty { null }
+        val spoken = if (said != null) Modifier.semantics { contentDescription = said } else Modifier
+        val style = MaterialTheme.typography.labelMedium.tabular.copy(fontWeight = if (row.isYours) FontWeight.SemiBold else FontWeight.Medium)
+        if (row.needsRun) RunLabel(means ?: stringResource(R.string.board_run), style, spoken)
+        else means?.let { Text(it, spoken, style = style, color = c.words(row.state)) }
     }
 }

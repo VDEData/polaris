@@ -337,7 +337,7 @@ class PlannedTripTest {
         assertEquals("tfl-A", plan.service(bus)?.id)
         assertEquals(mapOf("tfl-B" to 0, "tfl-C" to 15), plan.differences[bus.id])
         assertEquals(mapOf("t40" to 15), plan.differences[train.id])
-        val choices = DepartureChoices.make(plan.board(bus), bus, plan.ready.getValue(bus.id), t0, plan.differences.getValue(bus.id), room = 4)
+        val choices = DepartureChoices.make(plan.board(bus), bus, plan.reach(bus, t0)!!, t0, plan.differences.getValue(bus.id), room = 4)
         assertEquals(listOf(DepartureChoices.Caption.In(8), DepartureChoices.Caption.Same, DepartureChoices.Caption.Change(15)), choices.choices.map { it.caption })
         // And tapping it does exactly that.
         val taken = PlannedTrip.make(journey, TimeMode.LeaveNow, mapOf(bus.id to DeparturePick(buses.departures[2], byYou = true)), t0) { if (it.id == bus.id) buses else trains }

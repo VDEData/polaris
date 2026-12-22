@@ -140,12 +140,13 @@ fun JourneyScreen(
     val busRide = journey?.let { RouteStep.busRide(it, dockedLeg?.id?.takeIf { docks }, focused, now) }
     val busWatch = busRide?.let(planner::watch)
     val yours = busRide?.let { if (following != null) following.board(it)?.planned else plan?.service(it) }?.let { BusSnapshot.vehicle(it.id) }
-    val busesFrom = busRide?.let { if (following != null) following.busesFrom(it) else plan?.ready?.get(it.id)?.let(LiveBusStore::from) }
+    val busReach = busRide?.let { if (following != null) following.busReach(it) else plan?.reach(it, now) }
+    val isAboard = following?.isOnBus == true && following.leg.id == busRide?.id
     val atStop = dockedLeg?.takeIf { docks }
     val window = framedAgainKey()
     // A step tapped again is framed again: the map may have been moved since.
     var asked by rememberSaveable { mutableIntStateOf(0) }
-    val content = remember(journey, query, night, focused, busWatch, busRide?.id, yours, busesFrom, atStop, window, asked) {
+    val content = remember(journey, query, night, focused, busWatch, busRide?.id, yours, busReach, isAboard, atStop, window, asked) {
         journey?.let { j ->
             val drawing = JourneyMap.drawing(j, night, query?.origin?.takeUnless { it.isCurrentLocation }?.coordinate, query?.destination?.takeUnless { it.isCurrentLocation }?.coordinate)
             val leg = j.legs.firstOrNull { it.id == focused }
@@ -153,7 +154,7 @@ fun JourneyScreen(
                 ?: leg?.path?.takeIf { it.size > 1 }?.let { p -> JourneyMap.Bounds(p.minOf { it.latitude }, p.minOf { it.longitude }, p.maxOf { it.latitude }, p.maxOf { it.longitude }) }
             MapScene.Content(
                 drawing = drawing, frame = frame ?: drawing.bounds, fitKey = "$window:$asked",
-                busWatch = busWatch, busMarks = LiveBusStore.Marks(yours, onlyComing = true, isWholeRoute = atStop == null, from = busesFrom),
+                busWatch = busWatch, busMarks = LiveBusStore.Marks(yours, reach = busReach, isAboard = isAboard, isWholeRoute = atStop == null),
                 holdsBus = if (atStop != null) atStop.id == busRide?.id else leg == null || BusWatch.fromLeg(leg) != null,
                 allowsBusStopLayer = true, muteBusStops = true, allowJourneyStopTap = true,
             )

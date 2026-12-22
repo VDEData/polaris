@@ -72,6 +72,8 @@
     <string name="journey_stop_letter">Stop %s</string>
     <!-- The departure you\'re going for leaves from another stop: "Stop F, 80 m further on". -->
     <string name="journey_stop_further">%1$s, %2$s further on</string>
+    <!-- The same for a stop you come to before the ride\'s own: "Stop F, 80 m nearer". -->
+    <string name="journey_stop_nearer">%1$s, %2$s nearer</string>
     <string name="journey_another_stop">Another stop</string>
     <string name="journey_live">Live</string>
     <string name="journey_found_by">Found by %s</string>
@@ -99,6 +101,8 @@
     <string name="strip_now">now</string>
     <!-- Under a departure's time: how long until it leaves. -->
     <string name="strip_wait">in %1$d min</string>
+    <!-- The same beside a figure running, for one you'd have to run for. -->
+    <string name="strip_wait_run">%1$d\u00A0min</string>
     <!-- Under one an hour or more off, where nothing says what it would do to the trip. -->
     <string name="strip_wait_long">later</string>
     <string name="strip_too_soon">too soon</string>
@@ -118,6 +122,8 @@
     <string name="picker_spoken_later">gets you there %s later</string>
     <string name="picker_spoken_sooner">gets you there %s sooner</string>
     <string name="picker_spoken_live">live</string>
+    <!-- After what a departure would do, where walking to the stop would be too slow for it. -->
+    <string name="picker_if_you_run">if you run</string>
     <plurals name="picker_spoken_minutes">
         <item quantity="one">%s minute</item>
         <item quantity="other">%s minutes</item>
@@ -136,6 +142,8 @@
     </plurals>
     <string name="ride_tight_live">Tight: hurry for this one. %s</string>
     <string name="ride_tight">Tight: you\'d have to hurry</string>
+    <string name="ride_run_live">Run for this one. %s</string>
+    <string name="ride_run">You\'d have to run for this one</string>
     <string name="ride_on_time">On time</string>
     <string name="ride_late">%s\u00A0min late</string>
     <string name="ride_not_running">The %1$s isn\'t running. %2$s</string>
@@ -165,6 +173,8 @@
     <string name="board_not_running">Not running</string>
     <string name="board_may_not_run">May not run</string>
     <string name="board_too_soon">Too soon</string>
+    <!-- Beside a running figure, where nothing says what taking it would do to the trip. -->
+    <string name="board_run">run</string>
     <string name="board_gone">Gone</string>
     <string name="board_now">Now</string>
     <string name="board_minutes">%s\u00A0min</string>
@@ -246,7 +256,9 @@
     <string name="bus_approaching_yours">Yours</string>
     <!-- After how many stops away it is: another bus that leaves from a different stop. -->
     <string name="bus_approaching_from">from %s</string>
-    <string name="bus_approaching_tight">Tight\u00A0· %s\u00A0min walk</string>
+    <string name="bus_approaching_run">Run, %s\u00A0min walk</string>
+    <string name="bus_approaching_run_only">Run</string>
+    <string name="bus_approaching_gone">The buses coming now go before you\'d be there.</string>
     <plurals name="bus_stops_away">
         <item quantity="one">%d stop away</item>
         <item quantity="other">%d stops away</item>

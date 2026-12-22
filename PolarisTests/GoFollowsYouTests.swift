@@ -486,6 +486,8 @@ struct GoFollowsYouTests {
         GoBusTests.tick(drive, 334, at: T.a)
         #expect(trip.legIndex == 0 && trip.phase == .walking)
         #expect(Self.headline(trip) == "Walk to B")
+        #expect(trip.card?.title.hasPrefix("Run for the \(GoBusTests.after(420).clock) 25") == true, "280 m in 86 seconds")
+        GoBusTests.tick(drive, 364, at: T.a)
         #expect(trip.card?.title.hasPrefix("At this pace you'll miss the \(GoBusTests.after(420).clock) 25") == true)
         #expect(trip.gone == nil)
         // It goes, and the next is the one to walk for: no question about a bus you were never at.

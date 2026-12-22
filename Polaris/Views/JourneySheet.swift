@@ -91,7 +91,7 @@ struct JourneySheet: View {
         .onChange(of: plan?.lost, initial: true) { if let plan { planner.settle(plan) } }
         // The map follows the bus this route is going for.
         .onChange(of: plan.map { watching($0, at: now) }, initial: true) { _, watching in
-            if let watching { scene.watch(watching.watch, yours: watching.yours, from: watching.from) }
+            if let watching { scene.watch(watching.watch, yours: watching.yours, reach: watching.reach) }
         }
         .scrollIndicators(.hidden)
         // On the Duo's cover during Go the column beside the sheet holds nothing (Go has no bar),
@@ -161,7 +161,7 @@ struct JourneySheet: View {
         scene.showJourney(journey, to: query.destination)
         // Back from a ride's departures, which put their own stop's buses on the map.
         let watching = watching(planner.plan(journey, leaving: query.time, at: .now), at: .now)
-        scene.watch(watching.watch, yours: watching.yours, from: watching.from)
+        scene.watch(watching.watch, yours: watching.yours, reach: watching.reach)
     }
 
     /// During Go on the Duo's cover, below full height: the column beside the sheet is free.
@@ -184,7 +184,7 @@ struct JourneySheet: View {
     private struct Watching: Equatable {
         var watch: BusWatch?
         var yours: String?
-        var from: Date?
+        var reach: BusReach?
     }
 
     /// The bus ride the map follows: the one picked out on the page, or the next one leaving soon.
@@ -192,7 +192,7 @@ struct JourneySheet: View {
         let rides = journey.transitLegs.filter { $0.mode == .bus && TripPlanner.isSoon($0, at: now) }
         guard let ride = rides.first(where: { $0.id == scene.focusedLeg }) ?? rides.first else { return Watching() }
         return Watching(watch: planner.watch(ride), yours: plan.service(ride).flatMap { BusSnapshot.vehicle($0.id) },
-                        from: plan.ready[ride.id].map(BusRenderState.from(ready:)))
+                        reach: plan.reach(for: ride, at: now))
     }
 
     /// Each ride's board, as loaded.

@@ -68,6 +68,7 @@ import polaris.android.R
 import polaris.android.app.AppGraph
 import polaris.android.journey.DeparturePicker
 import polaris.android.journey.FilledText
+import polaris.android.journey.LiveBusesCard
 import polaris.android.journey.PickerPlaceholder
 import polaris.android.journey.STACKED
 import polaris.android.journey.RouteStep
@@ -94,6 +95,7 @@ import polaris.android.ui.polaris
 import polaris.android.ui.surface
 import polaris.android.ui.lineColor
 import polaris.android.trip.LocationProblem
+import polaris.engine.BusReach
 import polaris.engine.BusWatch
 import polaris.engine.JourneyMap
 import polaris.engine.Connection
@@ -103,7 +105,9 @@ import polaris.engine.Leg
 import polaris.engine.LiveBusStore
 import polaris.engine.LiveTrip
 import polaris.engine.Loadable
+import polaris.engine.stop
 import java.time.Instant
+import kotlin.math.roundToInt
 
 /**
  * Go, the live trip (iOS's `LiveGuide` and `GuidanceBanner`): across the top of the map, the
@@ -158,10 +162,33 @@ fun GoScreen(key: GoPage, graph: AppGraph, openSettings: () -> Unit, openBoard: 
     // Once there, there's nothing left to stop.
     val askEnd: () -> Unit = { if (trip.arrived) end() else ending = true }
 
-    OnTheMap(key, graph, trip, words, now)
+    // On the way to a bus, which to go for is the thing to decide, so its departures lead; at the stop, or
+    // where Go can't see you, the step you tap comes first.
+    val ahead = trip.departuresAhead
+    val isOnTheWay = ahead != null && trip.nextRide != null && trip.trustedPosition != null
+    // The buses, asked for by a tap, until the step changes: on where yours is, with the next couple you
+    // could catch, or on another's row.
+    var busesShown by remember(trip.journey, trip.legIndex, trip.isWaiting) { mutableStateOf<BusesShown?>(null) }
+    val sheet = LocalSheet.current
+    val showBuses: (String?) -> Unit = show@{ tapped ->
+        val stop = (trip.nextRide ?: trip.leg).path.firstOrNull() ?: return@show
+        val buses = graph.liveBuses
+        // Picked out, as on a route's page, which also draws one waiting behind another to start.
+        buses.selectBus(tapped)
+        val row = tapped?.let(buses::whereIs)
+        val places = if (row != null) listOf(stop, row) else buses.rendered.value.around(stop, trip.busReach, trip.markedBus)
+        if (places.isEmpty()) return@show
+        val yours = trip.markedBus?.let(buses::whereIs)
+        busesShown = BusesShown(
+            JourneyMap.around(places, Waiting.STREET), (busesShown?.asked ?: 0) + 1,
+            isFollowed = row == null && (yours == null || Waiting.step(JourneyMap.metres(yours, stop)) != null),
+        )
+        // At full height the sheet is over the map.
+        if (sheet.state?.rest == Rest.Full) sheet.request(Rest.Half)
+    }
+    OnTheMap(key, graph, trip, words, now, busesShown)
     // A new faster way raises the sheet from its low rest so the card and its buttons are whole,
     // as iOS does (wide open the card already shows it). So does a question.
-    val sheet = LocalSheet.current
     val offered = trip.offer?.journey?.id ?: trip.asking?.let { "asking.${it.leg}.${it.departure}" } ?: if (trip.overshot) "past.${trip.legIndex}" else null
     // It raises the sheet so its card, with both its choices, is in view: to half, or at large text
     // (where the choices stack) to full.
@@ -190,7 +217,12 @@ fun GoScreen(key: GoPage, graph: AppGraph, openSettings: () -> Unit, openBoard: 
         Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Header(trip, words, openSettings, askEnd)
             UndoRow(trip, words)
-            if (trip.asking != null || trip.overshot) Question(trip, words) else StepButton(trip, words)
+            if (trip.asking != null || trip.overshot) Question(trip, words) else {
+                // The next few buses too, where that leaves most of the window to the map.
+                val height = LocalWindowLayout.current.height
+                if (isOnTheWay && !largeText && height.isSpecified && height >= 640.dp) Departures(ahead.ride, trip, now, openBoard)
+                StepButton(trip, words)
+            }
         }
     }) {
         val list = rememberLazyListState()
@@ -222,7 +254,9 @@ fun GoScreen(key: GoPage, graph: AppGraph, openSettings: () -> Unit, openBoard: 
                     if (offer != null) OfferCard(trip, words.said(offer), trip.offer)
                     else if (status != null) StatusCard(status, words, if (again) trip::findFaster else null)
                 }) else null)
+                slot("onTheWay", if (isOnTheWay) ({ DeparturesCard(ahead.ride, graph, trip, now, openBoard, showBuses) }) else null)
                 slot("step", if (trip.manualStep != null && !trip.overshot) ({ StepButton(trip, words) }) else null)
+                slot("atTheStop", if (ahead != null && !isOnTheWay) ({ DeparturesCard(ahead.ride, graph, trip, now, openBoard, showBuses) }) else null)
                 slot("later", if (trip.isUpcoming) ({
                     val (title, detail) = words.leaveLater(trip)
                     Notice(R.drawable.sym_event, c.tint, title, detail)
@@ -236,29 +270,10 @@ fun GoScreen(key: GoPage, graph: AppGraph, openSettings: () -> Unit, openBoard: 
                         Text(stringResource(R.string.go_find_faster), fontWeight = FontWeight.SemiBold, color = c.tint)
                     }
                 }) else null)
-                val ride = trip.nextRide ?: trip.leg.takeIf { trip.isWaiting }
-                slot("strip", if (ride != null) ({
-                    Column(Modifier.fillMaxWidth().surface(c).padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            // The line and stop you're going for, which another line's bus may have made different.
-                            val active = trip.activeLeg(if (trip.nextRide == null) trip.legIndex else trip.legIndex + 1)
-                            LinePill(active)
-                            Text(active.fromName, style = MaterialTheme.typography.titleSmall, color = c.ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        }
-                        // The same control as on the route's page, for the whole trip from here.
-                        val board = trip.board(ride)?.asOf(now)
-                        val state = graph.departures.board(ride)
-                        when {
-                            board != null && board.departures.isNotEmpty() ->
-                                DeparturePicker(board, ride, trip.ready(ride) ?: now, now, trip.differences(ride), onPick = { trip.pick(it, ride) }, onAll = { openBoard(ride) }, isShared = RouteStep.isShared(ride, board))
-                            state is Loadable.Failed -> Text(reasonText(state.reason), style = MaterialTheme.typography.bodySmall, color = c.inkSoft)
-                            board != null || state is Loadable.Loaded -> Text(stringResource(R.string.strip_none), style = MaterialTheme.typography.bodySmall, color = c.inkSoft)
-                            else -> PickerPlaceholder(isShared = RouteStep.isShared(ride, board))
-                        }
-                        // Whether you'll make it is said above, so here only where it is.
-                        RideStatus.make(board?.planned, graph.planner.bus(board?.planned, ride, now), lost = null, state = null, ready = now, now = now)?.let { StatusLine(it) }
-                    }
-                }) else null)
+                val ride = (trip.nextRide ?: trip.leg.takeIf { trip.isWaiting }).takeIf { ahead == null }
+                slot("strip", if (ride != null) ({ DeparturesCard(ride, graph, trip, now, openBoard, showBuses) }) else null)
+                // No departures to choose from yet: what's coming, from TfL alone.
+                slot("buses", if (ride != null && !trip.isUpcoming && BusWatch.fromLeg(ride) != null) ({ ComingBuses(ride, graph, trip, now, showBuses) }) else null)
                 slot("steps") { Steps(trip, words, onJump = { jumping = it }) }
                 // Refused, or turned off: Go carries on here; the way to change it, never asked again unprompted.
                 slot("notifications", if (notificationsOff && !trip.arrived) ({
@@ -270,6 +285,53 @@ fun GoScreen(key: GoPage, graph: AppGraph, openSettings: () -> Unit, openBoard: 
             }
         }
     }
+}
+
+/** The control the route's page has, for the whole trip from here: tap one to go for it, "All" for the list. Nothing with no departures. */
+@Composable
+private fun Departures(ride: Leg, trip: LiveTrip, now: Instant, openBoard: (Leg) -> Unit) {
+    val board = trip.board(ride)?.asOf(now)?.takeIf { it.departures.isNotEmpty() } ?: return
+    DeparturePicker(
+        board, ride, trip.reach(ride) ?: BusReach.of(now, now = now, at = ride.stop), now, trip.differences(ride), onPick = { trip.pick(it, ride) }, onAll = { openBoard(ride) },
+        isShared = RouteStep.isShared(ride, board),
+    )
+}
+
+/** The next ride's line and stop, its departures, and where yours is, which shows the buses on the map. */
+@Composable
+private fun DeparturesCard(ride: Leg, graph: AppGraph, trip: LiveTrip, now: Instant, openBoard: (Leg) -> Unit, showBuses: (String?) -> Unit) {
+    val c = polaris
+    Column(Modifier.fillMaxWidth().surface(c).padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            // The line and stop you're going for, which another line's bus may have made different.
+            val active = trip.activeLeg(if (trip.nextRide == null) trip.legIndex else trip.legIndex + 1)
+            LinePill(active)
+            Text(active.fromName, style = MaterialTheme.typography.titleSmall, color = c.ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+        val board = trip.board(ride)?.asOf(now)
+        val state = graph.departures.board(ride)
+        when {
+            board != null && board.departures.isNotEmpty() -> Departures(ride, trip, now, openBoard)
+            state is Loadable.Failed -> Text(reasonText(state.reason), style = MaterialTheme.typography.bodySmall, color = c.inkSoft)
+            board != null || state is Loadable.Loaded -> Text(stringResource(R.string.strip_none), style = MaterialTheme.typography.bodySmall, color = c.inkSoft)
+            else -> PickerPlaceholder(isShared = RouteStep.isShared(ride, board))
+        }
+        // Whether you'll make it is said by the card on the walk, so here only where it is.
+        RideStatus.make(board?.planned, graph.planner.bus(board?.planned, ride, now), lost = null, state = null, ready = now, now = now)
+            ?.let { StatusLine(it, show = { showBuses(null) }.takeIf { _ -> it is RideStatus.Coming && !trip.isUpcoming }) }
+    }
+}
+
+/** The buses TfL has on their way to [ride]'s stop that you could catch, where the stop's own departures aren't to be had. */
+@Composable
+private fun ComingBuses(ride: Leg, graph: AppGraph, trip: LiveTrip, now: Instant, showBuses: (String?) -> Unit) {
+    val coming by graph.liveBuses.sheet.collectAsStateWithLifecycle()
+    if (coming.approaching.isEmpty()) return
+    val walk = trip.remainingWalk?.takeIf { trip.nextRide != null }
+    LiveBusesCard(
+        coming.approaching, isLoading = false, problem = null, now = now, onTapBus = showBuses, line = ride.line,
+        reach = trip.busReach, walkMinutes = walk?.let { maxOf(1, (it / Connection.walkingSpeed / 60).roundToInt()) },
+    )
 }
 
 /** The trip's clock, every second inside the last two minutes before a ride leaves (the seconds countdown), else at Go's own looks. */
@@ -301,15 +363,22 @@ private fun replanLine(trip: LiveTrip): Line? = when (val state = trip.replan) {
     else -> trip.replanStatus?.takeIf { trip.connection == null && trip.gone == null }?.let(Line::Message)
 }
 
+/**
+ * The stop and its buses, framed because you [asked]: once more for each time you do. Waiting at the
+ * stop the map goes on closing in as they come ([isFollowed]), but not on one asked for by its row, or
+ * with yours still too far off for that.
+ */
+internal data class BusesShown(val frame: JourneyMap.Bounds, val asked: Int, val isFollowed: Boolean)
+
 /** What the map shows during Go, whichever of its pages is on top: the way to go, with its instruction across the top. */
 @Composable
-internal fun OnTheMap(key: NavKey, graph: AppGraph, trip: LiveTrip, words: GoWords, now: Instant) {
+internal fun OnTheMap(key: NavKey, graph: AppGraph, trip: LiveTrip, words: GoWords, now: Instant, busesShown: BusesShown? = null) {
     // The trip is one object that changes inside, so each part is handed what it shows (Compose
     // skips a part whose arguments haven't changed, and doesn't count an argument it never reads).
     // The timetable at the stop knows more buses that would do than the plan may: the map follows those too.
     val busRide = trip.leg.takeIf { BusWatch.fromLeg(it) != null } ?: trip.nextRide
     val otherBuses = busRide?.let { graph.departures.board(it)?.value?.alternativeBusLines(it) }.orEmpty()
-    GoMap(key, trip, trip.journey, trip.legIndex, trip.estimatedPosition, busRide, otherBuses, trip.markedBus, trip.busesFrom)
+    GoMap(key, trip, trip.journey, trip.legIndex, trip.estimatedPosition, busRide, otherBuses, LiveBusStore.Marks(trip.markedBus, trip.heldBus, trip.busReach, trip.isOnBus), busesShown)
     Banner(key, trip, words, now)
 }
 
@@ -317,7 +386,7 @@ internal fun OnTheMap(key: NavKey, graph: AppGraph, trip: LiveTrip, words: GoWor
 @Composable
 private fun GoMap(
     key: NavKey, trip: LiveTrip, journey: polaris.engine.Journey, index: Int, estimate: polaris.engine.Coordinate?,
-    busRide: Leg?, otherBuses: List<Leg.AlternativeLine>, yours: String?, from: Instant?,
+    busRide: Leg?, otherBuses: List<Leg.AlternativeLine>, marks: LiveBusStore.Marks, busesShown: BusesShown?,
 ) {
     val night = polaris.isNight
     val drawing = remember(journey, night) {
@@ -340,12 +409,13 @@ private fun GoMap(
         key,
         MapScene.Content(
             drawing = drawing,
-            frame = frame,
+            frame = busesShown?.frame ?: frame,
             estimate = estimate,
-            fitKey = window,
+            fitKey = if (busesShown != null) "$window buses ${busesShown.asked}" else window,
             busWatch = busWatch,
-            busMarks = if (yours == null && from == null) null else LiveBusStore.Marks(yours = yours, from = from),
-            waiting = waiting,
+            busMarks = marks,
+            waiting = waiting.takeIf { busesShown?.isFollowed != false },
+            showsBuses = busesShown != null,
             allowsBusStopLayer = false,
             allowJourneyStopTap = false,
         ),
@@ -582,14 +652,15 @@ private fun connectionNotice(trip: LiveTrip, words: GoWords, now: Instant, probl
             val status = trip.replanStatus.takeIf { connection.verdict == Connection.Verdict.comfortable }
             if (status is ReplanMessage.LongWait) StatusCard(Line.Message(status), words, null) else {
                 val departure = trip.nextRideDeparture ?: ride.departure
+                val isARun = trip.isARun
                 val (icon, tint) = when (connection.verdict) {
                     Connection.Verdict.comfortable -> R.drawable.go_check to c.live
                     Connection.Verdict.tight -> R.drawable.sym_directions_walk to c.warning
-                    Connection.Verdict.missing -> R.drawable.sym_warning to c.warning
+                    Connection.Verdict.missing -> (if (isARun) R.drawable.sym_directions_run else R.drawable.sym_warning) to c.warning
                 }
                 val detail = (status as? ReplanMessage.OtherRide)?.let(words::timing)
-                    ?: words.advice(trip, connection, ride, now)
-                Notice(icon, tint, words.connection(connection, trip.activeLeg(trip.legIndex + 1), departure, trip.platform(ride)), detail)
+                    ?: words.advice(trip, connection, ride)
+                Notice(icon, tint, words.connection(connection, trip.activeLeg(trip.legIndex + 1), departure, trip.platform(ride), isARun), detail)
             }
         })
         trip.missedRide && gone != null -> ({

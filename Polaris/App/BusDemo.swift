@@ -1,11 +1,13 @@
 #if DEBUG
 import Foundation
 
-/// `-demo -demoBus live|two|none|down|lost`: opens a route's page on a canned bus trip, King's Cross to
+/// `-demo -demoBus live|two|busy|none|down|lost`: opens a route's page on a canned bus trip, King's Cross to
 /// Newington Green, with buses that move. The route, stops and times are made up here and answered in
 /// TfL's own shape, so the real reading, matching and picking runs; nothing is fetched for it.
 /// - `live`: one line, a bus every few minutes.
 /// - `two`: a second line that would do, and a train to change to.
+/// - `busy`: six minutes from the stop, on a street with a bus a minute on two lines: ones you'd run
+///   for, and one nobody could get.
 /// - `none`: TfL answers with no buses, so the timetable stands.
 /// - `down`: TfL can't be reached.
 /// - `lost`: TfL answers once, then no more: after two minutes the buses stop.
@@ -38,7 +40,9 @@ enum BusDemo {
     ]
     private static let on = 4, off = 10
 
-    private static let here = Coordinate(latitude: 51.5312, longitude: -0.1245)
+    private static let here = scenario == "busy" ? Coordinate(latitude: 51.5272, longitude: -0.1197) : Coordinate(latitude: 51.5312, longitude: -0.1245)
+    /// Minutes to the stop on foot.
+    private static let walk: Double = scenario == "busy" ? 6 : 3
     private static let there = Coordinate(latitude: 51.5518, longitude: -0.0846)
     private static func place(_ index: Int) -> Coordinate { Coordinate(latitude: calls[index].latitude, longitude: calls[index].longitude) }
 
@@ -47,6 +51,8 @@ enum BusDemo {
         switch scenario {
         case "none": []
         case "two": [("73", "LTZ1701", 3), ("476", "LTZ2102", 6), ("73", "LTZ1702", 9), ("73", "LTZ1703", 16), ("476", "LTZ2103", 21)]
+        case "busy": [("476", "LTZ2100", 1.2), ("73", "LTZ1701", 3.3), ("476", "LTZ2101", 5.6), ("73", "LTZ1702", 7.8), ("476", "LTZ2102", 8.4),
+                      ("73", "LTZ1703", 9.6), ("73", "LTZ1704", 12), ("476", "LTZ2103", 15)]
         default: [("73", "LTZ1701", 2.5), ("73", "LTZ1702", 7), ("73", "LTZ1703", 13), ("73", "LTZ1704", 19), ("73", "LTZ1705", 26)]
         }
     }
@@ -60,15 +66,17 @@ enum BusDemo {
         func at(_ minutes: Double) -> Date { began + minutes * 60 }
         let red = LineColors.color(line: "73", mode: .bus)
         var legs = [
-            Leg(mode: .walk, fromName: "King's Cross", toName: "King's Cross St. Pancras Station", departure: at(3), arrival: at(6),
-                distanceMeters: 210, path: [here, place(on)]),
+            Leg(mode: .walk, fromName: "King's Cross", toName: "King's Cross St. Pancras Station", departure: at(6 - walk), arrival: at(6),
+                distanceMeters: 70 * walk, path: [here, place(on)]),
             Leg(mode: .bus, line: "73", lineColor: red, headsign: "Stoke Newington, Common", fromName: "King's Cross St. Pancras Station",
                 toName: "Newington Green", departure: at(6), arrival: at(24), stopCount: off - on, path: (on...off).map(place),
                 platform: "E", intermediateStops: calls[(on + 1)..<off].map(\.name)),
         ]
-        if scenario == "two" {
+        if scenario == "two" || scenario == "busy" {
             legs[1].alternativeLines = [Leg.AlternativeLine(line: "476", lineColor: red, headsign: "Northumberland Park",
                                                             fromName: "King's Cross St. Pancras Station", start: place(on), end: place(off))]
+        }
+        if scenario == "two" {
             legs += [
                 Leg(mode: .walk, fromName: "Newington Green", toName: "Canonbury Station", departure: at(24), arrival: at(30), distanceMeters: 480,
                     path: [place(off), Coordinate(latitude: 51.5482, longitude: -0.0921)]),

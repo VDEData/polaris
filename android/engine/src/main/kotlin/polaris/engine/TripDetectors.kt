@@ -31,7 +31,9 @@ class BoardingDetector {
     /**
      * The ride you're on, among the rides from [first] to [last] (or the end), once you've shown it.
      * [corroborated] is the leg whose live bus just left your stop and is moving along with you;
-     * [otherPaths] are the roads acceptable other lines take on a leg.
+     * [otherPaths] are the roads acceptable other lines take on a leg. [boardingAt] is the stop you're
+     * taking a ride from, by its leg, where that isn't its own: along its road as far as there you may
+     * only be running for it.
      */
     fun ride(
         journey: Journey,
@@ -39,6 +41,7 @@ class BoardingDetector {
         last: Int?,
         fix: LiveTrip.Fix?,
         corroborated: Int? = null,
+        boardingAt: Pair<Int, Coordinate>? = null,
         otherPaths: (Leg) -> List<RoadPath> = { emptyList() },
     ): Int? {
         fix ?: return null
@@ -55,8 +58,10 @@ class BoardingDetector {
             val roads = (listOf(RoadPath("primary", leg.path)) + otherPaths(leg)).filter { it.path.size > 1 }
             val (road, progress) = roads.mapNotNull { road ->
                 val progress = PathProgress.locate(fix.coordinate, road.path) ?: return@mapNotNull null
-                val onIt = progress.distanceFromPath <= onLineDistance(leg.mode) &&
-                    progress.distanceAlong >= pastStart(leg.mode, PathProgress.length(road.path)) && progress.remaining > 30
+                val length = PathProgress.length(road.path)
+                val stop = boardingAt?.takeIf { it.first == index }?.let { PathProgress.locate(it.second, road.path) }?.takeIf { it.distanceFromPath <= onLineDistance(leg.mode) }
+                val start = pastStart(leg.mode, length) + min(stop?.distanceAlong ?: 0.0, length / 2)
+                val onIt = progress.distanceFromPath <= onLineDistance(leg.mode) && progress.distanceAlong >= start && progress.remaining > 30
                 if (onIt) road to progress else null
             }.minByOrNull { it.second.distanceFromPath } ?: continue
 

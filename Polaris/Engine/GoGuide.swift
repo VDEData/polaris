@@ -206,10 +206,11 @@ extension LiveTrip {
     /// You've been seen standing at the stop since the one you were at left, past the minute it
     /// could still be caught in (doors held, a board a little behind): you missed it. Uses a tight
     /// radius for buses so a bus waiting at traffic lights down the road doesn't count as missed,
-    /// and ignores moving riders.
+    /// and ignores moving riders. Standing still, iOS sends nothing newer, and at a bus stop the last
+    /// fix is as good as one now; on a platform there may simply be no signal, so that isn't taken.
     var missedSeen: Bool {
         guard let gone, gone.leg == legIndex, !boarded, let fix = latestFix,
-              fix.at > gone.departure.addingTimeInterval(TripTimeline.catchGrace),
+              (fix.isStill && leg.mode == .bus ? now : fix.at) > gone.departure.addingTimeInterval(TripTimeline.catchGrace),
               let start = leg.start else { return false }
         if let speed = fix.speed, speed >= 3.0 { return false }
         return fix.coordinate.distance(to: start) < TripProgress.atStartDistance(for: leg)
@@ -608,16 +609,32 @@ extension LiveTrip {
             return GoCard(title: "Tight: walk briskly for the \(departure.clock) \(line)\(platform)", detail: missAdvice(ride: ride),
                           symbol: "figure.walk.motion", tone: .warning)
         case .missing:
+            // Still offered above and on the map, and said as it's marked there.
+            if isARun {
+                return GoCard(title: "Run for the \(departure.clock) \(line)\(platform)", detail: missAdvice(ride: ride),
+                              symbol: "figure.run", tone: .warning)
+            }
             return GoCard(title: "At this pace you'll miss the \(departure.clock) \(line)\(platform)", detail: missAdvice(ride: ride),
                           symbol: "exclamationmark.triangle.fill", tone: .warning)
         }
     }
 
-    /// "You could make the 13:38: 4 min sooner at Bank."
+    /// "You could make the 13:38: 4 min sooner at Bank.", or, where walking wouldn't, "Run and you
+    /// could make the 13:38: 4 min sooner at Bank."
     private func earlierAdvice(ride: Leg) -> String? {
-        guard let board, let connection, let earlier = board.earlierThanPlanned(after: now),
-              earlier.expected > connection.ready, let gain = board.arrivalDifference(earlier), gain < -30 else { return nil }
-        return "You could make the \(earlier.expected.clock)\(otherLine(earlier).map { " \($0)" } ?? ""): \(Int((-gain / 60).rounded())) min sooner at \(StopName.short(ride.toName))."
+        guard let board, let connection else { return nil }
+        func gain(_ departure: Departure) -> TimeInterval? { board.arrivalDifference(departure).flatMap { $0 < -30 ? $0 : nil } }
+        func words(_ earlier: Departure, _ gain: TimeInterval) -> String {
+            "ou could make the \(earlier.expected.clock)\(otherLine(earlier).map { " \($0)" } ?? ""): \(Int((-gain / 60).rounded())) min sooner at \(StopName.short(ride.toName))."
+        }
+        let reach = reach(for: ride) ?? BusReach(ready: connection.ready, now: now, at: ride.stop)
+        // One that may not be coming is nothing to hurry for.
+        func isOpen(_ departure: Departure) -> Bool { departure.reportedClosed == nil && !departure.isTooSoon(for: reach) }
+        // A bus by what marks it on the map; a train by its platform too.
+        let atAWalk = board.earlierThanPlanned(after: ride.mode == .bus ? now : connection.ready) { isOpen($0) && !$0.needsRun(for: reach) }
+        if let atAWalk, let gain = gain(atAWalk) { return "Y" + words(atAWalk, gain) }
+        guard let atARun = board.earlierThanPlanned(after: now, where: isOpen), let gain = gain(atARun) else { return nil }
+        return "Run and y" + words(atARun, gain)
     }
 
     /// A departure's line, where it isn't the one you're heading for: its time needs its own number.

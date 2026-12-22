@@ -47,6 +47,8 @@ class MapScene {
         val holdsBus: Boolean = false,
         /** During Go, the stop you're at for a bus: the map holds you both as it comes. */
         val waiting: Waiting? = null,
+        /** During Go, the view is one of the buses you asked for. */
+        val showsBuses: Boolean = false,
         /** Pressed bus stop live tracking (BusStopPage). */
         val busStopWatch: polaris.engine.BusStopWatch? = null,
         /** Prominent selected stop pin shown while viewing BusStopPage. */

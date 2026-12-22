@@ -19,6 +19,9 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
 
     /// Continuous fixes while a trip is live, with speed and accuracy.
     private(set) var live: CLLocation?
+    /// iOS says the phone isn't moving. It sends no more fixes until it does, so the last one,
+    /// however old, is still where you are.
+    private(set) var isStill = false
     /// Which way the phone points, while the app is open.
     private(set) var heading: Heading?
 
@@ -172,13 +175,21 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
         requestPermission()
         backgroundSession = CLBackgroundActivitySession()
         liveTask = Task { [weak self] in
-            defer { self?.liveTask = nil }
+            defer {
+                self?.liveTask = nil
+                self?.isStill = false
+            }
             do {
                 for try await update in CLLocationUpdate.liveUpdates(.otherNavigation) {
                     guard let self, !Task.isCancelled else { return }
-                    if let location = update.location, location.horizontalAccuracy >= 0, location.horizontalAccuracy < 100 {
-                        self.live = location
-                        self.heard(location)
+                    let fix = update.location.flatMap { $0.horizontalAccuracy >= 0 && $0.horizontalAccuracy < 100 ? $0 : nil }
+                    // Still where that fix has you. Still again somewhere it couldn't say (a bus at the
+                    // lights, no signal) isn't still at the last place it could.
+                    let isStill = update.stationary && (fix != nil || self.isStill)
+                    if self.isStill != isStill { self.isStill = isStill }
+                    if let fix {
+                        self.live = fix
+                        self.heard(fix)
                     }
                 }
             } catch {
@@ -191,6 +202,7 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
         liveTask?.cancel()
         liveTask = nil
         live = nil
+        isStill = false
         backgroundSession?.invalidate()
         backgroundSession = nil
     }

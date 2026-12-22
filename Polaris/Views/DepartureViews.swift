@@ -20,8 +20,8 @@ struct BoardSheet: View {
 
     private struct Shown {
         var board: DepartureBoard?
-        /// When you can be at the stop at the soonest.
-        var ready: Date?
+        /// Which of them you could be there for.
+        var reach: BusReach?
         /// What each would do to when you get there, and when that is with yours.
         var differences: [String: TimeInterval] = [:]
         /// Nil where the whole route's arrival isn't worked out: each says when it gets to the stop off.
@@ -31,11 +31,11 @@ struct BoardSheet: View {
     private func shown(at now: Date) -> Shown {
         if let trip {
             let differences = trip.differences(for: leg)
-            return Shown(board: trip.board(for: leg)?.asOf(now), ready: trip.ready(for: leg), differences: differences,
+            return Shown(board: trip.board(for: leg)?.asOf(now), reach: trip.reach(for: leg), differences: differences,
                          arrival: differences.isEmpty ? nil : trip.timeline.arrival)
         }
         let plan = planner.plan(journey, leaving: time, at: now, comparing: true)
-        return Shown(board: plan.board(leg), ready: plan.ready[leg.id], differences: plan.differences[leg.id] ?? [:],
+        return Shown(board: plan.board(leg), reach: plan.reach(for: leg, at: now), differences: plan.differences[leg.id] ?? [:],
                      arrival: plan.needsAnother || plan.differences[leg.id]?.isEmpty ?? true ? nil : plan.journey.arrival)
     }
 
@@ -47,8 +47,8 @@ struct BoardSheet: View {
                 .navigationTitle(StopName.short(shown.board?.stopName ?? leg.fromName))
                 .navigationSubtitle(shared(by: shown, now: context.date).heading ?? "Calling at \(StopName.short(leg.toName))")
                 // A train's departures leave the buses you're waiting for on the map.
-                .onChange(of: watching(shown), initial: true) { _, watching in
-                    if trip == nil, leg.mode == .bus { scene.watch(watching.watch, yours: watching.yours, from: watching.from) }
+                .onChange(of: watching(shown, now: context.date), initial: true) { _, watching in
+                    if trip == nil, leg.mode == .bus { scene.watch(watching.watch, yours: watching.yours, reach: watching.reach) }
                 }
         }
         .lowRestBar()
@@ -100,13 +100,13 @@ struct BoardSheet: View {
     private struct Watching: Equatable {
         var watch: BusWatch?
         var yours: String?
-        var from: Date?
+        var reach: BusReach?
     }
 
-    private func watching(_ shown: Shown) -> Watching {
-        Watching(watch: TripPlanner.isSoon(leg, at: .now) ? planner.watch(leg) : nil,
+    private func watching(_ shown: Shown, now: Date) -> Watching {
+        Watching(watch: TripPlanner.isSoon(leg, at: now) ? planner.watch(leg) : nil,
                  yours: shown.board?.planned.flatMap { BusSnapshot.vehicle($0.id) },
-                 from: shown.ready.map(BusRenderState.from(ready:)))
+                 reach: shown.reach)
     }
 
     private func list(_ shown: Shown, now: Date) -> some View {
@@ -156,7 +156,8 @@ struct BoardSheet: View {
                              // With a ride after this one, that says nothing about when you get there.
                              difference: isYours ? nil : shown.differences[departure.id]
                                  ?? (shown.arrival == nil && journey.transitLegs.last?.id == leg.id ? board.shownDifference(departure) : nil),
-                             isTooSoon: shown.ready.map { departure.isTooSoon(for: leg, ready: $0) } ?? false,
+                             isTooSoon: shown.reach.map(departure.isTooSoon(for:)) ?? false,
+                             needsRun: shown.reach.map(departure.needsRun(for:)) ?? false,
                              destination: StopName.short(leg.toName), shared: common, arrival: arrival(on: departure, isYours: isYours, shown),
                              platform: common.isOnePlatform ? nil : departure.platform.map { leg.standing(at: $0) })
                 }
@@ -237,8 +238,10 @@ private struct BoardRow: View {
     var isPlanned: Bool
     var now: Date
     var difference: TimeInterval?
-    /// It leaves before you can be at the stop.
+    /// It leaves before you can be at the stop, even at a run.
     var isTooSoon = false
+    /// Walking, you'd be there after it.
+    var needsRun = false
     var destination: String
     var shared: BoardSheet.Shared
     enum Arrival {
@@ -333,7 +336,13 @@ private struct BoardRow: View {
                 Text("Yours").font(.caption.weight(.semibold)).foregroundStyle(Theme.ink)
             } else if isTooSoon, !isGone, departure.notRunning == nil, !departure.isCancelled {
                 Text("Too soon").font(.caption).foregroundStyle(Theme.quiet)
-            } else if let difference, !departure.isCancelled {
+            } else if departure.isCancelled {
+                EmptyView()
+            } else if needsRun, !isGone {
+                RunLabel(text: difference.map(DepartureChoices.change) ?? "run")
+                    .font(.caption)
+                    .accessibilityLabel([difference.map { DepartureChoices.spokenChange(DepartureChoices.change($0)) }, "if you run"].compactMap { $0 }.joined(separator: ", "))
+            } else if let difference {
                 Text(DepartureChoices.change(difference)).font(.caption).foregroundStyle(Theme.quiet)
                     .accessibilityLabel(DepartureChoices.spokenChange(DepartureChoices.change(difference)))
             }

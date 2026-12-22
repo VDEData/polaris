@@ -59,6 +59,7 @@
     <string name="go_earlier_line">An earlier %s</string>
     <string name="go_comes_now">%s due now</string>
     <string name="go_comes_in">%1$s in %2$s\u00A0min</string>
+    <string name="go_comes_at">%1$s at %2$s</string>
     <string name="go_comes_from">%1$s from %2$s</string>
     <string name="go_comes_sooner">%1$s, %2$s\u00A0min sooner</string>
     <string name="go_then_ride">Then %s</string>
@@ -130,6 +131,8 @@
     <string name="go_spare_platform">%1$s\u00A0min to spare for the %2$s, %3$s</string>
     <string name="go_tight">Tight: walk briskly for the %s</string>
     <string name="go_tight_platform">Tight: walk briskly for the %1$s, %2$s</string>
+    <string name="go_run">Run for the %s</string>
+    <string name="go_run_platform">Run for the %1$s, %2$s</string>
     <string name="go_missing">At this pace you\'ll miss the %s</string>
     <string name="go_missing_platform">At this pace you\'ll miss the %1$s, %2$s</string>
     <string name="go_time_line">%1$s %2$s</string>
@@ -137,6 +140,7 @@
     <string name="go_next_is">The next is %s.</string>
     <string name="go_next_is_later">The next is %1$s, %2$s\u00A0min later at %3$s.</string>
     <string name="go_could_make">You could make the %1$s: %2$s\u00A0min sooner at %3$s.</string>
+    <string name="go_could_run">Run and you could make the %1$s: %2$s\u00A0min sooner at %3$s.</string>
     <string name="go_later_at_least">at least %1$s\u00A0min later at %2$s</string>
     <string name="go_later_none">no later at %s</string>
     <string name="go_later">%1$s\u00A0min later at %2$s</string>

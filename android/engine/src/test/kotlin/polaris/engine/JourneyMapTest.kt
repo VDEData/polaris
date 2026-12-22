@@ -122,4 +122,26 @@ class JourneyMapTest {
         val route = JourneyMap.Bounds(51.49, 0.0600, 51.50, 0.1400)
         assertEquals(0.0200, route.takingIn(Coordinate(51.4910, 0.0200)).west)
     }
+
+    /** The one before yours comes in with yours; one of them being across town leaves the other in. */
+    @Test fun theViewTakesInMoreThanOneBus() {
+        val close = JourneyMap.around(Coordinate(51.4910, 0.0650))
+        val (yours, sooner, across) = listOf(Coordinate(51.4910, 0.0500), Coordinate(51.4960, 0.0650), Coordinate(51.4910, 0.0100))
+        val shown = close.takingIn(yours, sooner)
+        assertEquals(yours.longitude to sooner.latitude, shown.west to shown.north)
+        assertEquals(shown, close.takingIn(yours, across, sooner))
+        assertEquals(close, close.takingIn())
+    }
+
+    @Test fun placesAreShownWithTheStreetsRoundThem() {
+        val stop = Coordinate(51.4910, 0.0650)
+        val bus = Coordinate(51.4960, 0.0500)
+        assertEquals(JourneyMap.around(stop, 120.0), JourneyMap.around(listOf(stop), 120.0))
+        val both = JourneyMap.around(listOf(stop, bus), 120.0)
+        for (place in listOf(stop, bus)) assertEquals(both, JourneyMap.Bounds(
+            minOf(both.south, JourneyMap.around(place, 120.0).south), minOf(both.west, JourneyMap.around(place, 120.0).west),
+            maxOf(both.north, JourneyMap.around(place, 120.0).north), maxOf(both.east, JourneyMap.around(place, 120.0).east),
+        ), "each with its streets")
+        assertEquals(JourneyMap.around(bus, 120.0).north to JourneyMap.around(stop, 120.0).south, both.north to both.south)
+    }
 }

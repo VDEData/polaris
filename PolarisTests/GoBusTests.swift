@@ -44,20 +44,26 @@ struct GoBusTests {
 
     // MARK: The buses on the map
 
-    /// On the way to the stop only the buses you could be there for; at it every one still to come;
-    /// on the bus the map is left as it is.
+    /// On the way to the stop only the buses you could be there for, a run included; at it every one
+    /// still to come; on the bus only yours.
     @Test func theMapShowsOnlyBusesYouCouldCatch() throws {
         let board = Self.board([Self.bus("tfl-X", at: 400), Self.bus("tfl-Y", at: 960)], planned: "tfl-X")
         let (walking, _) = Self.drive(from: 0, at: T.a, board)
         #expect(walking.trip.legIndex == 0)
-        let from = try #require(walking.trip.busesFrom)
-        #expect(from > Self.after(60) && from <= Self.after(300), "\(from)")
+        let reach = try #require(walking.trip.busReach)
+        let onFoot = try #require(walking.trip.ready(for: walking.trip.journey.legs[1]))
+        #expect(reach.canCatch(due: onFoot.addingTimeInterval(-90)) && reach.needsRun(due: onFoot.addingTimeInterval(-90)), "at a run")
+        #expect(!reach.canCatch(due: Self.after(60)), "nobody covers it in a minute")
+        #expect(!reach.needsRun(due: onFoot.addingTimeInterval(60)))
         let (there, journey) = Self.drive(board)
-        #expect(there.trip.isWaiting)
-        #expect(try #require(there.trip.busesFrom) <= Self.after(240))
+        #expect(there.trip.isWaiting && !there.trip.isOnBus)
+        let waiting = try #require(there.trip.busReach)
+        #expect(there.trip.departuresAhead?.ride.id == journey.legs[1].id)
+        #expect(waiting.canCatch(due: Self.after(240)) && !waiting.needsRun(due: Self.after(240)), "nothing to run for at the stop")
         there.trip.take(.boarded(journey.legs[1]))
         Self.tick(there, 410, at: T.b)
-        #expect(there.trip.busesFrom == nil)
+        #expect(there.trip.busReach == nil && there.trip.isOnBus)
+        #expect(there.trip.departuresAhead == nil, "you've got on one")
     }
 
     // MARK: A late bus
@@ -391,8 +397,74 @@ struct GoBusTests {
         let (tight, _) = Self.drive(from: 60, at: T.a, Self.board([Self.bus("tfl-X", at: 330), Self.bus("tfl-Z", "205", at: 480)], planned: "tfl-X"), others: ["205"])
         #expect(tight.trip.card?.title.hasPrefix("Tight") == true)
         #expect(tight.trip.card?.detail?.hasPrefix("The next is the \(Self.after(480).clock) 205") == true)
-        let (early, _) = Self.drive(from: 0, at: T.a, Self.board([Self.bus("tfl-Z", "205", at: 290), Self.bus("tfl-X", at: 450)], planned: "tfl-X"), others: ["205"])
-        #expect(early.trip.card?.detail?.hasPrefix("You could make the \(Self.after(290).clock) 205:") == true)
+        let (early, _) = Self.drive(from: 0, at: T.a, Self.board([Self.bus("tfl-Z", "205", at: 310), Self.bus("tfl-X", at: 450)], planned: "tfl-X"), others: ["205"])
+        #expect(early.trip.card?.detail?.hasPrefix("You could make the \(Self.after(310).clock) 205:") == true)
+    }
+
+    /// One you'd have to run for is offered as that, taken it's yours, and one gone before you could
+    /// run there isn't mentioned.
+    @Test func anEarlierBusYoudRunForIsOfferedAsARun() throws {
+        let board = Self.board([Self.bus("tfl-W", at: 60), Self.bus("tfl-Z", at: 170), Self.bus("tfl-X", at: 450)], planned: "tfl-X")
+        let (drive, journey) = Self.drive(from: 0, at: T.a, board)
+        let ride = journey.legs[1]
+        #expect(drive.trip.card?.detail?.hasPrefix("Run and you could make the \(Self.after(170).clock):") == true, "\(drive.trip.card?.detail ?? "nothing")")
+        #expect(drive.trip.differences(for: ride)["tfl-Z"].map { Int($0 / 60) } == -5, "\(drive.trip.differences(for: ride))")
+        #expect(drive.trip.differences(for: ride)["tfl-W"] == nil)
+        // They're at the top of the page while you walk, not after you've scrolled for them.
+        let ahead = try #require(drive.trip.departuresAhead)
+        #expect(ahead.ride.id == ride.id && ahead.board.departures.count == 3)
+        drive.trip.pick(try #require(board.departures.first { $0.id == "tfl-Z" }), for: ride)
+        #expect(drive.trip.nextRideDeparture == Self.after(170))
+        #expect(drive.trip.card?.detail?.contains("Run and") != true)
+        // You know a walk won't do: it says run, until a run wouldn't do either.
+        #expect(drive.trip.card?.title.hasPrefix("Run for the \(Self.after(170).clock) 25") == true, "\(drive.trip.card?.title ?? "nothing")")
+        Self.tick(drive, 110, at: T.a)
+        #expect(drive.trip.card?.title.hasPrefix("At this pace you'll miss the \(Self.after(170).clock) 25") == true, "\(drive.trip.card?.title ?? "nothing")")
+    }
+
+    /// A walk just does it: that's a brisk one, not a run, on the card as on the map. (The card counts
+    /// half a minute more for getting to the pole.)
+    @Test func theCardSaysRunOnlyWhereTheMapDoes() async throws {
+        func walking(to planned: String, _ due: Double) async -> T.Drive {
+            let (drive, _) = Self.drive(from: 0, at: T.a, Self.board([Self.bus("tfl-Z", at: due), Self.bus("tfl-X", at: 700)], planned: planned))
+            // Its way there is found a moment later.
+            for _ in 0..<200 where drive.trip.walkProgress == nil { await Task.yield() }
+            Self.tick(drive, 0, at: T.a)
+            #expect(drive.trip.walkProgress != nil)
+            return drive
+        }
+        var seen: Set<String> = []
+        for due in stride(from: 100.0, through: 260, by: 10) {
+            let drive = await walking(to: "tfl-Z", due)
+            guard drive.trip.nextRideDeparture == Self.after(due) else { continue }
+            let runs = try #require(drive.trip.busReach).needsRun(due: Self.after(due))
+            let title = try #require(drive.trip.card?.title)
+            #expect(title.hasPrefix("Run for") == runs, "\(due) s: \(title)")
+            #expect(!title.hasPrefix("At this pace"), "\(due) s: one on the map is one you can make")
+            seen.insert(title.components(separatedBy: " ")[0])
+            // And one that isn't yours is offered in the same words.
+            let other = await walking(to: "tfl-X", due)
+            let detail = other.trip.card?.detail ?? ""
+            if detail.contains("ou could make the \(Self.after(due).clock)") { #expect(detail.hasPrefix("Run and") == runs, "\(due) s: \(detail)") }
+        }
+        #expect(seen.isSuperset(of: ["Run", "Tight:"]), "\(seen)")
+    }
+
+    /// Stood at the stop as it went by without stopping: iOS sends nothing while the phone is still,
+    /// so the last fix is from before. It's a miss, not a question. With no word on whether you've
+    /// moved, Go asks.
+    @Test func stoodStillAtTheStopItIsMissed() {
+        for isStill in [true, false] {
+            let (drive, _) = Self.drive(Self.board([Self.bus("tfl-X", at: 300), Self.bus("tfl-Y", at: 960)], planned: "tfl-X"))
+            drive.fix = LiveTrip.Fix(coordinate: T.b, at: Self.after(240), isStill: isStill)
+            Self.tick(drive, 290)
+            #expect(!drive.trip.missedRide)
+            drive.boards = drive.boards.mapValues { _ in Self.board([Self.bus("tfl-Y", at: 960)], planned: "tfl-Y") }
+            Self.tick(drive, 400)
+            Self.tick(drive, 420)
+            #expect(drive.trip.missedRide == isStill)
+            #expect(drive.trip.card?.title.hasPrefix(isStill ? "Missed the" : "Did you get on the") == true, "\(drive.trip.card?.title ?? "nothing")")
+        }
     }
 
     /// A later ride the same: running late onto another line, its number is the one with that time.
@@ -537,6 +609,7 @@ struct GoBusTests {
             drive.boards[journey.legs[1].id] = Self.board([Self.bus("t-5", at: 420)], planned: "t-5")
             Self.tick(drive, 250, at: place)
             #expect(drive.trip.markedBusID == nil)
+            #expect(drive.trip.heldBusID == "X", "still the one to show, where it last was")
         }
     }
 
@@ -566,5 +639,139 @@ struct GoBusTests {
         #expect(drive.walks.last?.distance(to: across) ?? .infinity < 1)
         Self.tick(drive, 60, at: across)
         #expect(drive.trip.legIndex == 1)
+    }
+
+    // MARK: From another stop
+
+    private static func stop(_ coordinate: Coordinate) -> BusReach.Stop { BusReach.Stop(coordinate, platform: nil) }
+
+    /// Walking to a 205 from the stop two hundred metres past the 25's, with the way there found.
+    private func walkingPast(_ due: TimeInterval, _ others: [Departure] = [], stop: Coordinate, from: Coordinate = T.a) async -> T.Drive {
+        let bus = Self.bus("tfl-Z", "205", at: due, from: ("Station Road", stop))
+        let (drive, _) = Self.drive(from: 0, at: from, Self.board([bus] + others, planned: "tfl-Z"), others: ["205"])
+        drive.findsWalks = true
+        // The first look asked before there was a way to be found.
+        for second in [31.0, 32] {
+            for _ in 0..<50 { await Task.yield() }
+            try? await Task.sleep(for: .milliseconds(5))
+            Self.tick(drive, second, at: from)
+        }
+        return drive
+    }
+
+    /// The walk there is measured once: the bus you've time for isn't one to run for, and the ones from
+    /// the stop you pass on the way are reached sooner, not later.
+    @Test func theWalkToAnotherStopIsCountedOnce() async throws {
+        let along = T.alongRide(200)
+        let drive = await walkingPast(660, [Self.bus("tfl-N", at: 200), Self.bus("tfl-X", at: 900)], stop: along)
+        let trip = drive.trip!, ride = trip.journey.legs[1]
+        #expect(trip.legIndex == 0 && abs((trip.remainingWalk ?? 0) - 477) < 10, "\(trip.remainingWalk ?? 0) m")
+        // 353 s to the 205's stop, 205 s to the 25's on the way.
+        let reach = try #require(trip.busReach), there = Self.stop(along), own = Self.stop(T.b)
+        #expect(reach.canCatch(due: Self.after(660), at: there) && !reach.needsRun(due: Self.after(660), at: there))
+        #expect(!reach.needsRun(due: Self.after(400), at: there), "a walk still does it")
+        #expect(reach.needsRun(due: Self.after(300), at: there))
+        #expect(!reach.canCatch(due: Self.after(160), at: there), "and no run would")
+        #expect(reach.needsRun(due: Self.after(200), at: own))
+        #expect(!reach.needsRun(due: Self.after(250), at: own))
+        #expect(!reach.canCatch(due: Self.after(100), at: own))
+        #expect(trip.card?.title.hasPrefix("Run") != true, "\(trip.card?.title ?? "nothing")")
+        let standBy = try #require(trip.standBy(for: ride))
+        #expect(abs(standBy.timeIntervalSince(Self.after(32 + 353))) < 10, "\(standBy.timeIntervalSince(T.t0))")
+        #expect(trip.differences(for: ride)["tfl-N"] != nil, "the 25 you'd run for is still on offer")
+    }
+
+    /// Its stop is the nearer one: getting there isn't by way of the ride's own.
+    @Test func aNearerStopIsReachedSooner() async throws {
+        let nearer = T.alongRide(-150)
+        let drive = await walkingPast(300, stop: nearer)
+        let reach = try #require(drive.trip.busReach)
+        #expect(!reach.needsRun(due: Self.after(140), at: Self.stop(nearer)), "a minute and a half's walk")
+        #expect(reach.needsRun(due: Self.after(200), at: Self.stop(T.b)) && !reach.needsRun(due: Self.after(250), at: Self.stop(T.b)))
+    }
+
+    /// Standing at it, there's nothing to run for there; the ride's own stop is the one that's a walk away,
+    /// and still is once that bus has gone.
+    @Test func waitingAtAnotherStopItIsTheOneYoureAt() async throws {
+        let along = T.alongRide(200), there = Self.stop(along), own = Self.stop(T.b)
+        let drive = await walkingPast(520, [Self.bus("tfl-X", at: 900)], stop: along)
+        let trip = drive.trip!, ride = trip.journey.legs[1]
+        for place in [along, nil] as [Coordinate?] {
+            Self.tick(drive, place == nil ? 440 : 400, at: along)
+            if place == nil { drive.fix = nil; trip.refresh() }
+            #expect(trip.legIndex == 1 && trip.isWaiting)
+            let now = trip.now.timeIntervalSince(T.t0), reach = try #require(trip.busReach)
+            #expect(reach.canCatch(due: Self.after(now + 5), at: there) && !reach.needsRun(due: Self.after(now + 5), at: there))
+            #expect(!reach.canCatch(due: Self.after(now + 60), at: own) && reach.needsRun(due: Self.after(now + 150), at: own))
+            let choices = DepartureChoices.make(trip.board(for: ride), for: ride, reach: reach, now: trip.now, room: 4).choices
+            #expect(choices.first?.id == "tfl-Z" && choices.allSatisfy { !$0.needsRun }, "\(choices)")
+        }
+        // It has gone, and the next is the 25 from its own stop. You're still where you were.
+        drive.boards[ride.id] = Self.board([Self.bus("tfl-X", at: 900)], planned: "tfl-X")
+        Self.tick(drive, 600, at: along)
+        #expect(try #require(trip.busReach).needsRun(due: Self.after(770), at: own))
+    }
+
+    /// At the ride's own stop, and you take one from the next stop along: that's a walk from here.
+    @Test func takingOneFromTheNextStopAlongItIsAWalkFromHere() throws {
+        let along = T.alongRide(200), far = Self.bus("tfl-Z", "205", at: 480, from: ("Station Road", along))
+        let (drive, journey) = Self.drive(Self.board([Self.bus("tfl-X", at: 420), far], planned: "tfl-X"), others: ["205"])
+        drive.trip.pick(far, for: journey.legs[1])
+        Self.tick(drive, 250, at: T.b)
+        let reach = try #require(drive.trip.busReach)
+        #expect(reach.canCatch(due: Self.after(260), at: Self.stop(T.b)) && !reach.needsRun(due: Self.after(260), at: Self.stop(T.b)))
+        #expect(!reach.canCatch(due: Self.after(340), at: Self.stop(along)) && reach.needsRun(due: Self.after(400), at: Self.stop(along)))
+    }
+
+    /// At a change too: the bus from the other stop you're walking to isn't refused for a walk
+    /// that's already in the time left.
+    @Test func aChangeOnToAnotherStopIsTimedOnce() throws {
+        var journey = T.bakerloo
+        journey.legs[3].mode = .bus
+        journey.legs[3].platform = nil
+        let ride = journey.legs[3], start = try #require(ride.start), now = journey.legs[1].arrival
+        let along = Coordinate(latitude: start.latitude + 200 / 111_195, longitude: start.longitude)
+        let extra = Self.stop(along).walk(to: Self.stop(start))
+        #expect(abs(extra - 193) < 2)
+        var log = TripLog(began: journey.departure)
+        log.boardings[1] = .init(at: journey.legs[1].departure, departure: nil)
+        log.ended[0] = journey.legs[0].arrival
+        log.ended[1] = now
+        /// Five minutes' walk to it, with the bus due `due` seconds from now.
+        func service(_ due: TimeInterval, elsewhere: Bool, current: Int = 2) -> String? {
+            let bus = Departure(id: "tfl-Z", line: "205", mode: .bus, headsign: "", stopName: "Station Road", stopCoordinate: along,
+                                scheduled: now.addingTimeInterval(due), expected: now.addingTimeInterval(due), isRealtime: true, isCancelled: false,
+                                arrivalThere: now.addingTimeInterval(due + 600))
+            var there = log
+            if current == 3 { there.ended[2] = now }
+            let left = current == 2 ? 300.0 : 0
+            let ways = TripTimeline.Ways(to: [.init(stop: Self.stop(along), left: left), .init(stop: Self.stop(start), left: abs(left - extra))])
+            return TripTimeline.make(journey, log: there, current: current, now: now, walkLeft: current == 2 ? 300 : nil,
+                                     ways: elsewhere ? ways : nil, aim: elsewhere && current == 2 ? Self.stop(along) : nil,
+                                     insisted: [ride.id], held: [ride.id]) {
+                $0.id == ride.id ? DepartureBoard(stopName: "", departures: [bus], plannedID: "tfl-Z") : nil
+            }.steps[3].service?.id
+        }
+        #expect(service(330, elsewhere: true) == "tfl-Z")
+        #expect(service(170, elsewhere: true) == "tfl-Z", "at a run")
+        #expect(service(170, elsewhere: false) == nil, "from the ride's own stop it would be another three minutes")
+        #expect(service(60, elsewhere: true, current: 3) == "tfl-Z", "at its stop, with it due in a minute")
+    }
+
+    /// Running for it, the faster you go the sooner you're there.
+    @Test func runningFasterIsNeverLater() async throws {
+        let (drive, journey) = Self.drive(from: 0, at: T.a, Self.board([Self.bus("tfl-X", at: 400)], planned: "tfl-X"))
+        for _ in 0..<200 where drive.trip.walkProgress == nil { await Task.yield() }
+        #expect(drive.trip.walkProgress != nil)
+        var before = Date.distantFuture
+        for speed in [1.4, 2.2, 2.9, 3.3, 4.5] {
+            drive.clock = drive.clock.addingTimeInterval(0.01)
+            drive.fix = LiveTrip.Fix(coordinate: T.a, at: drive.clock, speed: speed)
+            drive.trip.refresh()
+            let ready = try #require(drive.trip.ready(for: journey.legs[1]))
+            // As fast as most can keep up, and no faster.
+            #expect(speed > 3.3 ? abs(ready.timeIntervalSince(before)) < 0.1 : ready < before.addingTimeInterval(-1), "\(speed) m/s")
+            before = ready
+        }
     }
 }

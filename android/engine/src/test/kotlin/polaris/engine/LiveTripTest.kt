@@ -312,6 +312,8 @@ class LiveTripTest {
         assertEquals(Connection.Verdict.missing, Connection.make(270.0, null, now, now.plusSeconds(200), LegMode.tube).verdict)
         // A brisk measured pace makes it.
         assertEquals(Connection.Verdict.tight, Connection.make(270.0, 2.2, now, now.plusSeconds(250), LegMode.tube).verdict)
+        // Going faster never makes it harder to catch, until it's faster than anyone runs.
+        assertEquals(listOf(2.9, 3.0, 3.0, null, null, null), listOf(2.9, 3.3, 4.8, 6.0, 0.2, null).map(Connection::pace))
         // Buses need less time from the pavement.
         assertTrue(Connection.platformTime(LegMode.bus) < Connection.platformTime(LegMode.tube))
     }
@@ -496,7 +498,7 @@ class LiveTripTest {
         val drive = Drive(this, journey, at("06:36:00"), boards, Go.start)
         drive.tick("06:36:00")
         val trip = drive.trip
-        val shown = DepartureChoices.make(trip.board(first), first, assertNotNull(trip.ready(first)), trip.now, trip.differences(first), room = 5).choices.associateBy { it.departure.id }
+        val shown = DepartureChoices.make(trip.board(first), first, assertNotNull(trip.reach(first)), trip.now, trip.differences(first), room = 5).choices.associateBy { it.departure.id }
         assertEquals(DepartureChoices.Caption.Change(4), shown["Bakerloo-06:44:00"]?.caption)
         val far = assertNotNull(shown["Bakerloo-06:48:00"])
         assertEquals(DepartureChoices.Caption.In(12), far.caption)
@@ -507,6 +509,25 @@ class LiveTripTest {
 
     private fun busJourney(t0: Instant) = Go.busJourney(t0)
     private fun alongRide(metres: Double) = Go.alongRide(metres)
+
+    /**
+     * Told to run for a bus from a stop further along the same road: running there isn't riding, even
+     * with the other line's bus coming past. Riding on from that stop is.
+     */
+    @Test fun runningToAStopFurtherAlongIsntRiding() {
+        val journey = Go.busJourney()
+        for ((speed, beside) in listOf(2.7 to null, 2.7 to 1, 3.6 to null, 3.6 to 1)) {
+            val running = BoardingDetector()
+            val unaware = BoardingDetector()
+            fun ride(detector: BoardingDetector, metres: Double, second: Double, at: Double, to: Double?) = detector.ride(
+                journey, 0, null, LiveTrip.Fix(Go.alongRide(metres), t0.plusMillis((second * 1000).toLong()), at, 5.0), beside, boardingAt = to?.let { 1 to Go.alongRide(it) },
+            )
+            val seconds = generateSequence(0.0) { it + 2 }.takeWhile { it <= 330 / speed }.toList()
+            assertTrue(seconds.all { ride(running, it * speed, it, speed, to = 330.0) == null }, "$speed m/s")
+            if (speed > 3 || beside != null) assertTrue(seconds.any { ride(unaware, it * speed, it, speed, to = null) == 1 }, "$speed m/s: nothing to tell it apart by")
+            assertTrue((2..40 step 2).any { ride(running, 330 + it * 7.0, seconds.last() + it, 7.0, to = 330.0) == 1 }, "on the bus from there")
+        }
+    }
 
     @Test fun noticesYoureAlreadyOnTheBus() {
         val journey = busJourney(t0)

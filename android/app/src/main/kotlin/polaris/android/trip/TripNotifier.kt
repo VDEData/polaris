@@ -313,7 +313,7 @@ class TripNotifier(
                 when {
                     gone != null -> context.getString(R.string.go_card_gone, left(gone)) to context.getString(R.string.go_card_say)
                     missed != null -> context.getString(R.string.go_undo_missed, left(missed)) to leaves
-                    else -> leaves to towards
+                    else -> leaves to (step.sooner?.let(w::sooner) ?: towards)
                 }
             }
             is TripCard.Step.Riding -> {

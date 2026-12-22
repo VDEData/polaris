@@ -15,12 +15,14 @@ import polaris.android.journey.PickerPlaceholder
 import polaris.android.journey.RouteStep
 import polaris.android.shell.Rest
 import polaris.android.shell.WindowLayout
+import polaris.engine.BusReach
 import polaris.engine.DepartureBoard
 import polaris.engine.Journey
 import polaris.engine.Leg
 import polaris.engine.Loadable
 import polaris.engine.PlannedTrip
 import polaris.engine.TimeMode
+import polaris.engine.stop
 import java.time.Instant
 
 /** What the best route's card has under it: its first ride's departures, their place while they're asked for, or nothing. */
@@ -67,7 +69,7 @@ internal fun LeadDepartures(graph: AppGraph, planned: Journey, leaving: TimeMode
     }
     when (val lead = LeadBoard.of(planned, plan) { graph.departures.board(it) }) {
         is LeadBoard.Departures -> DeparturePicker(
-            lead.board, lead.ride, plan.ready[lead.ride.id] ?: now, graph.clock(), plan.differences[lead.ride.id],
+            lead.board, lead.ride, plan.reach(lead.ride, now) ?: BusReach.of(now, now = now, at = lead.ride.stop), graph.clock(), plan.differences[lead.ride.id],
             onPick = { planner.take(it, lead.ride, planned, leaving) }, onAll = { onAll(lead.ride) }, modifier,
             isShared = RouteStep.isShared(lead.ride, lead.board),
         )

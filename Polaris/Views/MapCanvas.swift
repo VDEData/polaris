@@ -13,6 +13,11 @@ struct MapCanvas: View {
     @Environment(AppSettings.self) private var settings
     @Environment(\.scenePhase) private var scenePhase
     @State private var mapSize = CGSize(width: 440, height: 800)
+    /// How far down the map starts to show: under the status bar, or Go's banner.
+    @State private var mapTop: CGFloat = 0
+    @State private var buttonsRect = CGRect.zero
+    /// How many times the sheet and the window have settled into a new shape.
+    @State private var settled = 0
     /// The map is turned away from north, so the compass shows in place of 3D.
     @State private var isTurned = false
     /// Last settled visible map region (exact uncovered area via MapProxy), driving
@@ -54,6 +59,9 @@ struct MapCanvas: View {
             if location.isAuthorized {
                 UserAnnotation { LocationDot().environment(location).environment(scene) }
             }
+            if let start = router.trip?.journey.legs.first?.start {
+                Annotation("", coordinate: start.clLocation) { SetOutRing(start: start, location: location) }
+            }
             if let trip = router.trip { TripEstimateLayer(trip: trip) }
             if case .home = scene.content, scene.pins.isEmpty { nearbyTransitStops }
             if allowsBusStopLayer { mapBusStops }
@@ -82,10 +90,12 @@ struct MapCanvas: View {
                     render: buses.render,
                     selected: buses.selectedVehicleID,
                     allowAmbientPulse: router.trip == nil && busStopWatch != nil,
-                    onlyComing: router.trip == nil && scene.isJourney,
                     isRoute: router.trip != nil || scene.isJourney,
-                    isWholeRoute: router.trip == nil && scene.isJourney && !scene.isAtStop,
-                    degreesPerPoint: visibleRegion.map { $0.latDelta / max($0.heightPoints, 1) } ?? 0,
+                    region: visibleRegion,
+                    place: { proxy.convert($0.clLocation, to: .global) },
+                    view: shownRect,
+                    covered: [buttonsRect, creditRect],
+                    location: location,
                     scene: scene,
                     onSelectBus: selectBus
                 )
@@ -118,7 +128,8 @@ struct MapCanvas: View {
         .overlay(alignment: .topTrailing) {
             MapButtons(scope: mapScope, isTurned: isTurned, showsBusStopsToggle: allowsBusStopLayer,
                        busStopsZoomedOut: busStopsZoomedOut, onToggleBusStops: toggleBusStops,
-                       onShowFullRoute: showTripOverview, onRefollowTrip: refollowTrip)
+                       onShowFullRoute: showTripOverview, onRefollowTrip: refollowTrip,
+                       onFrame: { buttonsRect = $0 })
         }
         .overlay(alignment: .top) {
             if let notice = journeyStopNotice {
@@ -144,6 +155,7 @@ struct MapCanvas: View {
         }
         .mapScope(mapScope)
         .onGeometryChange(for: CGSize.self) { $0.size } action: { mapSize = $0 }
+        .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { mapTop = $0 }
         .onMapCameraChange(frequency: .continuous) { context in
             scene.cameraHeading = context.camera.heading
             // Only when it flips: the map's body doesn't follow the heading itself.
@@ -197,6 +209,11 @@ struct MapCanvas: View {
             try? await Task.sleep(for: .milliseconds(700))
             guard !Task.isCancelled else { return }
             scene.reframeAfterShapeChange()
+            settled += 1
+        }
+        // The region is read here, not in the task: MapKit answers from what SwiftUI has drawn, and
+        // asked between updates, with the camera just moved, it can stop the app.
+        .onChange(of: settled) {
             if let raw = rawMapRegion { visibleRegion = uncoveredRegion(using: proxy, fallback: raw) }
         }
         // Fetch TfL bus stops for whichever part of London the map settles on.
@@ -225,7 +242,7 @@ struct MapCanvas: View {
         .onChange(of: router.inTablePose) {
             if let trip = router.trip { updateCamera(for: trip) }
         }
-        .background { TripCamera(trip: router.trip, render: buses.render, scene: scene) }
+        .background { TripCamera(trip: router.trip, render: buses.render, scene: scene, onYours: { buses.yours = $0 }) }
         }
     }
 
@@ -373,6 +390,23 @@ struct MapCanvas: View {
         case (.satellite, false):
             return .hybrid(elevation: .realistic, showsTraffic: false)
         }
+    }
+
+    /// What shows of the map, on the screen: clear of the sheet, Go's banner and the Duo's column.
+    private var shownRect: CGRect? {
+        let window = router.windowSize
+        let (left, right) = (max(leadingInset, router.safeArea.leading), window.width - router.safeArea.trailing)
+        // The sheet's height is what it has over the home indicator, whose strip it covers too.
+        let bottom = window.height - router.safeArea.bottom - bottomInset
+        guard right - left > 80, bottom - mapTop > 80 else { return nil }
+        return CGRect(x: left, y: mapTop, width: right - left, height: bottom - mapTop)
+    }
+
+    /// MapKit's logo and Legal link, at the foot of that on the leading side (measured on the simulator):
+    /// nothing of ours goes over them.
+    private var creditRect: CGRect {
+        guard let shownRect else { return .zero }
+        return CGRect(x: shownRect.minX + 8, y: shownRect.maxY - 28, width: 92, height: 22)
     }
 
     /// The window and the part of it the sheet, pane or panel leaves for the map.
@@ -601,7 +635,12 @@ struct YourBusCamera: View {
     var body: some View {
         let bus = scene.isJourney ? render.buses.first { $0.id == scene.yourBus } : nil
         Color.clear
-            .onChange(of: Key(bus: bus?.id, frames: scene.busFrames), initial: true) { if let bus { scene.takeIn(bus: bus.coordinate) } }
+            .onChange(of: Key(bus: bus?.id, frames: scene.busFrames), initial: true) {
+                guard let bus else { return }
+                // Any you could get on before it come too: they may be on another road.
+                let sooner = render.sooner(than: bus, reach: scene.busReach)
+                scene.takeIn(bus: bus.coordinate, sooner: sooner.map(\.coordinate))
+            }
             .accessibilityHidden(true)
     }
 }
@@ -627,18 +666,28 @@ struct TripBusMarkersLayer: MapContent {
     var render: BusRenderState
     var selected: String?
     var allowAmbientPulse: Bool
-    var onlyComing: Bool
     var isRoute: Bool
-    var isWholeRoute: Bool
-    var degreesPerPoint: Double
+    /// The map's part of the world: where things are on the screen changes with it.
+    var region: BusStopVisibility.VisibleRegion?
+    var place: (Coordinate) -> CGPoint?
+    var view: CGRect?
+    var covered: [CGRect]
+    /// Looked at here, not by the map's own body, which would draw it all again with every fix.
+    var location: LocationService
     var scene: MapScene
     var onSelectBus: (BusRenderState.Bus) -> Void
 
+    /// With no word from TfL the board is the timetable's, which can't say which bus: the last it said.
+    private var yours: String? {
+        if let trip { return trip.markedBusID ?? (render.isStale ? trip.heldBusID : nil) }
+        return scene.yourBus ?? (render.isStale ? scene.lastBus : nil)
+    }
+
     var body: some MapContent {
-        LiveBusMarkersLayer(render: render, yours: trip.map(\.markedBusID) ?? scene.yourBus, selected: selected,
-                            from: trip.map(\.busesFrom) ?? scene.busesFrom,
-                            allowAmbientPulse: allowAmbientPulse, onlyComing: onlyComing, isRoute: isRoute, isWholeRoute: isWholeRoute,
-                            degreesPerPoint: degreesPerPoint, stop: trip.map(\.busWatch?.from) ?? scene.busWatch?.from,
+        LiveBusMarkersLayer(render: render, yours: yours, selected: selected, isRoute: isRoute,
+                            reach: trip.map(\.busReach) ?? scene.busReach, isAboard: trip?.isOnBus ?? false,
+                            allowAmbientPulse: allowAmbientPulse, place: place, view: view, covered: covered,
+                            stop: trip.map(\.busWatch?.from) ?? scene.busWatch?.from, you: location.last,
                             scene: scene, onSelectBus: onSelectBus)
     }
 }
@@ -649,6 +698,8 @@ struct TripCamera: View {
     var trip: LiveTrip?
     var render: BusRenderState
     var scene: MapScene
+    /// Told which bus you're going for, whenever that changes.
+    var onYours: (String?) -> Void
 
     private struct Key: Equatable {
         var legIndex: Int?
@@ -661,17 +712,20 @@ struct TripCamera: View {
             underground: trip.map { $0.phase == .riding && $0.trustedPosition == nil } ?? false)
     }
 
-    /// The bus you're at the stop for, and how near it's got.
+    /// The bus you're at the stop for, and any you could get on before it, and how near they've got.
     private struct Coming: Equatable {
-        var bus: String
+        var buses: [String]
         var step: Int
     }
 
-    private var coming: (key: Coming, at: Coordinate)? {
-        guard let trip, trip.phase == .waiting, let stop = trip.leg.start, let id = trip.markedBusID,
-              let bus = render.buses.first(where: { $0.id == id }),
-              let step = MapScene.step(away: bus.coordinate.distance(to: stop)) else { return nil }
-        return (Coming(bus: id, step: step), bus.coordinate)
+    private var coming: (key: Coming, at: [Coordinate])? {
+        guard let trip, trip.phase == .waiting, let stop = trip.leg.start else { return nil }
+        let yours = trip.markedBusID.flatMap { id in render.buses.first { $0.id == id } }
+        let near = (render.sooner(than: yours, reach: trip.busReach) + [yours].compactMap { $0 }).compactMap { bus in
+            MapScene.step(away: bus.coordinate.distance(to: stop)).map { (bus: bus, step: $0) }
+        }
+        guard let step = near.map(\.step).max() else { return nil }
+        return (Coming(buses: near.map(\.bus.id), step: step), near.map(\.bus.coordinate))
     }
 
     var body: some View {
@@ -687,9 +741,23 @@ struct TripCamera: View {
             .onChange(of: key) {
                 if let trip { scene.follow(trip: trip) }
             }
+            .onChange(of: trip.map { $0.markedBusID ?? $0.heldBusID } ?? (scene.yourBus ?? scene.lastBus), initial: true) { onYours($1) }
             .onChange(of: coming?.key, initial: true) {
-                if let trip { scene.keepInView(comingBus: coming?.at, for: trip) }
+                if let trip { scene.keepInView(comingBuses: coming?.at ?? [], for: trip) }
             }
+            .accessibilityHidden(true)
+    }
+}
+
+/// Where you set out from, during Go: a ring, as the filled dot is you, and only once you've left it.
+private struct SetOutRing: View {
+    var start: Coordinate
+    var location: LocationService
+
+    var body: some View {
+        let isThere = location.last.map { $0.distance(to: start) < 40 } ?? false
+        Circle().fill(.white).strokeBorder(Theme.here, lineWidth: 3).frame(width: 14, height: 14)
+            .opacity(isThere ? 0 : 1)
             .accessibilityHidden(true)
     }
 }
@@ -783,7 +851,7 @@ struct JourneyStops: MapContent {
             // Getting off at the destination itself, the star is there.
             if let end = leg.end, leg.id != journey.legs.last?.id { stop(leg, at: end, name: leg.toName, isBoarding: false) }
         }
-        if let start = journey.legs.first?.start, !journey.legs.isEmpty {
+        if !inTrip, let start = journey.legs.first?.start {
             Annotation("", coordinate: start.clLocation) {
                 Circle().fill(Theme.here).stroke(.white, lineWidth: 2.5).frame(width: 14, height: 14)
             }
@@ -841,6 +909,8 @@ struct MapButtons: View {
     var onToggleBusStops: () -> Void
     var onShowFullRoute: () -> Void = {}
     var onRefollowTrip: () -> Void = {}
+    /// Where it sits over the map.
+    var onFrame: (CGRect) -> Void = { _ in }
     @Environment(Router.self) private var router
     @Environment(AppSettings.self) private var settings
 
@@ -876,6 +946,7 @@ struct MapButtons: View {
         .frame(width: 44)
         .glassEffect(.regular, in: .capsule)
         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { stackTop = $0 }
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { onFrame($0) }
         // Hidden rather than removed, so it keeps a frame to measure against the sheet.
         .opacity(fits ? 1 : 0)
         .allowsHitTesting(fits)

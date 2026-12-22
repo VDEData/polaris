@@ -89,11 +89,11 @@ class RightBusTest {
             if (leg.id == ride.id) board(listOf(departure("tfl-A", at = 6), departure("tfl-B", at = 15)))
             else board(listOf(departure("X", "Mildmay", at = 22, ride = 10.0, mode = LegMode.rail)), "X")
         }
-        val later = DepartureChoices.make(plan.board(ride), ride, at(5), t0, plan.differences[ride.id], room = 4).choices.last()
+        val later = DepartureChoices.make(plan.board(ride), ride, BusReach.of(at(5), now = t0, at = ride.stop), t0, plan.differences[ride.id], room = 4).choices.last()
         assertEquals(DepartureChoices.Caption.In(15), later.caption)
         assertTrue(later.isWait && !later.isYours)
         // An hour off and not yours, it isn't called yours.
-        val far = DepartureChoices.make(board(listOf(departure("tfl-A", at = 6), departure("s1", at = 75)), "tfl-A"), ride, at(5), t0, emptyMap(), room = 4)
+        val far = DepartureChoices.make(board(listOf(departure("tfl-A", at = 6), departure("s1", at = 75)), "tfl-A"), ride, BusReach.of(at(5), now = t0, at = ride.stop), t0, emptyMap(), room = 4)
         assertEquals(listOf(DepartureChoices.Caption.In(6), DepartureChoices.Caption.Later), far.choices.map { it.caption })
     }
 

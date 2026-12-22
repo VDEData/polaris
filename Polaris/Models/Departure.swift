@@ -106,9 +106,9 @@ struct DepartureBoard: Hashable, Sendable {
 
     /// Something leaving before the planned one that gets there sooner, worth
     /// running for if it hasn't gone.
-    func earlierThanPlanned(after now: Date) -> Departure? {
+    func earlierThanPlanned(after now: Date, where isOpen: (Departure) -> Bool = { _ in true }) -> Departure? {
         guard let planned else { return nil }
-        let best = Self.soonestThere(running.filter { $0.expected < planned.expected && $0.expected > now })
+        let best = Self.soonestThere(running.filter { $0.expected < planned.expected && $0.expected > now && isOpen($0) })
         guard let best, let gain = arrivalDifference(best), gain < 0 else { return nil }
         return best
     }
