@@ -548,15 +548,15 @@ interface SummaryWords {
         override val finding = "Finding where you are…"
         override val and = "and"
         override fun routes(count: Int) = "$count route${if (count == 1) "" else "s"}"
-        override fun soFarAsking(found: String, sources: String) = "$found so far ·\u00A0asking $sources"
+        override fun soFarAsking(found: String, sources: String) = "$found so far\u00A0· asking $sources"
         override fun asking(sources: String) = "Asking $sources"
-        override fun soFarChecking(found: String) = "$found so far ·\u00A0checking line status"
+        override fun soFarChecking(found: String) = "$found so far\u00A0· checking line status"
         override val checking = "Checking line status"
         override fun noRoutes(sources: String, count: Int) = "$sources ${if (count == 1) "has" else "have"} no routes for this trip"
         override fun missed(sources: String) = "$sources didn't answer"
         override val noSourceAnswered = "No source answered"
         override fun foundFrom(found: String, sources: String) = "$found from $sources"
-        override fun didntAnswer(text: String, sources: String) = "$text ·\u00A0$sources didn't answer"
+        override fun didntAnswer(text: String, sources: String) = "$text\u00A0· $sources didn't answer"
     }
 }
 

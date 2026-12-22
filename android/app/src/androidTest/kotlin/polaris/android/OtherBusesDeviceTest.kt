@@ -107,8 +107,8 @@ class OtherBusesDeviceTest {
         compose.onNode(hasContentDescription("244, 380, 178, 96 or 422 and Jubilee", substring = true)).assertExists()
         // 08:55 has gone.
         compose.onNode(hasContentDescription("08:55", substring = true)).assertDoesNotExist()
-        compose.onNode(hasText("Tight ·\u00A05\u00A0min walk")).assertExists()
-        compose.onNode(hasText("2 stops away ·\u00A0from Stop G")).assertExists()
+        compose.onNode(hasText("Tight\u00A0· 5\u00A0min walk")).assertExists()
+        compose.onNode(hasText("2 stops away\u00A0· from Stop G")).assertExists()
         // The row is one thing to TalkBack, and its line is part of what it says.
         compose.onNode(hasText("380") and hasText("Belmarsh Prison") and hasClickAction()).assertExists()
         saveShot("20-other-buses")
@@ -116,7 +116,7 @@ class OtherBusesDeviceTest {
 
     @Test fun severalBusesOnOneCardAtTheLargestText() {
         show(night = true, fontScale = 2f)
-        compose.onNode(hasText("Tight ·\u00A05\u00A0min walk")).assertExists()
+        compose.onNode(hasText("Tight\u00A0· 5\u00A0min walk")).assertExists()
         saveShot("21-other-buses-large-text")
     }
 

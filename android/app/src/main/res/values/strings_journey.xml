@@ -6,11 +6,11 @@
     <string name="journey_duration_minutes">%s\u00A0min</string>
     <string name="journey_duration_hours">%1$s h %2$s</string>
     <plurals name="journey_changes">
-        <item quantity="one">%s change</item>
-        <item quantity="other">%s changes</item>
+        <item quantity="one">%s\u00A0change</item>
+        <item quantity="other">%s\u00A0changes</item>
     </plurals>
     <string name="journey_walk_minutes">%s\u00A0min walk</string>
-    <string name="journey_summary">%1$s ·\u00A0%2$s</string>
+    <string name="journey_summary">%1$s\u00A0· %2$s</string>
     <string name="journey_leave_at">Leave at %s</string>
     <string name="journey_leave_in">Leave in %s\u00A0min</string>
     <string name="journey_leave_now">Leave now</string>
@@ -26,8 +26,8 @@
     <string name="journey_go_finds_another">Go finds another way</string>
     <string name="journey_from">From %s</string>
     <!-- The one-row bar: when to leave, when you\'re there. -->
-    <string name="journey_bar">%1$s ·\u00A0arrive %2$s</string>
-    <string name="journey_bar_about">%1$s ·\u00A0arrive about %2$s</string>
+    <string name="journey_bar">%1$s\u00A0· arrive %2$s</string>
+    <string name="journey_bar_about">%1$s\u00A0· arrive about %2$s</string>
     <string name="journey_was_due">Was due to leave at %s</string>
     <string name="journey_share">Share</string>
     <string name="journey_share_with">Share this journey</string>
@@ -49,19 +49,19 @@
     <!-- Itinerary -->
     <string name="journey_start">Start</string>
     <string name="journey_walk">Walk %s</string>
-    <string name="journey_walk_distance">Walk %1$s ·\u00A0%2$s</string>
+    <string name="journey_walk_distance">Walk %1$s\u00A0· %2$s</string>
     <!-- A walk between platforms inside one station. -->
     <string name="journey_change">Change, %s</string>
-    <string name="journey_change_distance">Change, %1$s ·\u00A0%2$s</string>
-    <string name="journey_metres">%s m</string>
-    <string name="journey_kilometres">%s km</string>
+    <string name="journey_change_distance">Change, %1$s\u00A0· %2$s</string>
+    <string name="journey_metres">%s\u00A0m</string>
+    <string name="journey_kilometres">%s\u00A0km</string>
     <string name="journey_directions_label">Walking directions in your maps app</string>
     <string name="journey_to">to %s</string>
     <plurals name="journey_stops">
-        <item quantity="one">%s stop</item>
-        <item quantity="other">%s stops</item>
+        <item quantity="one">%s\u00A0stop</item>
+        <item quantity="other">%s\u00A0stops</item>
     </plurals>
-    <string name="journey_stops_duration">%1$s ·\u00A0%2$s</string>
+    <string name="journey_stops_duration">%1$s\u00A0· %2$s</string>
     <string name="journey_show_stops">Show the stops</string>
     <string name="journey_hide_stops">Hide the stops</string>
     <string name="journey_show_on_map">Show this part on the map</string>
@@ -191,12 +191,12 @@
     <string name="nearby_show_more">Show %s more</string>
     <string name="nearby_show_fewer">Show fewer</string>
     <string name="nearby_to">to %s</string>
-    <string name="nearby_stop_distance">%1$s ·\u00A0%2$s\u00A0m</string>
+    <string name="nearby_stop_distance">%1$s\u00A0· %2$s\u00A0m</string>
     <string name="nearby_now">Now</string>
     <string name="nearby_minutes_suffix">%s\u00A0min</string>
     <string name="nearby_open">Shows the next departures</string>
     <string name="line_leaving">Leaving</string>
-    <string name="line_stop_away">%1$s ·\u00A0%2$s m away</string>
+    <string name="line_stop_away">%1$s\u00A0· %2$s m away</string>
     <string name="line_gone">These times weren\'t kept</string>
     <string name="line_gone_body">Android closed Polaris while it was in the background. Refresh to see what\'s leaving now.</string>
     <string name="line_title_stop">Stop %s</string>
@@ -229,7 +229,7 @@
     <string name="bus_stop_none_line">No route %s buses on the way right now.</string>
     <string name="bus_stop_due">Due</string>
     <string name="bus_stop_minutes">%s\u00A0min</string>
-    <string name="bus_stop_bar_next">%1$s ·\u00A0%2$s</string>
+    <string name="bus_stop_bar_next">%1$s\u00A0· %2$s</string>
     <string name="bus_stop_clear_bus">Clear selected bus</string>
     <string name="bus_stop_focus_bus">Show this bus on the map</string>
     <string name="bus_stop_waiting">At terminus</string>
@@ -241,7 +241,7 @@
     <string name="bus_approaching_yours">Yours</string>
     <!-- After how many stops away it is: another bus that leaves from a different stop. -->
     <string name="bus_approaching_from">from %s</string>
-    <string name="bus_approaching_tight">Tight ·\u00A0%s\u00A0min walk</string>
+    <string name="bus_approaching_tight">Tight\u00A0· %s\u00A0min walk</string>
     <plurals name="bus_stops_away">
         <item quantity="one">%d stop away</item>
         <item quantity="other">%d stops away</item>

@@ -31,9 +31,9 @@
     <string name="trip_to">To</string>
 
     <!-- Durations: "26 min", "1 h 05" -->
-    <string name="duration_minutes">%1$s min</string>
+    <string name="duration_minutes">%1$s\u00A0min</string>
     <string name="duration_hours_minutes">%1$d h %2$02d</string>
-    <string name="leg_walk_minutes">Walk %1$s min</string>
+    <string name="leg_walk_minutes">Walk %1$s\u00A0min</string>
 
     <!-- Home -->
     <string name="home_where_to">Where to?</string>
@@ -128,9 +128,9 @@
         <item quantity="one">%1$s route</item>
         <item quantity="other">%1$s routes</item>
     </plurals>
-    <string name="summary_so_far_asking">%1$s so far ·\u00A0asking %2$s</string>
+    <string name="summary_so_far_asking">%1$s so far\u00A0· asking %2$s</string>
     <string name="summary_asking">Asking %1$s</string>
-    <string name="summary_so_far_checking">%1$s so far ·\u00A0checking line status</string>
+    <string name="summary_so_far_checking">%1$s so far\u00A0· checking line status</string>
     <string name="summary_checking">Checking line status</string>
     <plurals name="summary_no_routes">
         <item quantity="one">%1$s has no routes for this trip</item>
@@ -139,7 +139,7 @@
     <string name="summary_missed">%1$s didn\'t answer</string>
     <string name="summary_no_source">No source answered</string>
     <string name="summary_found_from">%1$s from %2$s</string>
-    <string name="summary_didnt_answer">%1$s ·\u00A0%2$s didn\'t answer</string>
+    <string name="summary_didnt_answer">%1$s\u00A0· %2$s didn\'t answer</string>
 
     <!-- Sources -->
     <string name="sources_title">Sources</string>
@@ -189,10 +189,10 @@
     <string name="route_or_leave_at">Or leave at %1$s</string>
     <string name="route_direct">Direct</string>
     <plurals name="route_changes">
-        <item quantity="one">%1$s change</item>
-        <item quantity="other">%1$s changes</item>
+        <item quantity="one">%1$s\u00A0change</item>
+        <item quantity="other">%1$s\u00A0changes</item>
     </plurals>
-    <string name="route_walk">%1$s min walk</string>
+    <string name="route_walk">%1$s\u00A0min\u00A0walk</string>
 
     <!-- Options: the time, the order and the filters -->
     <string name="options_time">Time</string>

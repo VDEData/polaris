@@ -474,19 +474,31 @@ class JourneyAndSettingsTest {
 }
 
 class SeparatorsTest {
-    /** Every " · " in the app's strings keeps the dot with what follows it (a no-break space after it), so no line ends with one. */
-    @Test fun noStringEndsALineWithADot() {
+    /** Every " · " in the app's strings keeps the dot with what comes before it (a no-break space before it), so no line starts with one. */
+    @Test fun noStringStartsALineWithADot() {
         val dir = java.io.File("src/main/res/values").takeIf { it.exists() } ?: java.io.File("app/src/main/res/values")
         val offenders = dir.listFiles()!!.filter { it.name.endsWith(".xml") }.flatMap { file ->
-            // Every dot between parts has the escaped no-break space after it (a typed one is
+            // Every dot between parts has the escaped no-break space before it (a typed one is
             // invisible in review), in every strings file, Go's included. A string that is only
             // the dot (`nearby_dot`) stands alone.
             file.readLines().filter { line ->
-                "<!--" !in line && Regex("""·(?!\\u00A0)""").containsMatchIn(line) && !Regex(""">\s*·\s*<""").containsMatchIn(line)
+                "<!--" !in line && Regex("""(?<!\\u00A0)·|·(?! )""").containsMatchIn(line) && !Regex(""">\s*·\s*<""").containsMatchIn(line)
             }.map { "${file.name}: ${it.trim()}" }
         }
         assertTrue(offenders.isEmpty(), offenders.joinToString("\n"))
-        assertTrue(polaris.android.ui.SEPARATOR.endsWith("\u00A0"))
+        assertTrue(polaris.android.ui.SEPARATOR.startsWith("\u00A0"))
+    }
+}
+
+class UnitsTest {
+    /** A figure and its unit are never on two lines: how long, how far, how many. */
+    @Test fun noFigureIsSplitFromItsUnit() {
+        val dir = java.io.File("src/main/res/values").takeIf { it.exists() } ?: java.io.File("app/src/main/res/values")
+        val text = dir.listFiles()!!.filter { it.name.endsWith(".xml") }.joinToString("\n") { it.readText() }
+        for (name in listOf("duration_minutes", "leg_walk_minutes", "route_walk", "journey_metres", "journey_kilometres")) {
+            val words = assertNotNull(Regex("name=\"$name\">([^<]*)<").find(text), name).groupValues[1]
+            assertTrue(Regex("%(1\\$)?s\\\\u00A0(min|m|km)").containsMatchIn(words), "$name: $words")
+        }
     }
 }
 
