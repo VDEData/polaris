@@ -157,7 +157,10 @@ data class WindowLayout(
     val safeStart: androidx.compose.ui.unit.Dp = 0.dp,
     /** A fold running across the window (open tall): where its lower edge is, in pixels from the top. */
     val foldBottomPx: Float? = null,
-)
+) {
+    /** Room for a ride's full departures beside its route, on the map half: not on a short landscape phone. */
+    val docks: Boolean get() = wide && !short
+}
 
 val LocalWindowLayout = compositionLocalOf { WindowLayout() }
 

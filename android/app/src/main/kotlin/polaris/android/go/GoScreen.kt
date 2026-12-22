@@ -58,6 +58,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation3.runtime.NavKey
 import kotlinx.coroutines.delay
 import polaris.android.R
 import polaris.android.app.AppGraph
@@ -107,7 +108,7 @@ import java.time.Instant
  * Its rest is the low bar (its own top row and the step button), so the map leads, as on iOS.
  */
 @Composable
-fun GoScreen(key: GoPage, graph: AppGraph, openSettings: () -> Unit, onLeave: () -> Unit) {
+fun GoScreen(key: GoPage, graph: AppGraph, openSettings: () -> Unit, openBoard: (Leg) -> Unit, onLeave: () -> Unit) {
     val version by graph.trips.version.collectAsStateWithLifecycle()
     val live by graph.trips.trip.collectAsStateWithLifecycle()
     val trip = live
@@ -149,12 +150,7 @@ fun GoScreen(key: GoPage, graph: AppGraph, openSettings: () -> Unit, onLeave: ()
     // Once there, there's nothing left to stop.
     val askEnd: () -> Unit = { if (trip.arrived) end() else ending = true }
 
-    // The trip is one object that changes inside, so each part is handed what it shows (Compose
-    // skips a part whose arguments haven't changed, and doesn't count an argument it never reads).
-    // The timetable at the stop knows more buses that would do than the plan may: the map follows those too.
-    val busRide = trip.leg.takeIf { BusWatch.fromLeg(it) != null } ?: trip.nextRide
-    val otherBuses = busRide?.let { graph.departures.board(it)?.value?.alternativeBusLines(it) }.orEmpty()
-    GoMap(key, trip, trip.journey, trip.legIndex, trip.estimatedPosition, busRide, otherBuses, trip.markedBus)
+    OnTheMap(key, graph, trip, words, now)
     // A new faster way raises the sheet from its low rest so the card and its buttons are whole,
     // as iOS does (wide open the card already shows it). So does a question.
     val sheet = LocalSheet.current
@@ -180,7 +176,6 @@ fun GoScreen(key: GoPage, graph: AppGraph, openSettings: () -> Unit, onLeave: ()
             raisedForOffer = true
         }
     }
-    Banner(key, trip, words, now)
     StepAnnouncement(trip, words, now)
 
     SheetPage(key, bar = {
@@ -247,7 +242,7 @@ fun GoScreen(key: GoPage, graph: AppGraph, openSettings: () -> Unit, onLeave: ()
                         val state = graph.departures.board(ride)
                         when {
                             board != null && board.departures.isNotEmpty() ->
-                                DeparturePicker(board, ride, trip.ready(ride) ?: now, now, trip.differences(ride), onPick = { trip.pick(it, ride) }, onAll = null, isShared = RouteStep.isShared(ride, board))
+                                DeparturePicker(board, ride, trip.ready(ride) ?: now, now, trip.differences(ride), onPick = { trip.pick(it, ride) }, onAll = { openBoard(ride) }, isShared = RouteStep.isShared(ride, board))
                             state is Loadable.Failed -> Text(reasonText(state.reason), style = MaterialTheme.typography.bodySmall, color = c.inkSoft)
                             board != null || state is Loadable.Loaded -> Text(stringResource(R.string.strip_none), style = MaterialTheme.typography.bodySmall, color = c.inkSoft)
                             else -> PickerPlaceholder(isShared = RouteStep.isShared(ride, board))
@@ -298,10 +293,22 @@ private fun replanLine(trip: LiveTrip): Line? = when (val state = trip.replan) {
     else -> trip.replanStatus?.takeIf { trip.connection == null && trip.gone == null }?.let(Line::Message)
 }
 
+/** What the map shows during Go, whichever of its pages is on top: the way to go, with its instruction across the top. */
+@Composable
+internal fun OnTheMap(key: NavKey, graph: AppGraph, trip: LiveTrip, words: GoWords, now: Instant) {
+    // The trip is one object that changes inside, so each part is handed what it shows (Compose
+    // skips a part whose arguments haven't changed, and doesn't count an argument it never reads).
+    // The timetable at the stop knows more buses that would do than the plan may: the map follows those too.
+    val busRide = trip.leg.takeIf { BusWatch.fromLeg(it) != null } ?: trip.nextRide
+    val otherBuses = busRide?.let { graph.departures.board(it)?.value?.alternativeBusLines(it) }.orEmpty()
+    GoMap(key, trip, trip.journey, trip.legIndex, trip.estimatedPosition, busRide, otherBuses, trip.markedBus)
+    Banner(key, trip, words, now)
+}
+
 /** The route on the map, framed on the leg you're on (and the stop you're walking to); the underground estimate as a ring. */
 @Composable
 private fun GoMap(
-    key: GoPage, trip: LiveTrip, journey: polaris.engine.Journey, index: Int, estimate: polaris.engine.Coordinate?,
+    key: NavKey, trip: LiveTrip, journey: polaris.engine.Journey, index: Int, estimate: polaris.engine.Coordinate?,
     busRide: Leg?, otherBuses: List<Leg.AlternativeLine>, yours: String?,
 ) {
     val night = polaris.isNight
@@ -332,7 +339,7 @@ private fun GoMap(
 
 /** The instruction across the top of the map, in the banner navy (iOS's `GuidanceBanner`). */
 @Composable
-private fun Banner(key: GoPage, trip: LiveTrip, words: GoWords, now: Instant) {
+private fun Banner(key: NavKey, trip: LiveTrip, words: GoWords, now: Instant) {
     val scene = LocalScene.current
     val primary = words.primary(trip, now)
     val secondary = words.secondary(trip)

@@ -87,6 +87,9 @@ fun JourneyScreen(
     /** An alert drafted from this route's TfL lines, to check and save (the bell). */
     openAlert: (RouteAlert) -> Unit = {},
     onFocusCoordinate: (Coordinate) -> Unit = {},
+    /** The ride whose departures are beside the route, when the window is wide. */
+    docked: String?,
+    dock: (Leg?) -> Unit,
     openBoard: (Leg) -> Unit,
 ) {
     val model: JourneyViewModel = viewModel(factory = factory { JourneyViewModel(graph, key.searchId, key.journeyId) })
@@ -108,8 +111,7 @@ fun JourneyScreen(
     val plan = rememberPlan(graph, journey, query, now, enabled = following == null)
 
     // Wide (not a short landscape window): a ride's full list docks on the map half.
-    val docks = sheet.wide && !layout.short
-    var docked by rememberSaveable { mutableStateOf<String?>(null) }
+    val docks = layout.docks
     val dockedLeg = journey?.legs?.firstOrNull { it.id == docked }
     var focused by rememberSaveable { mutableStateOf<String?>(null) }
     if (docks && dockedLeg != null && query != null) {
@@ -119,7 +121,7 @@ fun JourneyScreen(
                     // Both are on show, so taking one leaves the list open.
                     RideBoard(
                         graph, journey, query, dockedLeg, ui.boards[dockedLeg.id], dockedLeg.id in ui.refreshing, refresh = { model.refresh(dockedLeg) },
-                        onTaken = {}, modifier = Modifier.heightIn(max = 480.dp), close = { docked = null },
+                        onTaken = {}, modifier = Modifier.heightIn(max = 480.dp), close = { dock(null) },
                     )
                 }
             }
@@ -129,14 +131,7 @@ fun JourneyScreen(
     // Back from the list the map holds the whole route again.
     val openAll: (Leg) -> Unit = { leg ->
         focused = null
-        if (docks) docked = leg.id else openBoard(leg)
-    }
-    // Folded or turned tall with a list docked: keep it in view as a page, as iOS does.
-    androidx.compose.runtime.LaunchedEffect(docks, dockedLeg) {
-        if (!docks && dockedLeg != null) {
-            docked = null
-            openBoard(dockedLeg)
-        }
+        if (docks) dock(leg) else openBoard(leg)
     }
     FollowRoute(graph, journey, query, showing = dockedLeg.takeIf { docks }, enabled = following == null)
 
@@ -186,7 +181,7 @@ fun JourneyScreen(
             // As the page has it this moment: the departures you're going for, and when you'd set off.
             val start = planner.plan(j, q.time, graph.clock())
             graph.trips.start(j, q, start.picks, start.journey)
-            docked = null
+            dock(null)
             // Asked here, on the tap that needs them, never at launch: location first, then notifications.
             if (!graph.locator.hasPermission) askLocation.launch(arrayOf(android.Manifest.permission.ACCESS_FINE_LOCATION, android.Manifest.permission.ACCESS_COARSE_LOCATION))
             else if (notificationsNeeded()) askNotifications.launch(android.Manifest.permission.POST_NOTIFICATIONS)
@@ -235,7 +230,7 @@ fun JourneyScreen(
     val stacked = LocalDensity.current.fontScale >= STACKED
     val actions = RouteActions(
         show = { leg ->
-            docked = null
+            dock(null)
             focused = leg.id
             asked += 1
             // At full height the map is behind the sheet.

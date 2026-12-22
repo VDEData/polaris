@@ -83,18 +83,23 @@ class JourneyViewModel(
         if (leg.id in _ui.value.refreshing) return
         _ui.update { it.copy(refreshing = it.refreshing + leg.id) }
         viewModelScope.launch {
-            // Within its minute the timetable isn't sent for again (the live buses are, by the page
-            // itself): the spinner only shows the tap was felt.
-            val held = graph.departures.boardHeldFor(leg)
             try {
-                if (held > 0) kotlinx.coroutines.delay(SPIN_MILLIS) else graph.departures.load(leg, force = true)
+                askAgain(graph, leg)
             } finally {
                 _ui.update { it.copy(refreshing = it.refreshing - leg.id) }
             }
         }
     }
 
-    private companion object {
-        const val SPIN_MILLIS = 600L
+    companion object {
+        private const val SPIN_MILLIS = 600L
+
+        /**
+         * A ride's departures asked for by hand. Within its minute the timetable isn't sent for again (the
+         * live buses are, by the page itself): the spinner only shows the tap was felt.
+         */
+        suspend fun askAgain(graph: AppGraph, leg: Leg) {
+            if (graph.departures.boardHeldFor(leg) > 0) kotlinx.coroutines.delay(SPIN_MILLIS) else graph.departures.load(leg, force = true)
+        }
     }
 }

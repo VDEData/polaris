@@ -5,6 +5,7 @@ import polaris.android.settings.LicencesScreen
 import polaris.android.settings.SetupScreen
 import polaris.android.settings.SettingsPage
 import polaris.android.journey.JourneyScreen
+import polaris.android.go.GoBoardScreen
 import polaris.android.go.GoScreen
 import polaris.android.journey.BoardScreen
 import polaris.android.journey.LineScreen
@@ -206,7 +207,7 @@ fun PolarisApp(
         // only reaches a trip with no live offer, which then says the faster way has gone.
         if (request.switch && (request.verified || trip.offer == null)) trip.acceptOffer()
         if (pages.lastOrNull() != GoPage) {
-            pages.removeAll { it == GoPage }
+            pages.removeAll { it.isGo }
             pages.add(GoPage)
         }
     }
@@ -219,13 +220,13 @@ fun PolarisApp(
         if (endedItself == endingsSeen) return@LaunchedEffect
         endingsSeen = endedItself
         val ended = graph.trips.endedJourney
-        pages.removeAll { it == GoPage || (it is JourneyPage && it.journeyId == ended) || (it is BoardPage && it.journeyId == ended) }
+        pages.removeAll { it.isGo || (it is JourneyPage && it.journeyId == ended) || (it is BoardPage && it.journeyId == ended) }
     }
     LaunchedEffect(tripOpens) {
         if (!tripOpens) return@LaunchedEffect
         graph.trips.opened()
         if (pages.lastOrNull() != GoPage) {
-            pages.removeAll { it == GoPage }
+            pages.removeAll { it.isGo }
             pages.add(GoPage)
         }
     }
@@ -443,6 +444,12 @@ private fun <T> kotlinx.coroutines.flow.StateFlow<T>.collectAsStateLifecycle(): 
 @Composable
 internal fun nightEdge(): BorderStroke? = if (polaris.isNight) BorderStroke(1.dp, androidx.compose.ui.graphics.Color.White.copy(alpha = 0.16f)) else null
 
+/** The card of departures beside a route, kept as its page's three names. */
+private val DockedSaver = androidx.compose.runtime.saveable.listSaver<androidx.compose.runtime.MutableState<BoardPage?>, String>(
+    save = { it.value?.run { listOf(searchId, journeyId, legId) } ?: emptyList() },
+    restore = { saved -> mutableStateOf(if (saved.size == 3) BoardPage(saved[0], saved[1], saved[2]) else null) },
+)
+
 /** Which rest a page asks for when it comes on top: Home goes back to the person's own, the others to half. */
 private fun preferredRest(key: NavKey?): Rest? = when (key) {
     null, is HomePage -> null
@@ -467,7 +474,18 @@ private fun MapAndSheet(
     val density = LocalDensity.current
     val direction = LocalLayoutDirection.current
     val scope = rememberCoroutineScope()
+    val layout = LocalWindowLayout.current
+    // Folded, unfolded or turned with a ride's departures open, they stay open where this shape has them.
+    val docked = rememberSaveable(saver = DockedSaver) { mutableStateOf(null) }
+    val docks = layout.docks
+    remember(docks) {
+        val open = OpenDepartures(pages.toList(), docked.value).placed(docks)
+        docked.value = open.docked
+        if (open.pages.size < pages.size) pages.removeLastOrNull() else open.pages.drop(pages.size).forEach(pages::add)
+    }
     val top = pages.lastOrNull()
+    // A route left takes its card with it.
+    LaunchedEffect(top) { docked.value = docked.value?.takeIf { it.route in pages } }
     val content = scene.of(top)
     val showsLocation by shell.showsLocation.collectAsStateLifecycle()
     val recentre by shell.recentre.collectAsStateLifecycle()
@@ -568,6 +586,7 @@ private fun MapAndSheet(
                     graph = graph,
                     shell = shell,
                     pages = pages,
+                    docked = docked,
                     openSearch = openSearch,
                     openSettings = openSettings,
                     openAlerts = openAlerts,
@@ -613,8 +632,6 @@ private fun MapAndSheet(
         val rest = preferredRest(top)
         if (rest == null) sheet.restore(scope) else sheet.request(scope, rest)
     }
-
-    val layout = LocalWindowLayout.current
 
     BoxWithConstraints(Modifier.fillMaxSize().background(polaris.paper)) {
         val heightPx = constraints.maxHeight.toFloat()
@@ -729,7 +746,7 @@ private fun MapAndSheet(
                 if (snapshot != null) lastCameraSnapshot = snapshot
             },
             onTapBus = { vehicleID ->
-                if (top !is GoPage) {
+                if (top?.isGo != true) {
                     graph.liveBuses.selectBus(vehicleID)
                     // On BusStopPage, StopScreen focuses the selected bus cleanly once via LaunchedEffect.
                     if (top !is BusStopPage) {
@@ -889,6 +906,7 @@ private fun SheetPages(
     graph: AppGraph,
     shell: ShellViewModel,
     pages: androidx.navigation3.runtime.NavBackStack<NavKey>,
+    docked: androidx.compose.runtime.MutableState<BoardPage?>,
     openSearch: (SearchFor) -> Unit,
     openSettings: () -> Unit,
     openAlerts: () -> Unit,
@@ -925,6 +943,8 @@ private fun SheetPages(
                         openGo = { if (pages.lastOrNull() == key) pages.add(GoPage) },
                         openAlert = openAlert,
                         onFocusCoordinate = onFocusCoordinate,
+                        docked = docked.value?.takeIf { it.route == key }?.legId,
+                        dock = { leg -> docked.value = leg?.let { BoardPage(key.searchId, key.journeyId, it.id) } },
                     ) { leg ->
                         if (pages.lastOrNull() == key) pages.add(BoardPage(key.searchId, key.journeyId, leg.id))
                     }
@@ -932,9 +952,14 @@ private fun SheetPages(
             }
             entry<GoPage> { key ->
                 page {
-                    GoScreen(key, graph, openSettings, onLeave = { pages.removeAll { it == GoPage } })
+                    GoScreen(
+                        key, graph, openSettings,
+                        openBoard = { leg -> if (pages.lastOrNull() == key) pages.add(GoBoardPage(leg.id)) },
+                        onLeave = { pages.removeAll { it.isGo } },
+                    )
                 }
             }
+            entry<GoBoardPage> { key -> page { GoBoardScreen(key, graph, onBack = { pages.removeLastOrNull() }) } }
             entry<BoardPage> { key -> page { BoardScreen(key, graph, onBack = { pages.removeLastOrNull() }) } }
             entry<LinePage> { key ->
                 page {
