@@ -164,10 +164,13 @@ struct NoticeList: View {
                 row(notice)
             }
             Divider().padding(.leading, 40)
-            Button("Hide notices") { withAnimation(.snappy) { showAll = false } }
-                .font(.footnote.weight(.semibold))
-                .padding(.leading, 40)
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            Button { withAnimation(.snappy) { showAll = false } } label: {
+                Text("Hide notices")
+                    .font(.footnote.weight(.semibold))
+                    .padding(.leading, 40)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(.rect)
+            }
         }
         .padding(.vertical, 4)
         .surface()
@@ -317,7 +320,7 @@ struct AlertLine: View {
                 Spacer(minLength: 0)
             }
             .multilineTextAlignment(.leading)
-            .contentShape(.rect)
+            .tapRoom(vertical: 10)
         }
         .buttonStyle(.plain)
         .accessibilityHint(expanded ? "" : "Shows the full message")
