@@ -81,6 +81,25 @@ data class DepartureBoard(
         return Strip.shownMinutes(planned.arrivalThere ?: planned.expected, other.arrivalThere ?: other.expected)
     }
 
+    /**
+     * Other buses on this board for [leg]: the board only holds what also calls where the ride gets
+     * off, so any of them will do. The ones the ride already lists are left out, soonest first, at
+     * most [Leg.MAX_ALTERNATIVES].
+     */
+    fun alternativeBusLines(leg: Leg): List<Leg.AlternativeLine> {
+        if (leg.mode != LegMode.bus) return emptyList()
+        val listed = leg.allLines.map(Journey::normalise).toSet()
+        return running.filter { it.mode == LegMode.bus && it.line.isNotEmpty() && Journey.normalise(it.line) !in listed }
+            .distinctBy { Journey.normalise(it.line) }
+            .take(Leg.MAX_ALTERNATIVES)
+            .map {
+                Leg.AlternativeLine(
+                    line = it.line, lineColor = it.lineColor ?: leg.lineColor, headsign = it.headsign.ifEmpty { null },
+                    fromName = it.stopName.ifEmpty { leg.fromName }, start = it.stopCoordinate, end = leg.end,
+                )
+            }
+    }
+
     private fun soonestThere(departures: List<Departure>): Departure? =
         departures.minWithOrNull(compareBy<Departure>({ it.arrivalThere ?: it.expected }, { it.expected }))
 }
