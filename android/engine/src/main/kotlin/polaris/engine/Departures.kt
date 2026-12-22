@@ -585,6 +585,9 @@ class DepartureStore(
         }
     }
 
+    /** Asked for within the last minute, however that went. */
+    fun isJustAsked(leg: Leg): Boolean = tooSoon(asked[key(leg)], clock(), FRESH_SECONDS)
+
     /** The last request for [leg]'s board failed (a board already held is kept, so its state alone doesn't say). */
     fun boardFailed(leg: Leg): Boolean = failures.containsKey(key(leg))
 

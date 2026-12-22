@@ -78,20 +78,28 @@ class TripPlanner(
     // In the list of routes
 
     /**
-     * A route on the list, by TfL's live buses: when to leave and when it gets there as its own page
-     * will say. Or by the departure you chose for it, live or not. Null otherwise, and the search's
-     * times stand.
+     * A route on the list as its own page will say: when to leave and when it gets there by TfL's
+     * live buses, by any departures already had for it, and by the ones you chose. Null with none of
+     * those, and the search's times stand.
      */
     fun live(journey: Journey, leaving: TimeMode, now: Instant): Journey? {
-        val ride = journey.transitLegs.firstOrNull() ?: return null
-        val isChosen = _state.value.picks[ride.id]?.byYou == true
-        if (journey.isBlocked || (!isChosen && liveState(ride, now) != RideTimes.State.live)) return null
+        val first = journey.transitLegs.firstOrNull() ?: return null
+        val picks = _state.value.picks
+        val isKnown = liveState(first, now) == RideTimes.State.live || departures.board(first)?.value?.departures?.isNotEmpty() == true ||
+            journey.transitLegs.any { picks[it.id]?.byYou == true }
+        if (journey.isBlocked || !isKnown) return null
         val plan = plan(journey, leaving, now)
-        val service = plan.service(ride)?.takeIf { it.isTracked || isChosen }
-        if (plan.needsAnother || service == null) return null
+        if (plan.needsAnother || plan.service(first) == null) return null
         return plan.journey.copy(legs = plan.journey.legs.map { leg ->
-            if (leg.id != ride.id) leg else leg.taking(service).let { if (service.isRealtime) it.copy(isRealtime = true) else it }
+            val service = if (leg.mode.isTransit) plan.service(leg) else null
+            if (service == null) leg else leg.taking(service).let { if (service.isRealtime) it.copy(isRealtime = true) else it }
         })
+    }
+
+    /** A route's departures, every ride of it, where they haven't been asked for yet. */
+    suspend fun loadDepartures(journey: Journey) = coroutineScope {
+        for (ride in journey.transitLegs) if (departures.board(ride) == null) launch { loads.load(ride) }
+        Unit
     }
 
     /** Keeps the first buses of the routes on the list up to date, in one request each half minute. */
@@ -159,6 +167,10 @@ class TripPlanner(
         val next = showing ?: journey.transitLegs.firstOrNull() ?: return
         while (currentCoroutineContext().isActive) {
             sleeper(BOARD_LOOK_MS)
+            // Any that didn't come: when you'd get there rests on every one of them.
+            coroutineScope {
+                for (ride in journey.transitLegs) if (departures.board(ride)?.value == null && !departures.isJustAsked(ride)) launch { loads.load(ride) }
+            }
             // Only the next ride's, and only once it's near: the store asks at most once a minute.
             val now = clock()
             val leaves = plan(journey, leaving, now).journey.legs.firstOrNull { it.id == next.id }?.departure ?: next.departure
