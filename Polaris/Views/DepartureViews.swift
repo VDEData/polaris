@@ -150,7 +150,9 @@ struct BoardSheet: View {
                 Button { take(departure, isYours: isYours) } label: {
                     BoardRow(departure: departure, isPlanned: isYours, now: now,
                              // Of the whole route, as the arrival beside it is; at the stop off where that's all there is.
-                             difference: isYours ? nil : shown.differences[departure.id] ?? (shown.arrival == nil ? board.shownDifference(departure) : nil),
+                             // With a ride after this one, that says nothing about when you get there.
+                             difference: isYours ? nil : shown.differences[departure.id]
+                                 ?? (shown.arrival == nil && journey.transitLegs.last?.id == leg.id ? board.shownDifference(departure) : nil),
                              isTooSoon: shown.ready.map { departure.isTooSoon(for: leg, ready: $0) } ?? false,
                              destination: StopName.short(leg.toName), shared: common, arrival: arrival(on: departure, isYours: isYours, shown),
                              platform: common.isOnePlatform ? nil : departure.platform.map { leg.standing(at: $0) })

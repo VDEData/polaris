@@ -29,7 +29,9 @@ struct GoBusTests {
         var journey = T.busJourney(startingAt: T.t0)
         if !others.isEmpty { journey.legs[1].alternativeLines = others.map { Leg.AlternativeLine(line: $0) } }
         let boards = board.map { [journey.legs[1].id: $0] } ?? [:]
-        let drive = T.Drive(journey, at: after(seconds), boards: boards, fix: place)
+        // Go starts with the departure the route's page was going for.
+        let picks = board?.planned.map { [journey.legs[1].id: DeparturePick($0)] } ?? [:]
+        let drive = T.Drive(journey, at: after(seconds), boards: boards, fix: place, picks: picks)
         tick(drive, seconds, at: place)
         return (drive, journey)
     }

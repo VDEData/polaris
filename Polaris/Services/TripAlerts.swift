@@ -54,14 +54,23 @@ enum TripAlerts {
                                         body: then, timeSensitive: true))
             }
         }
-        // Started early: say when to set off for the first ride.
+        // Started early: say when to set off for the first ride. Not for a guess at one, past what its
+        // departures cover: there's nothing at that time to leave for.
         if index == 0, log.ended[0] == nil, let walk = journey.legs.first, walk.mode == .walk,
-           let first = journey.legs.firstIndex(where: \.mode.isTransit), due("leave", journey.departure.addingTimeInterval(-60), 2 * 60) {
+           let first = journey.legs.firstIndex(where: \.mode.isTransit), timeline.steps[safe: first]?.isEstimate != true, due("leave", journey.departure.addingTimeInterval(-60), 2 * 60) {
             let ride = journey.legs[first]
             alerts.append(TripAlert(id: "leave", date: journey.departure.addingTimeInterval(-60), title: "Time to leave",
-                                    body: "Walk \(walk.duration.minutesText) to \(StopName.short(ride.fromName)) for the \(ride.departure.clock) \(Replan.ride(first, of: timeline))."))
+                                    body: "Walk \(walk.duration.minutesText) to \(stop(of: ride, at: first, in: timeline)) for the \(ride.departure.clock) \(Replan.ride(first, of: timeline))."))
         }
         return alerts
+    }
+
+    /// Where to walk to: the ride's stop, or the one its departure leaves from, by letter where the
+    /// two go by one name.
+    private static func stop(of ride: Leg, at index: Int, in timeline: TripTimeline) -> String {
+        guard let service = timeline.steps[safe: index]?.service, service.otherStop(from: ride) != nil else { return StopName.short(ride.fromName) }
+        let name = StopName.short(service.stopName.isEmpty ? ride.fromName : service.stopName)
+        return service.platform.map { "\(name), \(ride.standing(at: $0))" } ?? name
     }
 
     /// How long before a ride gets in its alert goes: long enough to get up and to the doors, scaled

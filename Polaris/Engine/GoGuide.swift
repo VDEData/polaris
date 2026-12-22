@@ -380,8 +380,9 @@ extension LiveTrip {
     private var afterWalk: String? {
         guard nextRide != nil, let departure = nextRideDeparture else { return nil }
         let ride = activeLeg(at: legIndex + 1)
+        let when = timeline.steps[safe: legIndex + 1]?.isEstimate == true ? "" : " at \(departure.clock)"
         // The platform with it: it decides where you walk to inside the station.
-        return "Then \(Replan.ride(ride)) at \(departure.clock)" + (platform(for: ride).map { ", \(ride.standing(at: $0))" } ?? "")
+        return "Then \(Replan.ride(ride))\(when)" + (platform(for: ride).map { ", \(ride.standing(at: $0))" } ?? "")
     }
 
     /// After a ride: the walk or the ride that follows.
@@ -402,7 +403,7 @@ extension LiveTrip {
     }
 
     /// Where the walk you're on ends, as the banner and the directions name it.
-    var walkingTo: String { nextRide.map { StopName.short($0.fromName) } ?? query.destination.name }
+    var walkingTo: String { nextRide == nil ? query.destination.name : StopName.short(activeLeg(at: legIndex + 1).fromName) }
 
     /// The walk's turn-by-turn, with MapKit's "the destination" named.
     var walkDirections: WalkRoute? {

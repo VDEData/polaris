@@ -114,13 +114,16 @@ struct BusSnapshot: Equatable, Sendable {
     /// A bus TfL has no time for where you get off, though it would be well inside the half hour TfL
     /// looks ahead: it turns or finishes before then. One with none past your own stop finishes there
     /// if that's where it says it's going, or if TfL does list the stops after it for another of the line.
-    private func finishesShort(_ bus: TfLBuses.Bus, on line: Line) -> Bool {
+    func finishesShort(_ bus: TfLBuses.Bus, on line: Line) -> Bool {
         guard let end = line.endIndex, let answered = answered[line.line.lineID] else { return false }
         let stops = line.route.stops
         guard let last = stops.indices.last(where: { bus.due[stops[$0].id] != nil }), last >= line.stopIndex, last < end,
-              let due = bus.due[stops[last].id], due < answered.addingTimeInterval(Self.forecastEdge) else { return false }
+              let due = bus.due[stops[last].id] else { return false }
+        // It says so on the front, however far off it is: the name fits its last stop and none after it.
+        if Self.isPlace(bus.destination, stops[last].name),
+           !stops[(last + 1)...].contains(where: { Self.isPlace(bus.destination, $0.name) }) { return true }
+        guard due < answered.addingTimeInterval(Self.forecastEdge) else { return false }
         guard last == line.stopIndex else { return true }
-        if Self.isPlace(bus.destination, stops[last].name) { return true }
         let later = Set(stops[(last + 1)...end].map(\.id))
         return predictions.contains { $0.vehicleID != bus.id && $0.lineID == line.line.lineID && later.contains($0.stopID) }
     }
@@ -278,7 +281,7 @@ extension DepartureBoard {
         }
         var board = DepartureBoard(stopName: live.first?.stopName ?? timetable?.stopName ?? ride.fromName,
                                    departures: (live + after).sorted { $0.expected < $1.expected },
-                                   plannedID: nil, alerts: timetable?.alerts ?? [])
+                                   plannedID: nil, alerts: timetable?.alerts ?? [], isLiveOnly: timetable == nil)
         board.plannedID = nearest(to: timetable?.planned?.expected ?? ride.departure, line: ride.line,
                                   in: board.departures.filter { !$0.isCancelled })?.id
         return board
@@ -296,6 +299,18 @@ extension DepartureBoard {
         }.min { gap($0) < gap($1) }
             ?? departures.filter { $0.expected >= target }.min { $0.expected < $1.expected }
             ?? departures.filter { $0.expected >= early }.min { gap($0) < gap($1) }
+    }
+
+    /// The board with the departure you tapped, by the last time it had, where it isn't listed and nothing
+    /// says it isn't coming: one of TfL's answers can miss a bus out. Nil where it's listed, or lost.
+    func keeping(_ pick: DeparturePick, at now: Date) -> DepartureBoard? {
+        guard pick.byYou, pick.standing(on: self, at: now) == .unseen else { return nil }
+        var last = pick.departure
+        last.isRealtime = false
+        var board = self
+        board.departures = (departures + [last]).sorted { $0.expected < $1.expected }
+        board.plannedID = last.id
+        return board
     }
 
     /// The board with `pick` as the one the ride is going for, where it's still on it.

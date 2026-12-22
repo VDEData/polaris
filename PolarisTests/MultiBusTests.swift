@@ -596,6 +596,45 @@ struct MultiBusTests {
         #expect(corroborated?.id == "BUS380")
     }
 
+    /// One line's times kept up don't vouch for another's that stopped coming: its buses leave the map,
+    /// and Go doesn't find you on one where it was two minutes ago.
+    @Test func aLineTfLStoppedAnsweringForIsNotFreshBecauseAnotherIs() async throws {
+        let fakeClock = MultiBusClock(Self.t0)
+        let route244 = routeJSON("244"), route380 = routeJSON("380")
+        func times(_ lines: String...) -> Data {
+            let calls = lines.flatMap { line in [(line, 1, 400.0), (line, 2, 600.0)] }.map { line, stop, due in
+                """
+                {"vehicleId":"BUS\(line)","lineId":"\(line)","lineName":"\(line)","direction":"outbound","naptanId":"\(line)-s\(stop)",
+                 "stationName":"Stop \(stop)","destinationName":"Abbey Wood","expectedArrival":"\(Time.isoString(Self.t0.addingTimeInterval(due)))"}
+                """
+            }
+            return Data("[\(calls.joined(separator: ","))]".utf8)
+        }
+        let times244 = times("244"), both = times("244", "380")
+        let isDown = MultiBusToggle(false)
+        let store = LiveBusStore(transport: { req in
+            let path = req.url?.path ?? ""
+            guard path.contains("/Arrivals") else { return path.contains("/Line/380/") ? route380 : route244 }
+            guard path.contains("380") else { return times244 }
+            if await isDown.value { throw URLError(.timedOut) }
+            return both
+        }, budget: TfLRequestBudget(limit: 100), clock: { fakeClock.now })
+        var leg = busJourney(line: "244").legs[1]
+        leg.alternativeLines = [Leg.AlternativeLine(line: "380", start: Self.stopA, end: Self.stopB)]
+        let watch = try #require(BusWatch(leg: leg))
+        await store.refreshForGo(watch, appKey: nil)
+        #expect(Set(store.buses(at: fakeClock.now).map(\.id)) == ["BUS244", "BUS380"])
+
+        // The 244 is asked about for a card on the list too, so the 380 is left to be asked about alone.
+        await isDown.set(true)
+        fakeClock.now = Self.t0.addingTimeInterval(132)
+        await store.rides.refresh([try #require(BusWatch(leg: busJourney(line: "244").legs[1]))], appKey: nil)
+        await store.refreshForGo(watch, appKey: nil)
+        #expect(store.isFresh(at: fakeClock.now))
+        #expect(store.buses(at: fakeClock.now).map(\.id) == ["BUS244"])
+        #expect(!store.render.buses.map(\.id).contains("BUS380"))
+    }
+
     @Test func bunchedCorridorPrefersDeparted380AndResolvesReverseBoardedLogContradiction() async throws {
         let fakeClock = MultiBusClock(Self.t0)
         let route244 = routeJSON("244")

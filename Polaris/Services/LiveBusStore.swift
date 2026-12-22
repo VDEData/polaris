@@ -340,8 +340,9 @@ final class LiveBusStore {
         var seen = Set<String>()
         var all: [TfLBuses.Bus] = []
         for watched in watch.allLines {
-            guard let resolved = resolvedLines[watched.lineID] else { continue }
-            for var bus in TfLBuses.buses(on: resolved.route, from: predictions, at: queryNow, observedAt: lastObservedAt)
+            // One line's times gone old while another's were kept up say nothing about where its buses are.
+            guard let resolved = resolvedLines[watched.lineID], isFresh(watched.lineID, at: queryNow) || !isFresh(at: queryNow) else { continue }
+            for var bus in TfLBuses.buses(on: resolved.route, from: predictions, at: queryNow, observedAt: lineAnswers[watched.lineID] ?? lastObservedAt)
             where seen.insert(bus.id).inserted {
                 bus.lineID = watched.lineID
                 bus.lineName = watched.lineName
@@ -355,6 +356,11 @@ final class LiveBusStore {
     func isFresh(at queryNow: Date) -> Bool {
         guard let updatedAt else { return false }
         return queryNow.timeIntervalSince(updatedAt) <= Self.maxFreshness
+    }
+
+    /// The same for one line of it.
+    private func isFresh(_ lineID: String, at queryNow: Date) -> Bool {
+        lineAnswers[lineID].map { queryNow.timeIntervalSince($0) <= Self.maxFreshness } ?? isFresh(at: queryNow)
     }
 
     /// What the map's own watch knows, as the plain values every answer is worked out from.
@@ -1214,20 +1220,22 @@ final class LiveBusStore {
         let age = lastObservedAt.map { tick.timeIntervalSince($0) } ?? 0
         guard age <= Self.maxFreshness else { return render.hold(for: age) }
         render.isStale = false
-        // Due since TfL's last answer, by our clock alone: at the stop until TfL says it has left.
-        let placedAt = max(lastObservedAt ?? tick, tick.addingTimeInterval(-TripTimeline.catchGrace))
         var rendered: [BusRenderState.Bus] = []
         var seen = Set<String>()
         let multi = watch.isMultiLine
+        let known = snapshot
 
         for item in watch.allLines {
-            guard let entry = resolvedLines[item.lineID] else { continue }
+            guard let entry = resolvedLines[item.lineID], isFresh(item.lineID, at: tick) else { continue }
+            let observedAt = lineAnswers[item.lineID] ?? lastObservedAt
+            // Due since TfL's last answer, by our clock alone: at the stop until TfL says it has left.
+            let placedAt = max(observedAt ?? tick, tick.addingTimeInterval(-TripTimeline.catchGrace))
             let boardingID = entry.route.stops[entry.stopIndex].id
             let held = placedAt >= tick ? [:] : Dictionary(
-                TfLBuses.buses(on: entry.route, from: predictions, at: placedAt, observedAt: lastObservedAt)
+                TfLBuses.buses(on: entry.route, from: predictions, at: placedAt, observedAt: observedAt)
                     .filter { $0.nextStop <= entry.stopIndex && $0.due[boardingID].map { $0 <= tick } ?? false }
                     .map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-            let rawAll = TfLBuses.buses(on: entry.route, from: predictions, at: tick, observedAt: lastObservedAt).map { held[$0.id] ?? $0 }
+            let rawAll = TfLBuses.buses(on: entry.route, from: predictions, at: tick, observedAt: observedAt).map { held[$0.id] ?? $0 }
             // On multi-bus journey watches, show buses approaching your stop (or currently on your leg
             // / selected) so distant buses miles past your destination don't clutter the map.
             let candidate = multi
@@ -1239,7 +1247,9 @@ final class LiveBusStore {
 
             for rawBus in raw where seen.insert(rawBus.id).inserted {
                 let bus = motion.smooth(rawBus, on: entry.route, routeKey: routeKey, at: tick)
-                let due: Date? = if bus.nextStop <= entry.stopIndex, let d = bus.due[boardingID], d > tick.addingTimeInterval(-TripTimeline.catchGrace) {
+                // One that turns before your stop off isn't one of yours coming, so it says no time.
+                let due: Date? = if bus.nextStop <= entry.stopIndex, let d = bus.due[boardingID], d > tick.addingTimeInterval(-TripTimeline.catchGrace),
+                                    !(known?.finishesShort(rawBus, on: entry) ?? false) {
                     d
                 } else {
                     nil
