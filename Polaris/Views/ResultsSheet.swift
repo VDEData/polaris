@@ -867,7 +867,7 @@ struct RouteRow: View {
                 Label(boarding, systemImage: "figure.walk.departure")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
             }
 
             // The facts and the sources on one line; at the largest sizes the sources get their own.
