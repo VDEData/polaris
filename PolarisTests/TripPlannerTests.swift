@@ -215,7 +215,7 @@ struct TripPlannerTests {
 
     // MARK: The page and Go
 
-    private nonisolated static func route(_ line: String, letter: String = "K") -> Data {
+    nonisolated static func route(_ line: String, letter: String = "K") -> Data {
         Data("""
         {"lineId":"\(line)","direction":"outbound","lineStrings":["[[[0.055,51.491],[0.065,51.491],[0.075,51.491],[0.085,51.491]]]"],
          "stopPointSequences":[{"direction":"outbound","stopPoint":[
@@ -226,7 +226,7 @@ struct TripPlannerTests {
         """.utf8)
     }
 
-    private nonisolated static func arrivals(_ buses: [(id: String, line: String, at: Double)]) -> Data {
+    nonisolated static func arrivals(_ buses: [(id: String, line: String, at: Double)]) -> Data {
         let calls = buses.flatMap { bus in [("s1", 0.0), ("s3", 12.0)].map { stop, after in
             """
             {"vehicleId":"\(bus.id)","lineId":"\(bus.line)","lineName":"\(bus.line)","direction":"outbound","naptanId":"\(bus.line)-\(stop)",
