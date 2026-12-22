@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -77,8 +78,8 @@ import java.time.Instant
 /** From the page's edge to the middle of the rail, and to the words beside it. */
 private val RAIL = Dimens.page + 11.dp
 private val WORDS = Dimens.page + 36.dp
-/** Above a step's first line: with it the line is a full-height target. */
-private val ABOVE = 12.dp
+/** Above a step's first line. */
+private val ABOVE = 8.dp
 
 /** What the steps can do. */
 internal class RouteActions(
@@ -91,11 +92,14 @@ internal class RouteActions(
     val showBus: (String) -> Unit,
 )
 
+/** A step behind you: further back than the ones to come, and still dark enough to read. */
+internal const val DONE_ALPHA = 0.6f
+
 /** The route's steps and where it ends. [boards] says how loading each ride's departures is going. */
 internal fun LazyListScope.routeSteps(steps: List<RouteStep>, journey: Journey, query: JourneyQuery, boards: Map<String, Loadable<DepartureBoard>>, now: Instant, actions: RouteActions) {
     steps.forEach { step ->
         item(key = "step-${step.leg.id}", contentType = if (step.leg.mode.isTransit) "ride" else "walk") {
-            Column(Modifier.fillMaxWidth().alpha(if (step.isDone) 0.45f else 1f).rail(step.previous, step.leg)) {
+            Column(Modifier.fillMaxWidth().alpha(if (step.isDone) DONE_ALPHA else 1f).rail(step.previous, step.leg)) {
                 if (step.leg.mode.isTransit) Ride(step, boards[step.leg.id], now, actions) else Walk(step, actions)
             }
         }
@@ -158,17 +162,17 @@ private fun PlaceAndTime(place: String, time: Instant, isLate: Boolean, modifier
     }
 }
 
-/** A row that opens in place: what it says, and a chevron that turns. */
+/** A row that opens in place: what it says, and a chevron that turns, at the far side of a row that [fills] its group. */
 @Composable
-private fun Disclosure(text: String, open: Boolean, hint: String, style: androidx.compose.ui.text.TextStyle, modifier: Modifier, toggle: () -> Unit) {
+private fun Disclosure(text: String, open: Boolean, hint: String, style: androidx.compose.ui.text.TextStyle, modifier: Modifier, fills: Boolean = false, toggle: () -> Unit) {
     val c = polaris
     val turned by animateFloatAsState(if (open) 180f else 0f, label = "chevron")
     Row(
         Modifier.fillMaxWidth().clickable(role = Role.Button, onClickLabel = hint, onClick = toggle).heightIn(min = Dimens.control).then(modifier).padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Text(text, Modifier.weight(1f, fill = false), style = style, color = c.inkSoft)
-        Symbol(R.drawable.sym_keyboard_arrow_down, null, Modifier.size(18.dp).graphicsLayer { rotationZ = turned }, tint = c.inkSoft)
+        Text(text, Modifier.weight(1f, fill = fills), style = style, color = if (fills) c.ink else c.inkSoft)
+        Symbol(R.drawable.sym_keyboard_arrow_down, null, Modifier.size(if (fills) 20.dp else 18.dp).graphicsLayer { rotationZ = turned }, tint = c.inkSoft)
     }
 }
 
@@ -182,7 +186,7 @@ private fun Walk(step: RouteStep, actions: RouteActions) {
         PlaceAndTime(
             place.ifEmpty { stringResource(R.string.journey_start) }, step.departure, isLate = false,
             Modifier.fillMaxWidth().clickable(role = Role.Button, onClickLabel = stringResource(R.string.journey_show_on_map)) { actions.show(leg) }
-                .words().padding(top = ABOVE, bottom = 4.dp),
+                .heightIn(min = Dimens.control).words().padding(top = ABOVE, bottom = 4.dp),
         )
     }
     val duration = durationText(leg.duration)
@@ -201,12 +205,13 @@ private fun Walk(step: RouteStep, actions: RouteActions) {
     Row(
         Modifier.fillMaxWidth()
             .then(if (directions != null) Modifier.clickable(role = Role.Button, onClickLabel = hint) { launch(context, directions) } else Modifier)
-            .heightIn(min = Dimens.control).words().padding(bottom = 4.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
+            // Its words sit up by the place they start from; the room to tap them is below.
+            .heightIn(min = Dimens.control).words().padding(top = 2.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Symbol(R.drawable.sym_directions_walk, null, Modifier.size(18.dp), tint = c.inkSoft)
         Text(text, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.bodyMedium, color = c.inkSoft)
-        if (directions != null) Symbol(R.drawable.sym_open_in_new, null, Modifier.size(16.dp), tint = c.inkSoft)
+        if (directions != null) Symbol(R.drawable.sym_open_in_new, null, Modifier.padding(top = 2.dp).size(16.dp), tint = c.inkSoft)
     }
 }
 
@@ -218,22 +223,24 @@ private fun Ride(step: RouteStep, loading: Loadable<DepartureBoard>?, now: Insta
     Column(
         Modifier.fillMaxWidth().clickable(role = Role.Button, onClickLabel = stringResource(R.string.journey_show_on_map)) { actions.show(leg) }
             .words().padding(top = ABOVE, bottom = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         val place = step.place
         if (place != null) {
-            Column {
-                PlaceAndTime(place.ifEmpty { stringResource(R.string.journey_start) }, step.departure, step.isLate, Modifier.fillMaxWidth())
-                Standing(step)
-            }
-            Service(step, Modifier)
+            PlaceAndTime(place.ifEmpty { stringResource(R.string.journey_start) }, step.departure, step.isLate, Modifier.fillMaxWidth())
+            Service(step, Modifier.fillMaxWidth())
         } else {
             // The change before it has named the station: its line stands at the stop itself.
-            Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Service(step, Modifier.weight(1f))
+            val clock: @Composable () -> Unit = {
                 Text(Clock.of(step.departure), style = MaterialTheme.typography.titleMedium.tabular, color = if (step.isLate) polaris.warning else polaris.ink, maxLines = 1, softWrap = false)
             }
-            Standing(step)
+            if (LocalDensity.current.fontScale >= STACKED) {
+                Service(step, Modifier.fillMaxWidth())
+                clock()
+            } else Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Service(step, Modifier.weight(1f))
+                clock()
+            }
         }
     }
     step.notices.forEach { n -> AlertLine(ServiceAlert(n.title, n.detail.ifEmpty { null }), Modifier.words(), minor = n.severity == ServiceNotice.Severity.minor) }
@@ -241,10 +248,9 @@ private fun Ride(step: RouteStep, loading: Loadable<DepartureBoard>?, now: Insta
     Stops(step)
 }
 
-/** Where to stand: the platform, or the stop's letter, and that it's the next stop along when it is. Part of where you go, so it's under the stop's name. */
+/** Where to stand: the platform, or the stop's letter, and that it's the next stop along when it is. "Stop E" is never broken. */
 @Composable
 private fun Standing(step: RouteStep) {
-    if (step.isDone) return
     val leg = step.leg
     val flag = step.platform?.let { flagText(leg.mode, it) }
     val service = step.service
@@ -254,10 +260,14 @@ private fun Standing(step: RouteStep) {
         val other = flag ?: if (NetworkStatus.stationKey(name) == NetworkStatus.stationKey(leg.fromName)) stringResource(R.string.journey_another_stop) else name
         stringResource(R.string.journey_stop_further, other, distanceText(further))
     }
-    text?.let { Text(it, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = polaris.ink) }
+    text?.let { Text(it, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = polaris.ink, softWrap = further != null) }
 }
 
-/** The lines you can take, the one you're going for filled and first, and where it's heading. */
+/**
+ * Where to stand, read first straight after the stop's name; then the lines you can take, the one
+ * you're going for filled and first, and where it's heading. On one line where they fit; where they
+ * don't, the lines drop to their own, whole, and so does where it's heading.
+ */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Service(step: RouteStep, modifier: Modifier) {
@@ -265,6 +275,7 @@ private fun Service(step: RouteStep, modifier: Modifier) {
     val lines = step.lines
     val spoken = spokenList(lines.map { it.first }, stringResource(R.string.list_or), stringResource(R.string.list_separator))
     FlowRow(modifier, horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(4.dp), itemVerticalAlignment = Alignment.CenterVertically) {
+        if (!step.isDone) Standing(step)
         FlowRow(
             Modifier.then(if (lines.isEmpty()) Modifier else Modifier.clearAndSetSemantics { contentDescription = spoken }),
             horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -286,10 +297,10 @@ private fun Times(step: RouteStep, loading: Loadable<DepartureBoard>?, now: Inst
     val board = step.board
     when {
         board != null && board.departures.isNotEmpty() ->
-            DeparturePicker(board, leg, step.ready, now, step.differences, onPick = { actions.pick(it, leg) }, onAll = { actions.all(leg) }, Modifier.words())
-        loading is Loadable.Failed -> Text(reasonText(loading.reason), Modifier.words(), style = MaterialTheme.typography.bodySmall, color = c.inkSoft)
-        loading is Loadable.Loaded -> Text(stringResource(R.string.strip_none), Modifier.words(), style = MaterialTheme.typography.bodySmall, color = c.inkSoft)
-        else -> PickerPlaceholder(Modifier.words())
+            DeparturePicker(board, leg, step.ready, now, step.differences, onPick = { actions.pick(it, leg) }, onAll = { actions.all(leg) }, Modifier.words(), step.isShared)
+        loading is Loadable.Failed -> Text(reasonText(loading.reason), Modifier.words(), style = MaterialTheme.typography.bodyMedium, color = c.inkSoft)
+        loading is Loadable.Loaded -> Text(stringResource(R.string.strip_none), Modifier.words(), style = MaterialTheme.typography.bodyMedium, color = c.inkSoft)
+        else -> PickerPlaceholder(Modifier.words(), step.isShared)
     }
     step.status?.let { status ->
         val vehicle = step.service?.let { BusSnapshot.vehicle(it.id) }?.takeIf { status is RideStatus.Coming }
@@ -329,7 +340,7 @@ private fun Stops(step: RouteStep) {
     val text = leg.stopCount?.let { stringResource(R.string.journey_stops_duration, pluralStringResource(R.plurals.journey_stops, it, it), time) } ?: time
     val style = MaterialTheme.typography.bodyMedium
     if (leg.intermediateStops.isEmpty()) {
-        Text(text, Modifier.words().padding(top = 8.dp, bottom = 20.dp), style = style, color = c.inkSoft)
+        Text(text, Modifier.words().padding(top = 6.dp, bottom = 12.dp), style = style, color = c.inkSoft)
         return
     }
     var open by rememberSaveable(leg.id) { mutableStateOf(false) }
@@ -376,10 +387,10 @@ internal fun RouteFoot(journey: Journey, query: JourneyQuery, modifier: Modifier
     val c = polaris
     val context = LocalContext.current
     var menu by rememberSaveable { mutableStateOf(false) }
-    Column(modifier.fillMaxWidth()) {
-        Box(Modifier.padding(horizontal = Dimens.page)) {
+    Column(modifier.fillMaxWidth().padding(horizontal = Dimens.page).surface(c)) {
+        Box {
             Row(
-                Modifier.fillMaxWidth().surface(c).clickable(role = Role.DropdownList) { menu = true }.heightIn(min = 52.dp).padding(horizontal = 16.dp, vertical = 8.dp),
+                Modifier.fillMaxWidth().clickable(role = Role.DropdownList) { menu = true }.heightIn(min = 52.dp).padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(stringResource(R.string.journey_open_elsewhere), Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, color = c.ink)
@@ -391,14 +402,15 @@ internal fun RouteFoot(journey: Journey, query: JourneyQuery, modifier: Modifier
                 }
             }
         }
+        HorizontalDivider(Modifier.padding(start = 16.dp), color = c.hairline)
         var open by rememberSaveable { mutableStateOf(false) }
         val names = spokenList(journey.providers.map { it.displayName }, stringResource(R.string.list_and), stringResource(R.string.list_separator))
         Disclosure(
             stringResource(R.string.journey_found_by, names), open, stringResource(if (open) R.string.journey_hide_sources else R.string.journey_show_sources),
-            MaterialTheme.typography.bodySmall, Modifier.padding(horizontal = Dimens.page + 16.dp),
+            MaterialTheme.typography.bodyMedium, Modifier.padding(horizontal = 16.dp), fills = true,
         ) { open = !open }
         AnimatedVisibility(open) {
-            Column(Modifier.fillMaxWidth().padding(horizontal = Dimens.page + 16.dp).padding(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 journey.providers.forEach { provider ->
                     Column(Modifier.semantics(mergeDescendants = true) {}) {
                         Text(provider.displayName, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium, color = c.ink)

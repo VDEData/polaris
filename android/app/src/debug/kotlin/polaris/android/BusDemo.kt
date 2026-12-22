@@ -24,8 +24,8 @@ import java.time.temporal.ChronoUnit
 import kotlin.math.roundToInt
 
 /**
- * `--es demo bus [--es demoBus live|two|none|down|lost|work]`: a canned bus trip, King's Cross to
- * Newington Green, with buses that move (iOS's `BusDemo`). It opens on its routes; the first is the
+ * `--es demo bus [--es demoBus live|two|none|down|lost|work|last|off|change|empty|boards|long]`: a canned bus
+ * trip, King's Cross to Newington Green, with buses that move (iOS's `BusDemo`). It opens on its routes; the first is the
  * bus. The route, stops and times are made up here and answered in TfL's and Transitous's own
  * shapes, so the real reading, matching and picking runs; nothing is fetched for it.
  * - `live`: one line, a bus every few minutes.
@@ -34,6 +34,12 @@ import kotlin.math.roundToInt
  * - `down`: TfL's live times can't be reached.
  * - `lost`: TfL answers for twenty seconds, then no more: after two minutes the buses stop.
  * - `work`: TfL has planned work on the bus, in made-up words.
+ * - `last`: one bus is listed and no more; with `--ei ahead 9` it has gone.
+ * - `off`: that one bus is cancelled.
+ * - `change`: as `two`, with the train to change to cancelled and none after it.
+ * - `empty`: the stop's timetable has nothing on it, and TfL no buses.
+ * - `boards`: the stop's timetable can't be reached, and TfL has no buses.
+ * - `long`: as `two`, with a third line that would do and a long name for the stop.
  */
 internal class BusDemo(private val scenario: String) : HttpTransport {
     /** Everything is timed from the launch, so a minute later each bus is a minute nearer. */
@@ -42,6 +48,9 @@ internal class BusDemo(private val scenario: String) : HttpTransport {
         if (minute == now) minute else minute.plusSeconds(60)
     }
 
+    /** Two lines from the stop, and a train to change to. */
+    private val hasChange = scenario == "two" || scenario == "change" || scenario == "long"
+
     private fun at(minutes: Double): Instant = began.plusSeconds((minutes * 60).roundToInt().toLong())
 
     /** A stop along the way, with how long after the stop you get on at a bus is there. */
@@ -49,8 +58,9 @@ internal class BusDemo(private val scenario: String) : HttpTransport {
 
     /** Buses due where you get on, in minutes from the launch. */
     private val buses: List<Triple<String, String, Double>> = when (scenario) {
-        "none" -> emptyList()
-        "two" -> listOf(Triple("73", "LTZ1701", 3.0), Triple("476", "LTZ2102", 6.0), Triple("73", "LTZ1702", 9.0), Triple("73", "LTZ1703", 16.0), Triple("476", "LTZ2103", 21.0))
+        "none", "last", "off", "empty", "boards" -> emptyList()
+        "long" -> listOf(Triple("73", "LTZ1701", 3.0), Triple("476", "LTZ2102", 6.0), Triple("N73", "LTZ1702", 9.0), Triple("73", "LTZ1703", 16.0), Triple("476", "LTZ2103", 21.0))
+        "two", "change" -> listOf(Triple("73", "LTZ1701", 3.0), Triple("476", "LTZ2102", 6.0), Triple("73", "LTZ1702", 9.0), Triple("73", "LTZ1703", 16.0), Triple("476", "LTZ2103", 21.0))
         else -> listOf(Triple("73", "LTZ1701", 2.5), Triple("73", "LTZ1702", 7.0), Triple("73", "LTZ1703", 13.0), Triple("73", "LTZ1704", 19.0), Triple("73", "LTZ1705", 26.0))
     }
 
@@ -63,7 +73,8 @@ internal class BusDemo(private val scenario: String) : HttpTransport {
         return when {
             "/Journey/JourneyResults/" in url -> ok(tflJourneys())
             "/api/v5/plan" in url -> ok(transitousPlan())
-            "/api/v6/stoptimes" in url -> ok(if ("fetchStops=true" in url) board(isBus = "mode=BUS" in url, isTube = "mode=SUBWAY" in url) else json("stopTimes" to emptyList<Any>()))
+            "/api/v6/stoptimes" in url && "fetchStops=true" in url && scenario == "boards" -> throw IOException("simulated: Transitous can't be reached")
+            "/api/v6/stoptimes" in url -> ok(if ("fetchStops=true" in url && scenario != "empty") board(isBus = "mode=BUS" in url, isTube = "mode=SUBWAY" in url) else json("stopTimes" to emptyList<Any>()))
             // A bus line's stops, one way; and every bus on the lines asked for.
             "/Route/Sequence/" in url -> when {
                 scenario == "down" -> throw IOException("simulated: TfL can't be reached")
@@ -88,16 +99,18 @@ internal class BusDemo(private val scenario: String) : HttpTransport {
         val others: List<Pair<String, String>> = emptyList(), val stand: String? = null, val stops: List<String> = emptyList(), val metres: Double? = null,
     )
 
+    private val stopOn = if (scenario == "long") "King's Cross and St. Pancras International Station" else STOP_ON
+
     private val bus: List<Part> = buildList {
-        add(Part("walking", "King's Cross", STOP_ON, 3.0, 6.0, listOf(HERE, CALLS[ON].at), metres = 210.0))
+        add(Part("walking", "King's Cross", stopOn, 3.0, 6.0, listOf(HERE, CALLS[ON].at), metres = 210.0))
         add(
             Part(
-                "bus", STOP_ON, CALLS[OFF].name, 6.0, 24.0, CALLS.subList(ON, OFF + 1).map { it.at }, line = "73", lineId = "73", agency = "London Buses",
-                headsign = CALLS.last().name, others = if (scenario == "two") listOf("476" to "Northumberland Park") else emptyList(), stand = CALLS[ON].letter,
+                "bus", stopOn, CALLS[OFF].name, 6.0, 24.0, CALLS.subList(ON, OFF + 1).map { it.at }, line = "73", lineId = "73", agency = "London Buses",
+                headsign = CALLS.last().name, others = if (scenario == "long") listOf("476" to "Northumberland Park", "N73" to "Walthamstow Central") else if (hasChange) listOf("476" to "Northumberland Park") else emptyList(), stand = CALLS[ON].letter,
                 stops = CALLS.subList(ON + 1, OFF + 1).map { it.name },
             ),
         )
-        if (scenario == "two") {
+        if (hasChange) {
             add(Part("walking", CALLS[OFF].name, "Canonbury Station", 24.0, 30.0, listOf(CALLS[OFF].at, CANONBURY), metres = 480.0))
             add(
                 Part(
@@ -116,8 +129,8 @@ internal class BusDemo(private val scenario: String) : HttpTransport {
             line = "Victoria", lineId = "victoria", agency = "London Underground (TfL)", headsign = "Walthamstow Central", stand = "3",
             stops = listOf("Highbury & Islington Underground Station"),
         ),
-        Part("walking", "Highbury & Islington Underground Station", if (scenario == "two") "Hackney Central" else "Newington Green", 10.0, if (scenario == "two") 47.0 else 28.0,
-            listOf(HIGHBURY, if (scenario == "two") HACKNEY else THERE), metres = if (scenario == "two") 2_900.0 else 1_400.0),
+        Part("walking", "Highbury & Islington Underground Station", if (hasChange) "Hackney Central" else "Newington Green", 10.0, if (hasChange) 47.0 else 28.0,
+            listOf(HIGHBURY, if (hasChange) HACKNEY else THERE), metres = if (hasChange) 2_900.0 else 1_400.0),
     )
 
     private fun tflJourneys() = json(
@@ -161,7 +174,9 @@ internal class BusDemo(private val scenario: String) : HttpTransport {
 
     private fun board(isBus: Boolean, isTube: Boolean): JsonElement {
         val ride = if (isTube) tube[1] else if (isBus) bus[1] else bus.last()
-        val offsets = if (isBus) listOf(-4, 6, 16, 26, 36, 46) else if (isTube) listOf(2, 4, 6, 8, 10, 13, 15) else listOf(23, 33, 43, 53)
+        val offsets = if (isBus && (scenario == "last" || scenario == "off")) listOf(6) else if (scenario == "change" && !isBus && !isTube) listOf(33)
+        else if (isBus) listOf(-4, 6, 16, 26, 36, 46) else if (isTube) listOf(2, 4, 6, 8, 10, 13, 15) else listOf(23, 33, 43, 53)
+        val isOff = isBus && scenario == "off" || !isBus && !isTube && scenario == "change"
         val place = { name: String, at: Coordinate -> arrayOf<Pair<String, Any?>>("name" to name, "lat" to at.latitude, "lon" to at.longitude) }
         return json(
             "stopTimes" to offsets.map { minutes ->
@@ -169,7 +184,7 @@ internal class BusDemo(private val scenario: String) : HttpTransport {
                 val arrives = iso(at(minutes + ride.arrives - ride.leaves))
                 json(
                     "place" to json(*place(ride.from, ride.path.first()), "departure" to leaves, "scheduledDeparture" to leaves, "track" to ride.stand),
-                    "mode" to MODES.getValue(ride.mode), "realTime" to !isBus, "headsign" to ride.headsign, "tripId" to "demo-${ride.line}-$minutes",
+                    "mode" to MODES.getValue(ride.mode), "realTime" to !isBus, "cancelled" to isOff, "headsign" to ride.headsign, "tripId" to "demo-${ride.line}-$minutes",
                     "agencyName" to ride.agency, "routeShortName" to ride.line,
                     "nextStops" to listOf(json(*place(ride.to, ride.path.last()), "arrival" to arrives, "scheduledArrival" to arrives)),
                 )
@@ -237,7 +252,7 @@ internal class BusDemo(private val scenario: String) : HttpTransport {
 
         fun query(scenario: String) = JourneyQuery(
             Place(id = "demo-here", name = "King's Cross", coordinate = HERE),
-            if (scenario == "two") Place(id = "demo-hackney", name = "Hackney Central", coordinate = HACKNEY)
+            if (scenario == "two" || scenario == "change") Place(id = "demo-hackney", name = "Hackney Central", coordinate = HACKNEY)
             else Place(id = "demo-there", name = "Newington Green", coordinate = THERE),
             TimeMode.LeaveNow,
         )

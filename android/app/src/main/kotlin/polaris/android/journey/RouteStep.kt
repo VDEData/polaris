@@ -57,16 +57,22 @@ internal data class RouteStep(
     val headsign: String? get() = (service?.headsign?.ifEmpty { null } ?: leg.headsign)?.let(StopName::short)
 
     /** The lines you can take, the one you're going for first. */
-    val lines: List<Pair<String, RGB?>>
-        get() {
-            val own = listOfNotNull(service?.let { it.line to (it.lineColor ?: leg.lineColor) }, leg.line?.let { it to leg.lineColor })
+    val lines: List<Pair<String, RGB?>> get() = lines(leg, board)
+
+    /** More than one line would do, so each of its departures says whose it is. */
+    val isShared: Boolean get() = isShared(leg, board)
+
+    companion object {
+        private const val MOST_LINES = 4
+
+        private fun lines(leg: Leg, board: DepartureBoard?): List<Pair<String, RGB?>> {
+            val own = listOfNotNull(board?.planned?.let { it.line to (it.lineColor ?: leg.lineColor) }, leg.line?.let { it to leg.lineColor })
             val others = leg.alternativeLines + board?.alternativeBusLines(leg).orEmpty()
             return (own + others.map { it.line to (it.lineColor ?: leg.lineColor) })
                 .filter { it.first.isNotEmpty() }.distinctBy { Journey.normalise(it.first) }.take(MOST_LINES)
         }
 
-    companion object {
-        private const val MOST_LINES = 4
+        fun isShared(leg: Leg, board: DepartureBoard?): Boolean = lines(leg, board).size > 1
 
         /**
          * The steps of [journey] by [plan], or by [trip] while Go follows it.

@@ -71,7 +71,6 @@ import polaris.engine.LiveTrip
 import polaris.engine.Loadable
 import polaris.engine.PlannedTrip
 import polaris.engine.StopName
-import polaris.engine.hasGone
 import polaris.engine.isTooSoon
 import polaris.engine.isTracked
 import java.time.Instant
@@ -80,19 +79,25 @@ import java.time.Instant
 internal data class RideDepartures(val board: DepartureBoard?, val list: DepartureList, val rows: List<Row>) {
     data class Row(
         val departure: Departure,
-        val isYours: Boolean,
-        /** It has left, or it leaves before you can be at the stop: dimmed. */
-        val isGone: Boolean,
-        val isTooSoon: Boolean,
-        /** It can be taken: not gone, cancelled or on a line with no service. */
-        val isOpen: Boolean,
+        val state: ChoiceState,
         /** When the whole route gets there on it; null where that isn't known. */
         val arrives: Instant?,
         /** When it reaches where this ride gets off, only where the route's own arrival isn't worked out. */
         val stopOff: Instant?,
+        /** The same for one whose arrival can't be told while the others' can: said with the stop's name, so it isn't read as theirs. */
+        val named: Instant?,
         /** What it does to when you get there, in minutes; null for yours, and where it isn't known. */
         val change: Int?,
-    )
+    ) {
+        /** Never one that's off or has gone: it isn't a choice any more. */
+        val isYours: Boolean get() = state == ChoiceState.yours
+        val isGone: Boolean get() = state == ChoiceState.gone
+        val isTooSoon: Boolean get() = state == ChoiceState.tooSoon
+        /** It can be taken: not gone, cancelled or on a line with no service. */
+        val isOpen: Boolean get() = state.canBeTaken
+        /** Gone, or before you can be there: further back than the ones to take. */
+        val isOut: Boolean get() = isGone || isTooSoon
+    }
 
     companion object {
         /**
@@ -103,15 +108,14 @@ internal data class RideDepartures(val board: DepartureBoard?, val list: Departu
         fun of(board: DepartureBoard?, ride: Leg, ready: Instant?, differences: Map<String, Int>, arrival: Instant?, now: Instant): RideDepartures {
             val list = DepartureList.of(board, now)
             return RideDepartures(board, list, list.departures.map { departure ->
-                val isYours = departure.id == board?.plannedId && departure.notRunning == null
+                val state = choiceState(departure, isYours = departure.id == board?.plannedId, isTooSoon = ready != null && departure.isTooSoon(ride, ready), now)
+                val isYours = state == ChoiceState.yours
                 val difference = differences[departure.id]
-                val isGone = departure.expected < now
+                val arrives = arrival?.let { if (isYours) it else difference?.let { minutes -> it.plusSeconds(minutes * 60L) } }
                 Row(
-                    departure, isYours, isGone,
-                    isTooSoon = !isYours && !isGone && ready != null && departure.isTooSoon(ride, ready),
-                    isOpen = !departure.isCancelled && departure.notRunning == null && !departure.hasGone(now),
-                    arrives = arrival?.let { if (isYours) it else difference?.let { minutes -> it.plusSeconds(minutes * 60L) } },
+                    departure, state, arrives,
                     stopOff = if (arrival == null) departure.arrivalThere else null,
+                    named = if (arrival != null && arrives == null && state == ChoiceState.open) departure.arrivalThere else null,
                     // Of the whole route, as the arrival beside it is; at the stop off where that's all there is.
                     change = if (isYours) null else difference ?: if (arrival == null) board?.arrivalMinutes(departure) else null,
                 )
@@ -121,7 +125,7 @@ internal data class RideDepartures(val board: DepartureBoard?, val list: Departu
         /** As the route's page has it, before Go. */
         fun of(plan: PlannedTrip, ride: Leg, now: Instant): RideDepartures {
             val differences = plan.differences[ride.id].orEmpty()
-            return of(plan.board(ride), ride, plan.ready[ride.id], differences, plan.journey.arrival.takeUnless { plan.hasPassed || differences.isEmpty() }, now)
+            return of(plan.board(ride), ride, plan.ready[ride.id], differences, plan.journey.arrival.takeUnless { plan.needsAnother || differences.isEmpty() }, now)
         }
 
         /** During Go. */
@@ -180,11 +184,13 @@ internal fun RideBoard(
             contentPadding = PaddingValues(start = Dimens.page, end = Dimens.page, top = 4.dp, bottom = 16.dp),
         ) {
             if (shown.rows.isEmpty()) item(key = "none") {
-                when (loading) {
-                    is Loadable.Failed -> Note(reasonText(loading.reason))
-                    is Loadable.Loaded -> Note(stringResource(R.string.board_nothing, StopName.short(leg.toName), Clock.of(leg.departure)))
-                    else -> Box(Modifier.fillMaxWidth().heightIn(min = 120.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(Modifier.size(28.dp)) }
+                val none = when (loading) {
+                    is Loadable.Failed -> reasonText(loading.reason)
+                    is Loadable.Loaded -> stringResource(R.string.board_nothing, StopName.short(leg.toName), Clock.of(leg.departure))
+                    else -> null
                 }
+                if (none != null) Text(none, Modifier.fillMaxWidth().surface(c).padding(14.dp), style = MaterialTheme.typography.bodyMedium, color = c.inkSoft)
+                else Box(Modifier.fillMaxWidth().heightIn(min = 120.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(Modifier.size(28.dp)) }
                 return@item
             }
             alerts.forEachIndexed { i, alert -> item(key = "alert-$i") { AlertLine(alert, Modifier.padding(horizontal = 4.dp)) } }
@@ -237,11 +243,6 @@ private fun BoardBar(shown: RideDepartures, leg: Leg, refreshing: Boolean, refre
     }
 }
 
-@Composable
-private fun Note(text: String) {
-    Text(text, Modifier.fillMaxWidth().surface(polaris).padding(14.dp), style = MaterialTheme.typography.bodyMedium, color = polaris.inkSoft)
-}
-
 /** One departure: when it goes, what it is, when you'd be there, and how long until it does. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -253,14 +254,16 @@ private fun BoardRow(row: RideDepartures.Row, shared: DepartureList.Shared, leg:
     val arrival = when {
         row.arrives != null -> stringResource(R.string.journey_arrive, Clock.of(row.arrives))
         row.stopOff != null -> stringResource(R.string.board_arrives, Clock.of(row.stopOff))
+        row.named != null -> stringResource(R.string.board_there, StopName.short(leg.toName), Clock.of(row.named))
         else -> null
     }
     val platform = departure.platform?.takeUnless { shared.isOnePlatform }
         ?.let { stringResource(if (departure.mode == LegMode.bus || departure.mode == LegMode.coach) R.string.board_stop else R.string.board_platform, it) }
     val detail = listOfNotNull(arrival, platform).joinToString(SEPARATOR)
     val headsign: @Composable (Modifier) -> Unit = { m ->
-        Text(departure.headsign.ifEmpty { null }?.let(StopName::short) ?: departure.line, m, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = c.ink)
+        Text(departure.headsign.ifEmpty { null }?.let(StopName::short) ?: departure.line, m, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = if (row.isOut) c.inkFaint else c.ink)
     }
+    val quiet = if (row.isOut) c.inkFaint else c.inkSoft
     val words: @Composable (Modifier) -> Unit = { m ->
         Column(m, verticalArrangement = Arrangement.spacedBy(3.dp)) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(3.dp), itemVerticalAlignment = Alignment.CenterVertically) {
@@ -273,27 +276,27 @@ private fun BoardRow(row: RideDepartures.Row, shared: DepartureList.Shared, leg:
                         shared.lines.forEach { LinePill(departure.mode, it, null, Modifier.alpha(0f).clearAndSetSemantics {}) }
                         LinePill(departure.mode, departure.line, departure.lineColor)
                     }
-                    if (detail.isNotEmpty()) Text(detail, style = MaterialTheme.typography.bodyMedium.tabular, color = c.inkSoft)
+                    if (detail.isNotEmpty()) Text(detail, style = MaterialTheme.typography.bodyMedium.tabular, color = quiet)
                 }
             }
-            if (shared.headsign == null && detail.isNotEmpty()) Text(detail, style = MaterialTheme.typography.bodySmall.tabular, color = c.inkSoft)
+            if (shared.headsign == null && detail.isNotEmpty()) Text(detail, style = MaterialTheme.typography.bodySmall.tabular, color = quiet)
         }
     }
     val base = Modifier.fillMaxWidth()
-        .background(if (row.isYours) c.tint.copy(alpha = if (c.isNight) 0.2f else 0.1f) else androidx.compose.ui.graphics.Color.Transparent)
+        .background(if (row.isYours) c.chosenRow else androidx.compose.ui.graphics.Color.Transparent)
         .clickable(enabled = row.isOpen, role = Role.Button, onClickLabel = if (row.isYours) null else takes, onClick = onTake)
         .semantics(mergeDescendants = true) { selected = row.isYours }
-        .alpha(if ((row.isGone || row.isTooSoon) && !row.isYours) 0.5f else 1f)
         .heightIn(min = if (shared.headsign == null) 60.dp else 52.dp)
         .padding(horizontal = 12.dp, vertical = 8.dp)
     if (stacked) Column(base, verticalArrangement = Arrangement.spacedBy(4.dp)) {
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Leaves(departure)
+            Leaves(row)
             Wait(row, now, Alignment.Start)
         }
-        words(Modifier.fillMaxWidth())
+        // A row with nothing to add to its time has no line for it.
+        if (shared.headsign == null || !shared.isOneLine || detail.isNotEmpty()) words(Modifier.fillMaxWidth())
     } else Row(base, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Box(Modifier.widthIn(min = 48.dp)) { Leaves(departure) }
+        Box(Modifier.widthIn(min = 48.dp)) { Leaves(row) }
         words(Modifier.weight(1f))
         Wait(row, now, Alignment.End)
     }
@@ -301,20 +304,20 @@ private fun BoardRow(row: RideDepartures.Row, shared: DepartureList.Shared, leg:
 
 /** When it goes, with the timetable's own time struck through under it when it's late. */
 @Composable
-private fun Leaves(departure: Departure) {
+private fun Leaves(row: RideDepartures.Row) {
     val c = polaris
-    val isOff = departure.isCancelled || departure.notRunning != null
+    val departure = row.departure
     Column {
         Text(
-            Clock.of(departure.expected), style = MaterialTheme.typography.bodyLarge.tabular, fontWeight = FontWeight.SemiBold,
-            textDecoration = if (isOff) TextDecoration.LineThrough else null,
-            color = if (departure.isLate || isOff) c.warning else c.ink, maxLines = 1, softWrap = false,
+            Clock.of(departure.expected), style = MaterialTheme.typography.bodyLarge.tabular, fontWeight = if (row.isOut) FontWeight.Normal else FontWeight.SemiBold,
+            textDecoration = if (row.state == ChoiceState.off) TextDecoration.LineThrough else null,
+            color = c.time(row.state, departure.isLate), maxLines = 1, softWrap = false,
         )
         // A bus TfL is following has only the time it's coming, so nothing it's late against.
         if (departure.isLate && !departure.isTracked) {
             val scheduled = Clock.of(departure.scheduled)
-            val said = stringResource(R.string.board_scheduled, scheduled)
-            Text(scheduled, Modifier.semantics { contentDescription = said }, style = MaterialTheme.typography.bodySmall.tabular, textDecoration = TextDecoration.LineThrough, color = c.inkSoft, maxLines = 1, softWrap = false)
+            val said = stringResource(R.string.board_was, scheduled)
+            Text(scheduled, Modifier.semantics { contentDescription = said }, style = MaterialTheme.typography.bodySmall.tabular, textDecoration = TextDecoration.LineThrough, color = if (row.isOut) c.inkFaint else c.inkSoft, maxLines = 1, softWrap = false)
         }
     }
 }
@@ -324,23 +327,28 @@ private fun Leaves(departure: Departure) {
 private fun Wait(row: RideDepartures.Row, now: Instant, side: Alignment.Horizontal) {
     val c = polaris
     val departure = row.departure
-    val isOff = departure.isCancelled || departure.notRunning != null
+    val isOff = row.state == ChoiceState.off
     Column(horizontalAlignment = side) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            if (departure.isRealtime && !row.isGone && !isOff) LiveDot()
+            if (departure.isRealtime && !row.isOut && !isOff) LiveDot()
             Text(
                 waitText(departure, now), style = MaterialTheme.typography.bodyMedium.tabular,
-                fontWeight = if (row.isYours) FontWeight.Bold else FontWeight.Medium, color = if (isOff) c.warning else c.ink,
+                fontWeight = if (row.isYours) FontWeight.Bold else if (row.isOut) FontWeight.Normal else FontWeight.Medium,
+                color = if (isOff) c.warning else if (row.isOut) c.inkFaint else c.ink,
             )
         }
-        val means = when {
-            row.isYours -> stringResource(R.string.board_yours)
-            isOff || row.isGone -> null
-            row.isTooSoon -> stringResource(R.string.board_too_soon)
-            else -> row.change?.let { captionText(DepartureChoices.change(it)) }
+        val change = row.change?.takeIf { row.state == ChoiceState.open }?.let(DepartureChoices::change)
+        val means = when (row.state) {
+            ChoiceState.yours -> stringResource(R.string.board_yours)
+            ChoiceState.tooSoon -> stringResource(R.string.board_too_soon)
+            else -> change?.let { captionText(it) }
         }
+        val said = change?.let { spokenChange(it) }
         means?.let {
-            Text(it, style = MaterialTheme.typography.labelMedium.tabular, fontWeight = if (row.isYours) FontWeight.SemiBold else FontWeight.Medium, color = if (row.isYours) c.tint else c.inkSoft)
+            Text(
+                it, if (said != null) Modifier.semantics { contentDescription = said } else Modifier, style = MaterialTheme.typography.labelMedium.tabular,
+                fontWeight = if (row.isYours) FontWeight.SemiBold else FontWeight.Medium, color = c.words(row.state),
+            )
         }
     }
 }

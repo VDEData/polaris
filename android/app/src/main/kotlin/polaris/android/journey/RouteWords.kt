@@ -14,6 +14,7 @@ import polaris.engine.PlannedTrip
 import polaris.engine.RideStatus
 import polaris.engine.Strip
 import polaris.engine.TripTimeline
+import polaris.engine.hasGone
 import java.time.Instant
 import java.time.ZoneId
 
@@ -36,22 +37,39 @@ internal fun captionText(caption: DepartureChoices.Caption): String = when (capt
     is DepartureChoices.Caption.Change -> signedText(caption.minutes)
 }
 
+/** Under one on the control: its caption, or that it has gone since. */
+@Composable
+internal fun choiceText(choice: DepartureChoices.Choice, state: ChoiceState): String =
+    if (state == ChoiceState.gone) stringResource(R.string.strip_gone) else captionText(choice.caption)
+
 /** The same departure for TalkBack, with its [line] where the ride has more than one: "08:47, 476, gets you there 3 min later, live". */
 @Composable
-internal fun spokenChoice(choice: DepartureChoices.Choice, line: String?): String {
+internal fun spokenChoice(choice: DepartureChoices.Choice, state: ChoiceState, line: String?): String {
     val caption = choice.caption
-    val means = when (caption) {
+    val means = if (state == ChoiceState.gone) choiceText(choice, state) else when (caption) {
         DepartureChoices.Caption.TooSoon -> stringResource(R.string.picker_spoken_too_soon)
         is DepartureChoices.Caption.In ->
-            if (caption.minutes < 1) stringResource(R.string.picker_spoken_now) else stringResource(R.string.picker_spoken_in, durationText(caption.minutes * 60.0))
-        DepartureChoices.Caption.Same -> stringResource(R.string.picker_spoken_same)
-        is DepartureChoices.Caption.Change ->
-            stringResource(if (caption.minutes > 0) R.string.picker_spoken_later else R.string.picker_spoken_sooner, durationText(kotlin.math.abs(caption.minutes) * 60.0))
+            if (caption.minutes < 1) stringResource(R.string.picker_spoken_now) else stringResource(R.string.picker_spoken_in, spokenMinutes(caption.minutes))
+        DepartureChoices.Caption.Same, is DepartureChoices.Caption.Change -> spokenChange(caption)
         else -> captionText(caption)
     }
-    val live = if (choice.departure.isRealtime && !choice.isOff) stringResource(R.string.picker_spoken_live) else null
+    val live = if (choice.departure.isRealtime && state.canBeTaken) stringResource(R.string.picker_spoken_live) else null
     return listOfNotNull(Clock.of(choice.departure.expected), line?.ifEmpty { null }, means, live).joinToString(", ")
 }
+
+/** What a departure does to when you get there, in words: "gets you there 10 minutes later". */
+@Composable
+internal fun spokenChange(caption: DepartureChoices.Caption): String {
+    val minutes = (caption as? DepartureChoices.Caption.Change)?.minutes ?: return stringResource(R.string.picker_spoken_same)
+    return stringResource(if (minutes > 0) R.string.picker_spoken_later else R.string.picker_spoken_sooner, spokenMinutes(kotlin.math.abs(minutes)))
+}
+
+/** "10 minutes", "1 hour 5 minutes": a sign and "min" aren't words. */
+@Composable
+private fun spokenMinutes(minutes: Int): String = listOfNotNull(
+    (minutes / 60).takeIf { it > 0 }?.let { pluralStringResource(R.plurals.picker_spoken_hours, it, it) },
+    (minutes % 60).takeIf { it > 0 || minutes == 0 }?.let { pluralStringResource(R.plurals.picker_spoken_minutes, it, it) },
+).joinToString(" ")
 
 /** The one line under a ride's departures. */
 @Composable
@@ -172,7 +190,8 @@ internal fun waitText(departure: Departure, now: Instant): String = when {
     departure.notRunning != null -> stringResource(R.string.board_not_running)
     departure.isCancelled -> stringResource(R.string.board_cancelled)
     departure.reportedClosed != null -> stringResource(R.string.board_may_not_run)
-    departure.expected < now -> stringResource(R.string.board_gone)
+    // In its last minute it can still be caught, so it says "Now" and can be taken.
+    departure.hasGone(now) -> stringResource(R.string.board_gone)
     else -> {
         val minutes = ((departure.expected.epochSecond - now.epochSecond) / 60).toInt()
         if (minutes < 1) stringResource(R.string.board_now) else if (minutes < 60) stringResource(R.string.board_minutes, minutes) else Clock.of(departure.expected)

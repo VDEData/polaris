@@ -63,6 +63,7 @@ import polaris.android.R
 import polaris.android.app.AppGraph
 import polaris.android.journey.DeparturePicker
 import polaris.android.journey.PickerPlaceholder
+import polaris.android.journey.RouteStep
 import polaris.android.journey.StatusLine
 import polaris.android.journey.reasonText
 import polaris.android.shell.GoPage
@@ -246,10 +247,10 @@ fun GoScreen(key: GoPage, graph: AppGraph, openSettings: () -> Unit, onLeave: ()
                         val state = graph.departures.board(ride)
                         when {
                             board != null && board.departures.isNotEmpty() ->
-                                DeparturePicker(board, ride, trip.ready(ride) ?: now, now, trip.differences(ride), onPick = { trip.pick(it, ride) }, onAll = null)
+                                DeparturePicker(board, ride, trip.ready(ride) ?: now, now, trip.differences(ride), onPick = { trip.pick(it, ride) }, onAll = null, isShared = RouteStep.isShared(ride, board))
                             state is Loadable.Failed -> Text(reasonText(state.reason), style = MaterialTheme.typography.bodySmall, color = c.inkSoft)
                             board != null || state is Loadable.Loaded -> Text(stringResource(R.string.strip_none), style = MaterialTheme.typography.bodySmall, color = c.inkSoft)
-                            else -> PickerPlaceholder()
+                            else -> PickerPlaceholder(isShared = RouteStep.isShared(ride, board))
                         }
                         // Whether you'll make it is said above, so here only where it is.
                         RideStatus.make(board?.planned, graph.planner.bus(board?.planned, ride, now), lost = null, state = null, ready = now, now = now)?.let { StatusLine(it) }

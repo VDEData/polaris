@@ -1,5 +1,6 @@
 package polaris.android.journey
 
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -25,6 +26,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -116,20 +118,24 @@ fun reasonText(reason: Loadable.Reason): String = stringResource(
 @Composable
 fun AlertLine(alert: ServiceAlert, modifier: Modifier = Modifier, minor: Boolean = false) {
     val c = polaris
+    // One with nothing more to say than its heading doesn't open.
+    val more = alert.detail?.takeIf { it.isNotBlank() && it.trim() != alert.header.trim() }
     var expanded by rememberSaveable(alert.header, alert.detail) { mutableStateOf(false) }
+    val turned by animateFloatAsState(if (expanded) 180f else 0f, label = "chevron")
     val hint = stringResource(R.string.journey_read_notice)
     Row(
         Modifier.fillMaxWidth()
-            .then(if (alert.detail != null) Modifier.clickable(role = Role.Button, onClickLabel = if (expanded) null else hint) { expanded = !expanded }.heightIn(min = Dimens.control) else Modifier)
+            .then(if (more != null) Modifier.clickable(role = Role.Button, onClickLabel = if (expanded) null else hint) { expanded = !expanded }.heightIn(min = Dimens.control) else Modifier)
             .then(modifier).padding(vertical = 4.dp),
         verticalAlignment = if (expanded) Alignment.Top else Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Symbol(if (minor) R.drawable.sym_info else R.drawable.sym_warning, null, Modifier.size(16.dp).padding(top = 1.dp), tint = if (minor) c.inkSoft else c.warning)
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Column(Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(alert.header, style = MaterialTheme.typography.labelLarge, color = c.ink)
-            if (expanded) alert.detail?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = c.inkSoft) }
+            if (expanded && more != null) Text(more, style = MaterialTheme.typography.bodySmall, color = c.inkSoft)
         }
+        if (more != null) Symbol(R.drawable.sym_keyboard_arrow_down, null, Modifier.size(18.dp).graphicsLayer { rotationZ = turned }, tint = c.inkSoft)
     }
 }
 

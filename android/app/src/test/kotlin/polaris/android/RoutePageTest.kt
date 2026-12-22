@@ -1,17 +1,26 @@
 package polaris.android
 
+import polaris.android.journey.ChoiceState
 import polaris.android.journey.LeaveKind
 import polaris.android.journey.RideDepartures
 import polaris.android.journey.RouteHeading
 import polaris.android.journey.RouteStep
 import polaris.android.journey.ShareFacts
 import polaris.android.journey.StatusTone
+import polaris.android.journey.canBeTaken
+import polaris.android.journey.filled
+import polaris.android.journey.headerCounts
+import polaris.android.journey.headerFacts
 import polaris.android.journey.leaveState
+import polaris.android.journey.pickerHeight
 import polaris.android.journey.pickerRoom
+import polaris.android.journey.pickerWidth
+import polaris.android.journey.state
 import polaris.android.journey.tone
 import polaris.engine.Coordinate
 import polaris.engine.Departure
 import polaris.engine.DepartureBoard
+import polaris.engine.DepartureChoices
 import polaris.engine.Journey
 import polaris.engine.Leg
 import polaris.engine.LegMode
@@ -101,6 +110,78 @@ class RoutePageTest {
         assertFalse(heading(plan(departure("a", 9)), notRunning = "No service.").hasGo)
     }
 
+    /** One that has gone, or goes before you can be there, is named; nothing is in the warning colour, and Go still looks for another way. */
+    @Test fun aDepartureYouCantMakeIsNamed() {
+        fun heading(plan: PlannedTrip, now: Number) = RouteHeading.of(bus, plan, trip = null, notRunning = null, at(now))
+        val gone = heading(plan(departure("a", 6), now = 8, planned = "a"), now = 8)
+        assertEquals(RouteHeading.Kind.Missed(at(6), hasGone = true), gone.kind)
+        assertTrue(gone.hasGo && gone.needsAnother && !gone.isUrgent)
+        val tooLate = heading(plan(departure("a", 6), now = 4, planned = "a"), now = 4)
+        assertEquals(RouteHeading.Kind.Missed(at(6), hasGone = false), tooLate.kind)
+        assertTrue(tooLate.needsAnother)
+        // No departures to go by at all: when it was due to leave.
+        val passed = heading(PlannedTrip.make(bus, TimeMode.LeaveNow, now = at(40)) { null }, now = 40)
+        assertTrue(assertIs<RouteHeading.Kind.Leave>(passed.kind).hasPassed && passed.needsAnother)
+        // With another after it there's nothing to say: the page moves on to that one.
+        assertIs<RouteHeading.Kind.Leave>(heading(plan(departure("a", 6), departure("b", 16), now = 8, planned = "a"), now = 8).kind)
+    }
+
+    private val change = journey(
+        walk("walk", "Home", "Stop A", 1, 6), ride("bus", "244", LegMode.bus, "Stop A", "Abbey Wood", 6, 18),
+        walk("over", "Abbey Wood", "Abbey Wood Station", 18, 22), ride("train", "Elizabeth", LegMode.elizabeth, "Abbey Wood Station", "Work", 25, 35),
+    )
+    private fun train(id: String, at: Number, cancelled: Boolean = false) =
+        departure(id, at, line = "Elizabeth", cancelled = cancelled).copy(mode = LegMode.elizabeth, arrivalThere = at(at.toDouble() + 10))
+    private fun change(vararg trains: Departure, planned: String?, bus: Number = 6) = PlannedTrip.make(change, TimeMode.LeaveNow, now = at(0), comparing = true) {
+        when (it.id) {
+            "bus" -> DepartureBoard("Stop A", listOf(departure("a", bus)), "a")
+            "train" -> DepartureBoard("Abbey Wood Station", trains.toList(), planned)
+            else -> null
+        }
+    }
+
+    /** A change's train that isn't running stops the route as surely as the first ride's. */
+    @Test fun aCancelledChangeIsTheHeading() {
+        val off = RouteHeading.of(change, change(train("t", 25, cancelled = true), planned = "t"), trip = null, notRunning = null, at(0))
+        assertEquals(RouteHeading.Kind.Cancelled(at(25)), off.kind)
+        assertTrue(off.needsAnother && off.isUrgent)
+    }
+
+    /** Past what a later ride's departures cover, the arrival is about then. */
+    @Test fun anArrivalPastWhatIsListedIsAGuess() {
+        fun heading(plan: PlannedTrip) = RouteHeading.of(change, plan, trip = null, notRunning = null, at(0))
+        assertFalse(heading(change(train("t", 25), planned = "t")).isGuess)
+        // A bus ten minutes later gets in after the last train listed.
+        val later = heading(change(train("t", 25), planned = "t", bus = 16))
+        assertIs<RouteHeading.Kind.Leave>(later.kind)
+        assertTrue(later.isGuess && !later.needsAnother)
+    }
+
+    /** The changes and the walking are said where the line has room, the walking giving way first. */
+    @Test fun theHeadersExtrasGiveWayWhereThereIsNoRoom() {
+        assertEquals(
+            listOf(listOf("38 min", "1 change", "8 min walk", "£1.85"), listOf("38 min", "1 change", "£1.85"), listOf("38 min", "£1.85")),
+            headerFacts("38 min", "1 change", "8 min walk", "£1.85"),
+        )
+        assertEquals(listOf(listOf("12 min", "7 min walk"), listOf("12 min")), headerFacts("12 min", null, "7 min walk", null))
+        assertEquals(listOf(listOf("12 min")), headerFacts("12 min", null, null, null))
+        assertEquals(1 to 9, headerCounts(change))
+        assertEquals(0 to 7, headerCounts(bus))
+        val onFoot = journey(walk("walk", "Home", "Work", 0, 20))
+        assertEquals(0 to 0, headerCounts(onFoot), "a walk all the way is its own length")
+    }
+
+    /** At large text the line breaks between facts, never inside one, and no line starts or ends with a dot. */
+    @Test fun factsFillTheirLinesWithNoDotLeftHanging() {
+        val facts = listOf("38 min", "1 change", "8 min walk", "£1.85")
+        assertEquals(listOf("38 min ·\u00A01 change", "8 min walk ·\u00A0£1.85").map(::plain), filled(facts) { it.length <= 20 }.map(::plain))
+        assertEquals(facts, filled(facts) { it.length <= 10 }, "one to a line where two don't fit")
+        assertEquals(facts, filled(facts) { false }, "and one too long for its line still has it to itself")
+        assertEquals(1, filled(facts) { true }.size)
+        assertTrue(filled(emptyList()) { true }.isEmpty())
+    }
+    private fun plain(line: String) = line.replace('\u00A0', ' ')
+
     /** A walk all the way has nothing to catch, so it's never late or urgent. */
     @Test fun aWalkGoesWhenYouAreReady() {
         assertEquals(LeaveKind.whenReady, leaveState(at(5), at(0), isWalk = true).kind)
@@ -148,6 +229,41 @@ class RoutePageTest {
         assertTrue(rows.filter { it.isGone }.none { it.isOpen || it.isTooSoon })
     }
 
+    /** The one the plan had, cancelled: it isn't yours any more, nor is one that has left without you. */
+    @Test fun oneThatIsOffOrGoneIsNotYoursOnTheList() {
+        val off = RideDepartures.of(plan(departure("a", 9, cancelled = true), planned = "a"), bus.legs[1], at(0)).rows.single()
+        assertEquals(ChoiceState.off, off.state)
+        assertFalse(off.isYours || off.isOpen)
+        val stopped = departure("a", 9).copy(notRunning = "No service.")
+        assertEquals(ChoiceState.off, RideDepartures.of(plan(stopped, planned = "a"), bus.legs[1], at(0)).rows.single().state)
+        val gone = RideDepartures.of(plan(departure("a", 6), now = 8, planned = "a"), bus.legs[1], at(8)).rows.single()
+        assertTrue(gone.isGone && !gone.isYours && !gone.isOpen)
+        assertNull(gone.arrives, "nothing on the route is timed by it")
+    }
+
+    /** In its last minute one can still be caught, so it isn't "Gone" and a tap takes it. */
+    @Test fun whatSaysItHasGoneCantBeTaken() {
+        fun row(seconds: Int) = at(6).plusSeconds(seconds.toLong()).let { now ->
+            RideDepartures.of(DepartureBoard("Stop A", listOf(departure("a", 6), departure("b", 16)), "b"), bus.legs[1], ready = null, emptyMap(), arrival = null, now).rows.first()
+        }
+        assertEquals(ChoiceState.open, row(50).state)
+        assertTrue(row(50).isOpen)
+        assertEquals(ChoiceState.gone, row(70).state)
+        assertFalse(row(70).isOpen)
+    }
+
+    /** Where nothing says what one does to when you get there, it says when it's at its own stop, by name, and no figure. */
+    @Test fun anUnknownDifferenceIsNeverANumber() {
+        val board = DepartureBoard("Stop A", listOf(departure("early", 2), departure("yours", 9), departure("known", 19), departure("unknown", 29)), "yours")
+        val rows = RideDepartures.of(board, bus.legs[1], at(6), mapOf("known" to 10), arrival = at(23), at(0)).rows.associateBy { it.departure.id }
+        assertEquals(Triple(null, null, at(41)), rows.getValue("unknown").let { Triple(it.arrives, it.change, it.named) })
+        assertEquals(Triple(at(33), 10, null), rows.getValue("known").let { Triple(it.arrives, it.change, it.named) })
+        assertNull(rows.getValue("early").named, "you can't be there for it")
+        // With the route's own arrival not known, each says when it's at the stop and differs from yours there.
+        val alone = RideDepartures.of(board, bus.legs[1], at(6), emptyMap(), arrival = null, at(0)).rows.associateBy { it.departure.id }
+        assertEquals(Triple(at(31), 10, null), alone.getValue("known").let { Triple(it.stopOff, it.change, it.named) })
+    }
+
     // Room
 
     /** As many times as fit whole beside the way to them all, and never none. */
@@ -157,6 +273,51 @@ class RoutePageTest {
         assertEquals(3, pickerRoom(295f, 1.3f, 48f))
         assertEquals(6, pickerRoom(900f, 1f, 0f), "more than six is a list")
         assertEquals(1, pickerRoom(60f, 1.45f, 48f))
+    }
+
+    /** One or two times don't stretch across the page. */
+    @Test fun theControlIsNoWiderThanItsTimesNeed() {
+        assertEquals(338f, pickerWidth(338f, count = 5, more = 48f))
+        assertEquals(132f + 48f, pickerWidth(338f, count = 1, more = 48f))
+        assertEquals(2 * 132f + 48f, pickerWidth(700f, count = 2, more = 48f))
+        assertEquals(700f, pickerWidth(700f, count = 6, more = 48f))
+    }
+
+    /** As tall while its times are on the way as when they're in, whether or not each says its line. */
+    @Test fun theControlKeepsItsHeight() {
+        assertTrue(pickerHeight(isShared = false, fontScale = 1f) >= 48f)
+        assertTrue(pickerHeight(isShared = true, fontScale = 1f) > pickerHeight(isShared = false, fontScale = 1f))
+        assertEquals(pickerHeight(isShared = true, fontScale = 1f) * 1.3f, pickerHeight(isShared = true, fontScale = 1.3f), 0.01f)
+        // A ride two lines serve says so before any of its departures are in.
+        val both = bus.legs[1].copy(alternativeLines = listOf(Leg.AlternativeLine("380")))
+        assertTrue(RouteStep(both, null, null, both.departure, both.arrival).isShared)
+        assertFalse(RouteStep(bus.legs[1], null, null, bus.legs[1].departure, bus.legs[1].arrival).isShared)
+    }
+
+    private fun states(plan: PlannedTrip, now: Number = 0): Map<String, ChoiceState> {
+        val ride = bus.legs[1]
+        val choices = DepartureChoices.make(plan.board(ride), ride, plan.ready.getValue(ride.id), at(now), plan.differences[ride.id], room = 6).choices
+        return choices.associate { it.departure.id to it.state(at(now)) }
+    }
+
+    /** Only one you can still take is the raised one: never one that's off, nor one that has gone. */
+    @Test fun oneThatIsOffOrGoneIsNeverTheRaisedOne() {
+        assertEquals(
+            mapOf("early" to ChoiceState.tooSoon, "yours" to ChoiceState.yours, "next" to ChoiceState.open, "off" to ChoiceState.off),
+            states(plan(departure("early", 3), departure("yours", 9), departure("next", 19), departure("off", 24, cancelled = true))),
+        )
+        assertEquals(mapOf("a" to ChoiceState.off), states(plan(departure("a", 9, cancelled = true), planned = "a")), "its own, cancelled")
+        // Held on show after it left, as Go holds the one it's asking about.
+        val left = DepartureChoices.make(DepartureBoard("Stop A", listOf(departure("a", 6)), "a"), bus.legs[1], at(6), at(8), emptyMap(), room = 4).choices.single()
+        assertEquals(ChoiceState.gone, left.state(at(8)))
+        assertEquals(listOf(true, true, true, false, false), listOf(ChoiceState.yours, ChoiceState.open, ChoiceState.tooSoon, ChoiceState.off, ChoiceState.gone).map { it.canBeTaken })
+    }
+
+    /** With everything gone there's nothing to choose between, and still a way to the full list. */
+    @Test fun withNothingLeftThereIsNoChoice() {
+        val plan = plan(departure("a", 3), departure("b", 6), now = 8, planned = "b")
+        assertTrue(states(plan, now = 8).isEmpty())
+        assertTrue(plan.board(bus.legs[1])!!.departures.isNotEmpty())
     }
 
     @Test fun whatTheLineUnderThemSoundsLike() {

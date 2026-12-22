@@ -29,6 +29,12 @@ data class PolarisColors(
     val live: Color,
     val isNight: Boolean,
 ) {
+    /** Behind the one of several that's yours, over the paper or a surface. */
+    val chosen: Color get() = tint.copy(alpha = if (isNight) 0.22f else 0.14f)
+    /** The same behind a row of a list, wide enough to be plain with less. */
+    val chosenRow: Color get() = tint.copy(alpha = if (isNight) 0.2f else 0.08f)
+    /** [warning] over [chosen], where the day's own would be too pale to read. */
+    val warningOnChosen: Color get() = if (isNight) warning else Color(0xFFA8380B)
     val navy get() = Navy
     val gold get() = Gold
 

@@ -288,7 +288,7 @@ fun JourneyScreen(
                 if (heading != null) RouteHeader(heading, now, go, Modifier.padding(horizontal = Dimens.page).padding(bottom = if (layout.short) 6.dp else 10.dp))
                 HorizontalDivider(color = c.hairline)
             }
-            LazyColumn(Modifier.fillMaxWidth().weight(1f), state = list, contentPadding = PaddingValues(top = 4.dp, bottom = 24.dp)) { // the sheet stops its pages above the navigation bar
+            LazyColumn(Modifier.fillMaxWidth().weight(1f), state = list, contentPadding = PaddingValues(top = 2.dp, bottom = 24.dp)) { // the sheet stops its pages above the navigation bar
                 if (stacked) item(key = "top") {
                     top(from)
                     if (heading != null) RouteHeader(heading, now, go, Modifier.padding(horizontal = Dimens.page).padding(top = 4.dp, bottom = 12.dp))

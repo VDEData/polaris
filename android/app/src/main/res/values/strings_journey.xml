@@ -20,10 +20,14 @@
     <string name="journey_leave_ready">Leave when you\'re ready</string>
     <string name="journey_time_cancelled">%s cancelled</string>
     <string name="journey_not_running">Not running</string>
-    <string name="journey_go_finds_next">Go finds the next one</string>
+    <!-- Its departure has gone, or goes before you can be there, with nothing listed after it. -->
+    <string name="journey_has_gone">The %s has gone</string>
+    <string name="journey_too_late">Too late for the %s</string>
+    <string name="journey_go_finds_another">Go finds another way</string>
     <string name="journey_from">From %s</string>
     <!-- The one-row bar: when to leave, when you\'re there. -->
     <string name="journey_bar">%1$s ·\u00A0arrive %2$s</string>
+    <string name="journey_bar_about">%1$s ·\u00A0arrive about %2$s</string>
     <string name="journey_was_due">Was due to leave at %s</string>
     <string name="journey_share">Share</string>
     <string name="journey_share_with">Share this journey</string>
@@ -73,6 +77,8 @@
     <string name="journey_open_elsewhere">Open in another app</string>
     <string name="journey_read_notice">Shows the full message</string>
     <string name="journey_arrive">Arrive %s</string>
+    <!-- Past what a later ride's departures cover. -->
+    <string name="journey_arrive_about">Arrive about %s</string>
     <!-- Where the route ends, read out: the place, when you\'re there, then "1 change, 8 min walk". -->
     <string name="journey_end_spoken">%1$s, arrive %2$s. %3$s</string>
 
@@ -93,10 +99,14 @@
     <!-- Under one an hour or more off, where nothing says what it would do to the trip. -->
     <string name="strip_wait_long">later</string>
     <string name="strip_too_soon">too soon</string>
+    <string name="strip_gone">gone</string>
 
     <!-- A ride\'s departures as one control -->
     <string name="picker_label">Departures</string>
     <string name="picker_all">All departures</string>
+    <!-- The same in the control's last cell. -->
+    <string name="picker_all_short">All</string>
+    <string name="picker_none_left">No more listed</string>
     <string name="picker_take">Take this one</string>
     <string name="picker_spoken_too_soon">leaves before you can get there</string>
     <string name="picker_spoken_now">leaving now</string>
@@ -105,6 +115,14 @@
     <string name="picker_spoken_later">gets you there %s later</string>
     <string name="picker_spoken_sooner">gets you there %s sooner</string>
     <string name="picker_spoken_live">live</string>
+    <plurals name="picker_spoken_minutes">
+        <item quantity="one">%s minute</item>
+        <item quantity="other">%s minutes</item>
+    </plurals>
+    <plurals name="picker_spoken_hours">
+        <item quantity="one">%s hour</item>
+        <item quantity="other">%s hours</item>
+    </plurals>
 
     <!-- The one line under them -->
     <string name="ride_due">At your stop now</string>
@@ -147,9 +165,12 @@
     <string name="board_minutes">%s\u00A0min</string>
     <string name="board_yours">Yours</string>
     <string name="board_arrives">Arrives %s</string>
+    <!-- "Abbey Wood 12:14": when it gets to the stop you get off at. -->
+    <string name="board_there">%1$s %2$s</string>
     <string name="board_platform">platform %s</string>
     <string name="board_stop">stop %s</string>
-    <string name="board_scheduled">Scheduled %s</string>
+    <!-- Spoken for the struck-through time beside the one it has moved to. -->
+    <string name="board_was">was %s</string>
     <string name="board_offline">You\'re offline</string>
     <string name="board_not_answering">Transitous isn\'t answering right now</string>
     <string name="board_failed">Couldn\'t load departures</string>

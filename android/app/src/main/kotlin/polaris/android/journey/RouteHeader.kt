@@ -1,6 +1,7 @@
 package polaris.android.journey
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -12,12 +13,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import polaris.android.R
@@ -33,7 +37,9 @@ import polaris.engine.Journey
 import polaris.engine.JourneyQuery
 import polaris.engine.LiveTrip
 import polaris.engine.PlannedTrip
+import polaris.engine.Strip
 import polaris.engine.TripTimeline
+import polaris.engine.hasGone
 import java.time.Instant
 
 /** What a route's heading says, before it's put into words. */
@@ -43,13 +49,19 @@ internal data class RouteHeading(
     val journey: Journey,
     /** Go is following it already. */
     val isUnderWay: Boolean = false,
+    /** Go has to find another way: a ride on it has nothing you can catch. */
+    val needsAnother: Boolean = false,
+    /** Past what a later ride's departures cover: it's about then. */
+    val isGuess: Boolean = false,
 ) {
     sealed interface Kind {
         /** No service on a ride of it, for TfL's [reason]: nothing to follow, so no Go. */
         data class NotRunning(val reason: String) : Kind
-        /** Its first departure is off with nothing after it: no arrival is promised. */
+        /** A departure on it is off with nothing after it: no arrival is promised. */
         data class Cancelled(val at: Instant) : Kind
-        /** When to leave; [hasPassed] once it's too late, when Go finds the next one. */
+        /** Its departure at [at] [hasGone], or goes before you can be there, with nothing listed after it. */
+        data class Missed(val at: Instant, val hasGone: Boolean) : Kind
+        /** When to leave; [hasPassed] once it's too late, with no departure to name. */
         data class Leave(val leave: LeaveState, val hasPassed: Boolean) : Kind
         /** On the way: when you'll be there. */
         data object Arrive : Kind
@@ -60,7 +72,7 @@ internal data class RouteHeading(
     val isUrgent: Boolean get() = when (kind) {
         is Kind.NotRunning, is Kind.Cancelled -> true
         is Kind.Leave -> kind.leave.urgent && !kind.hasPassed
-        Kind.Arrive -> false
+        is Kind.Missed, Kind.Arrive -> false
     }
 
     companion object {
@@ -71,9 +83,13 @@ internal data class RouteHeading(
                 trip != null -> if (trip.isUpcoming) leave else Kind.Arrive
                 notRunning != null -> Kind.NotRunning(notRunning)
                 plan?.cancelled != null -> Kind.Cancelled(plan.cancelled!!.scheduled)
+                plan?.missed != null -> plan.missed!!.let { Kind.Missed(it.expected, it.hasGone(now)) }
                 else -> leave
             }
-            return RouteHeading(kind, timed, isUnderWay = trip != null)
+            return RouteHeading(
+                kind, timed, isUnderWay = trip != null,
+                needsAnother = trip == null && plan?.needsAnother == true, isGuess = trip == null && plan?.isGuess == true,
+            )
         }
     }
 }
@@ -83,6 +99,7 @@ internal data class RouteHeading(
 internal fun RouteHeading.title(now: Instant): String = when (kind) {
     is RouteHeading.Kind.NotRunning -> stringResource(R.string.journey_not_running)
     is RouteHeading.Kind.Cancelled -> stringResource(R.string.journey_time_cancelled, Clock.of(kind.at))
+    is RouteHeading.Kind.Missed -> stringResource(if (kind.hasGone) R.string.journey_has_gone else R.string.journey_too_late, Clock.of(kind.at))
     RouteHeading.Kind.Arrive -> stringResource(R.string.journey_arrive, Clock.of(journey.arrival))
     is RouteHeading.Kind.Leave -> when (kind.leave.kind) {
         LeaveKind.at -> dayInside(journey.departure, now)?.let { stringResource(R.string.journey_leave_day_at, it, Clock.of(journey.departure)) }
@@ -98,7 +115,8 @@ internal fun RouteHeading.title(now: Instant): String = when (kind) {
 @Composable
 internal fun RouteHeading.bar(now: Instant): String {
     val title = title(now)
-    return if (kind is RouteHeading.Kind.Leave && !kind.hasPassed) stringResource(R.string.journey_bar, title, Clock.of(journey.arrival)) else title
+    if (kind !is RouteHeading.Kind.Leave || needsAnother) return title
+    return stringResource(if (isGuess) R.string.journey_bar_about else R.string.journey_bar, title, Clock.of(journey.arrival))
 }
 
 /** The day inside a sentence ("tomorrow", "Thu"), null today: in Go's words. */
@@ -120,9 +138,9 @@ internal fun RouteHeader(heading: RouteHeading, now: Instant, onGo: () -> Unit, 
         Column(m.semantics(mergeDescendants = true) {}) {
             Text(
                 heading.title(now), style = MaterialTheme.typography.titleLarge.tabular, fontWeight = FontWeight.Bold,
-                color = if (heading.isUrgent) c.warning else if (kind is RouteHeading.Kind.Leave && kind.hasPassed) c.inkSoft else c.ink,
+                color = if (heading.isUrgent) c.warning else if (heading.needsAnother) c.inkSoft else c.ink,
             )
-            Text(facts(heading), style = MaterialTheme.typography.bodyMedium.tabular, color = c.inkSoft)
+            Facts(heading)
         }
     }
     val hint = stringResource(R.string.go_hint)
@@ -145,23 +163,63 @@ internal fun RouteHeader(heading: RouteHeading, now: Instant, onGo: () -> Unit, 
     }
 }
 
-/** "Arrive 08:47 · 27 min · £3.10", the arrival first in ink. For one that has gone, what Go does about it. */
+/**
+ * "Arrive 08:47 · 27 min · £3.10", the arrival first in ink, with the changes and the walking where
+ * the line has room for them. For one that can't be taken, what Go does about it.
+ */
 @Composable
-private fun facts(heading: RouteHeading) = buildAnnotatedString {
-    val journey = heading.journey
-    val rest = listOfNotNull(durationText(journey.duration), journey.fare).joinToString(SEPARATOR)
+private fun Facts(heading: RouteHeading) {
+    val c = polaris
+    val style = MaterialTheme.typography.bodyMedium.tabular
     val kind = heading.kind
-    when {
-        kind is RouteHeading.Kind.NotRunning -> append(kind.reason)
-        kind is RouteHeading.Kind.Cancelled || (kind is RouteHeading.Kind.Leave && kind.hasPassed) -> append(stringResource(R.string.journey_go_finds_next))
-        kind is RouteHeading.Kind.Arrive -> append(rest)
-        else -> {
-            withStyle(SpanStyle(color = polaris.ink, fontWeight = FontWeight.SemiBold)) { append(stringResource(R.string.journey_arrive, Clock.of(journey.arrival))) }
-            append(SEPARATOR)
-            append(rest)
+    val said = if (kind is RouteHeading.Kind.NotRunning) kind.reason else if (heading.needsAnother) stringResource(R.string.journey_go_finds_another) else null
+    if (said != null) return Text(said, style = style, color = c.inkSoft)
+    val journey = heading.journey
+    val (changes, walking) = headerCounts(journey)
+    val arrive = if (kind == RouteHeading.Kind.Arrive) null
+    else stringResource(if (heading.isGuess) R.string.journey_arrive_about else R.string.journey_arrive, Clock.of(journey.arrival))
+    val lines = headerFacts(
+        durationText(journey.duration), if (changes > 0) pluralStringResource(R.plurals.journey_changes, changes, changes) else null,
+        if (walking > 0) stringResource(R.string.journey_walk_minutes, walking) else null, journey.fare,
+    )
+    val measurer = rememberTextMeasurer()
+    fun width(text: AnnotatedString) = measurer.measure(text, style, maxLines = 1, softWrap = false).size.width
+    if (LocalDensity.current.fontScale >= STACKED) {
+        Column {
+            arrive?.let { Text(it, style = style, fontWeight = FontWeight.SemiBold, color = c.ink) }
+            BoxWithConstraints {
+                Text(filled(lines.first()) { width(AnnotatedString(it)) <= constraints.maxWidth }.joinToString("\n"), style = style, color = c.inkSoft)
+            }
+        }
+        return
+    }
+    val whole = lines.map { rest ->
+        buildAnnotatedString {
+            if (arrive != null) {
+                withStyle(SpanStyle(color = c.ink, fontWeight = FontWeight.SemiBold)) { append(arrive) }
+                append(SEPARATOR)
+            }
+            append(rest.joinToString(SEPARATOR))
         }
     }
+    BoxWithConstraints {
+        Text(whole.firstOrNull { width(it) <= constraints.maxWidth } ?: whole.last(), style = style, color = c.inkSoft)
+    }
 }
+
+/** [parts] on as few lines as they [fit], broken between parts, so no line starts or ends with a dot. */
+internal fun filled(parts: List<String>, fit: (String) -> Boolean): List<String> = parts.fold(emptyList()) { lines, part ->
+    val longer = lines.lastOrNull()?.let { it + SEPARATOR + part }
+    if (longer != null && fit(longer)) lines.dropLast(1) + longer else lines + part
+}
+
+/** After the arrival, the fullest first: the walking gives way before the changes, and both before anything is cut. */
+internal fun headerFacts(duration: String, changes: String?, walking: String?, fare: String?): List<List<String>> =
+    listOf(listOfNotNull(duration, changes, walking, fare), listOfNotNull(duration, changes, fare), listOfNotNull(duration, fare)).distinct()
+
+/** How many changes, and the minutes on foot in all; none for a walk all the way, which its own length says. */
+internal fun headerCounts(journey: Journey): Pair<Int, Int> =
+    journey.changes to if (journey.isWalkOnly || journey.walkingTime < 60) 0 else Strip.roundAway(journey.walkingTime / 60)
 
 /** What Share sends: the line you're taking, which may not be the one the plan had, and when you're there. */
 @Composable

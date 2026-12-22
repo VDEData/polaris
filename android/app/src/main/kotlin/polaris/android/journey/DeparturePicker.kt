@@ -32,23 +32,25 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import polaris.android.R
 import polaris.android.ui.Clock
 import polaris.android.ui.Dimens
-import polaris.android.ui.SEPARATOR
+import polaris.android.ui.PolarisColors
 import polaris.android.ui.Symbol
 import polaris.android.ui.polaris
 import polaris.android.ui.shortLineName
@@ -57,6 +59,7 @@ import polaris.engine.DepartureBoard
 import polaris.engine.DepartureChoices
 import polaris.engine.Leg
 import polaris.engine.StopName
+import polaris.engine.hasGone
 import java.time.Instant
 
 /** From here up the page stacks what it sets side by side: names over times, departures as rows. */
@@ -65,9 +68,57 @@ internal const val STACKED = 1.5f
 /** The least width a departure's time and what it means need at ordinary text, in dp. */
 private const val SEGMENT = 58f
 
+/** The way to them all, in dp at ordinary text: a door, not another time, so narrower than one. */
+private const val ALL = 48f
+
+/** One or two departures don't stretch across the page. */
+private const val WIDEST = 132f
+
 /** How many departures fit across [width] dp with their words whole, beside [more] dp for the way to them all. None are cut: fewer show instead. */
 internal fun pickerRoom(width: Float, fontScale: Float, more: Float): Int =
     ((width - more) / (SEGMENT * maxOf(1f, fontScale))).toInt().coerceIn(1, 6)
+
+/** How wide the control is, of [width] dp, with [count] departures in it. */
+internal fun pickerWidth(width: Float, count: Int, more: Float): Float = minOf(width, count * WIDEST + more)
+
+/** How tall it is, in dp: the same while its times are on the way, and whichever of them say their line. */
+internal fun pickerHeight(isShared: Boolean, fontScale: Float): Float = (if (isShared) 68f else 52f) * maxOf(1f, fontScale)
+
+/** How one departure on the control stands. */
+internal enum class ChoiceState { yours, open, tooSoon, off, gone }
+
+/** Yours is only the raised one while you can still take it: once it has gone, or is off, it isn't a choice any more. */
+internal fun DepartureChoices.Choice.state(now: Instant): ChoiceState = choiceState(departure, isYours, isTooSoon, now)
+
+/** How [departure] stands, on the control and on the full list alike. */
+internal fun choiceState(departure: Departure, isYours: Boolean, isTooSoon: Boolean, now: Instant): ChoiceState = when {
+    departure.isCancelled || departure.notRunning != null -> ChoiceState.off
+    departure.hasGone(now) -> ChoiceState.gone
+    isYours -> ChoiceState.yours
+    isTooSoon -> ChoiceState.tooSoon
+    else -> ChoiceState.open
+}
+
+/** One you'd have to run for is yours to run for. */
+internal val ChoiceState.canBeTaken: Boolean get() = this != ChoiceState.off && this != ChoiceState.gone
+
+/** On its way, by a live feed, and one you can be there for. */
+private fun DepartureChoices.Choice.isLive(state: ChoiceState) = departure.isRealtime && (state == ChoiceState.yours || state == ChoiceState.open)
+
+/** The time's colour: late in the warning one, [onChosen] where it stands on the raised tile. */
+internal fun PolarisColors.time(state: ChoiceState, isLate: Boolean, onChosen: Boolean = false): Color = when (state) {
+    ChoiceState.off -> warning
+    ChoiceState.yours -> if (!isLate) ink else if (onChosen) warningOnChosen else warning
+    ChoiceState.open -> if (isLate) warning else ink
+    ChoiceState.tooSoon, ChoiceState.gone -> inkFaint
+}
+
+/** What's said over and under the time. One you can't take is further back, and still dark enough to read. */
+internal fun PolarisColors.words(state: ChoiceState): Color = when (state) {
+    ChoiceState.yours -> ink
+    ChoiceState.open -> inkSoft
+    else -> inkFaint
+}
 
 /**
  * Earlier and later departures for one ride, as one control: yours is the chosen one, and a tap on
@@ -76,91 +127,122 @@ internal fun pickerRoom(width: Float, fontScale: Float, more: Float): Int =
  *
  * @param ready when you can be at the stop at the soonest.
  * @param differences what each would do to when you get there, in minutes.
+ * @param isShared more than one line serves the ride, so each time says whose it is, whichever are on show.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun DeparturePicker(
     board: DepartureBoard, ride: Leg, ready: Instant, now: Instant, differences: Map<String, Int>?,
-    onPick: (Departure) -> Unit, onAll: (() -> Unit)?, modifier: Modifier = Modifier,
+    onPick: (Departure) -> Unit, onAll: (() -> Unit)?, modifier: Modifier = Modifier, isShared: Boolean = false,
 ) {
     val fontScale = LocalDensity.current.fontScale
-    if (fontScale >= STACKED) return PickerRows(board, ride, ready, now, differences, onPick, onAll, modifier)
+    if (fontScale >= STACKED) return PickerRows(board, ride, ready, now, differences, onPick, onAll, modifier, isShared)
     val c = polaris
     val outline = MaterialTheme.colorScheme.outlineVariant
     val label = stringResource(R.string.picker_label)
+    val take = stringResource(R.string.picker_take)
     BoxWithConstraints(modifier.fillMaxWidth()) {
-        val room = pickerRoom(maxWidth.value, fontScale, if (onAll == null) 0f else Dimens.control.value)
-        val choices = DepartureChoices.make(board, ride, ready, now, differences, room).choices
-        val named = choices.names(ride)
+        val more = if (onAll == null) 0f else ALL * maxOf(1f, fontScale)
+        val choices = DepartureChoices.make(board, ride, ready, now, differences, pickerRoom(maxWidth.value, fontScale, more)).choices
+        val named = choices.names(ride, isShared)
+        val height = pickerHeight(named != null, fontScale).dp
+        if (choices.isEmpty()) return@BoxWithConstraints NoneLeft(Modifier.height(height), more.dp, board.at(ride), onAll)
         val cells = choices.size + if (onAll == null) 0 else 1
         val corners = MaterialTheme.shapes.medium
-        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().height(IntrinsicSize.Max).semantics { contentDescription = label }) {
+        SingleChoiceSegmentedButtonRow(
+            Modifier.width(pickerWidth(maxWidth.value, choices.size, more).dp).heightIn(min = height).height(IntrinsicSize.Max).semantics { contentDescription = label },
+        ) {
             choices.forEachIndexed { index, choice ->
-                val spoken = spokenChoice(choice, named?.let { choice.line ?: it })
+                val state = choice.state(now)
+                val line = named?.let { choice.line ?: it }
+                val spoken = spokenChoice(choice, state, line)
+                val pick = { onPick(choice.departure) }
                 SegmentedButton(
-                    selected = choice.isYours,
-                    onClick = { if (!choice.isYours) onPick(choice.departure) },
+                    selected = state == ChoiceState.yours,
+                    onClick = { if (!choice.isYours) pick() },
                     shape = SegmentedButtonDefaults.itemShape(index, cells, corners),
-                    modifier = Modifier.heightIn(min = Dimens.control).fillMaxHeight(),
-                    enabled = !choice.isOff,
+                    modifier = Modifier.heightIn(min = Dimens.control).fillMaxHeight()
+                        .then(if (state.canBeTaken && !choice.isYours) Modifier.semantics { onClick(label = take) { pick(); true } } else Modifier),
+                    enabled = state.canBeTaken,
                     colors = SegmentedButtonDefaults.colors(
-                        activeContainerColor = c.tint.copy(alpha = if (c.isNight) 0.3f else 0.14f), activeContentColor = c.ink, activeBorderColor = outline,
+                        activeContainerColor = c.chosen, activeContentColor = c.ink, activeBorderColor = outline,
                         inactiveContainerColor = Color.Transparent, inactiveContentColor = c.ink, inactiveBorderColor = outline,
                         disabledInactiveContainerColor = Color.Transparent, disabledInactiveContentColor = c.ink, disabledInactiveBorderColor = outline,
-                        disabledActiveContainerColor = c.tint.copy(alpha = 0.1f), disabledActiveContentColor = c.ink, disabledActiveBorderColor = outline,
                     ),
                     border = BorderStroke(1.dp, outline),
                     contentPadding = PaddingValues(horizontal = 2.dp, vertical = 6.dp),
                     icon = {},
-                    label = { Cell(choice, named?.let { choice.line ?: it }, Modifier.clearAndSetSemantics { contentDescription = spoken }) },
+                    label = { Cell(choice, state, line, Modifier.clearAndSetSemantics { contentDescription = spoken }) },
                 )
             }
-            if (onAll != null) {
-                val all = stringResource(R.string.strip_all, StopName.short(board.stopName.ifEmpty { ride.fromName }))
-                // A door, not another time: its own width, and a button to TalkBack.
-                Surface(
-                    onClick = onAll,
-                    modifier = Modifier.width(Dimens.control).fillMaxHeight().semantics { contentDescription = all; role = Role.Button },
-                    shape = SegmentedButtonDefaults.itemShape(cells - 1, cells, corners),
-                    color = Color.Transparent, border = BorderStroke(1.dp, outline),
-                ) {
-                    Box(contentAlignment = Alignment.Center) { Symbol(R.drawable.sym_more_horiz, null, Modifier.size(20.dp), tint = c.inkSoft) }
-                }
-            }
+            if (onAll != null) AllCell(board.at(ride), SegmentedButtonDefaults.itemShape(cells - 1, cells, corners), Modifier.width(more.dp).fillMaxHeight(), onAll)
         }
     }
 }
 
-/** The ride's own line, to be said of each departure where some are another line's; null where all are the same. */
-private fun List<DepartureChoices.Choice>.names(ride: Leg): String? = if (any { it.line != null }) ride.line.orEmpty() else null
+/** The stop a ride leaves from, as its board names it. */
+private fun DepartureBoard.at(ride: Leg): String = StopName.short(stopName.ifEmpty { ride.fromName })
+
+/** The last cell: every departure from the stop called [at]. */
+@Composable
+private fun AllCell(at: String, shape: Shape, modifier: Modifier, onAll: () -> Unit) {
+    val c = polaris
+    val all = stringResource(R.string.strip_all, at)
+    Surface(
+        onClick = onAll, modifier = modifier.semantics { contentDescription = all; role = Role.Button },
+        shape = shape, color = Color.Transparent, border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Row(Modifier.clearAndSetSemantics {}, horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+            Text(stringResource(R.string.picker_all_short), style = MaterialTheme.typography.labelLarge, color = c.inkSoft, maxLines = 1, softWrap = false)
+            Symbol(R.drawable.sym_chevron_right, null, Modifier.size(16.dp), tint = c.inkSoft)
+        }
+    }
+}
+
+/** With nothing left to choose the control says so, and still opens the full list. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun NoneLeft(modifier: Modifier, more: Dp, at: String, onAll: (() -> Unit)?) {
+    val corners = MaterialTheme.shapes.medium
+    val cells = if (onAll == null) 1 else 2
+    // The two edges between the cells are one line, as they are between the times.
+    Row(modifier, horizontalArrangement = Arrangement.spacedBy((-1).dp)) {
+        Surface(
+            Modifier.weight(1f, fill = false).fillMaxHeight(), shape = SegmentedButtonDefaults.itemShape(0, cells, corners),
+            color = Color.Transparent, border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        ) {
+            Box(Modifier.padding(horizontal = 14.dp), contentAlignment = Alignment.Center) {
+                Text(stringResource(R.string.picker_none_left), style = MaterialTheme.typography.bodyMedium, color = polaris.inkSoft)
+            }
+        }
+        if (onAll != null) AllCell(at, SegmentedButtonDefaults.itemShape(1, cells, corners), Modifier.width(more).fillMaxHeight(), onAll)
+    }
+}
+
+/** The ride's own line, to be said of each departure where more than one line's would do ([isShared]) or are on show; null where all are the same. */
+private fun List<DepartureChoices.Choice>.names(ride: Leg, isShared: Boolean): String? = if (isNotEmpty() && (isShared || any { it.line != null })) ride.line.orEmpty() else null
 
 /** One departure: its [line] where the ride has more than one, its time, and what it means for you. */
 @Composable
-private fun Cell(choice: DepartureChoices.Choice, line: String?, modifier: Modifier) {
-    val c = polaris
-    val departure = choice.departure
-    Column(
-        modifier.alpha(if (choice.isTooSoon || choice.isOff) 0.5f else 1f),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
+private fun Cell(choice: DepartureChoices.Choice, state: ChoiceState, line: String?, modifier: Modifier) {
+    val isYours = state == ChoiceState.yours
+    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
         if (line != null) Text(
             shortLineName(line), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold,
-            color = if (choice.isYours) c.ink else c.inkSoft, textAlign = TextAlign.Center, maxLines = 1,
+            color = polaris.words(state), textAlign = TextAlign.Center, maxLines = 1,
         )
         Box {
             Text(
-                Clock.of(departure.expected), style = MaterialTheme.typography.labelLarge.tabular,
-                fontWeight = if (choice.isYours) FontWeight.Bold else FontWeight.Medium,
-                color = if (choice.isOff || departure.isLate) c.warning else c.ink,
-                textDecoration = if (choice.isOff) TextDecoration.LineThrough else null, maxLines = 1, softWrap = false,
+                Clock.of(choice.departure.expected), style = MaterialTheme.typography.labelLarge.tabular,
+                fontWeight = if (isYours) FontWeight.Bold else if (state == ChoiceState.open) FontWeight.Medium else FontWeight.Normal,
+                color = polaris.time(state, choice.departure.isLate, onChosen = true), textDecoration = if (state == ChoiceState.off) TextDecoration.LineThrough else null, maxLines = 1, softWrap = false,
             )
             // On the time it's true of, and hung off it so the times stay in line.
-            if (departure.isRealtime && !choice.isOff && !choice.isTooSoon) Box(Modifier.align(Alignment.TopEnd).offset(x = 7.dp, y = 2.dp).size(5.dp).background(c.live, androidx.compose.foundation.shape.CircleShape))
+            if (choice.isLive(state)) Box(Modifier.align(Alignment.TopEnd).offset(x = 7.dp, y = 2.dp).size(5.dp).background(polaris.live, androidx.compose.foundation.shape.CircleShape))
         }
         Text(
-            captionText(choice.caption), style = MaterialTheme.typography.labelSmall.tabular,
-            fontWeight = if (choice.isYours) FontWeight.SemiBold else FontWeight.Medium,
-            color = if (choice.isYours) c.ink else c.inkSoft, textAlign = TextAlign.Center,
+            choiceText(choice, state), style = MaterialTheme.typography.labelSmall.tabular,
+            fontWeight = if (isYours) FontWeight.SemiBold else FontWeight.Medium, color = polaris.words(state), textAlign = TextAlign.Center,
         )
     }
 }
@@ -169,45 +251,53 @@ private fun Cell(choice: DepartureChoices.Choice, line: String?, modifier: Modif
 @Composable
 private fun PickerRows(
     board: DepartureBoard, ride: Leg, ready: Instant, now: Instant, differences: Map<String, Int>?,
-    onPick: (Departure) -> Unit, onAll: (() -> Unit)?, modifier: Modifier,
+    onPick: (Departure) -> Unit, onAll: (() -> Unit)?, modifier: Modifier, isShared: Boolean,
 ) {
     val c = polaris
     val choices = DepartureChoices.make(board, ride, ready, now, differences, room = 4).choices
-    val named = choices.names(ride)
+    val named = choices.names(ride, isShared)
+    val take = stringResource(R.string.picker_take)
     Column(modifier.fillMaxWidth().selectableGroup()) {
         choices.forEach { choice ->
             val line = named?.let { choice.line ?: it }
-            val spoken = spokenChoice(choice, line)
+            val state = choice.state(now)
+            val spoken = spokenChoice(choice, state, line)
             HorizontalDivider(color = c.hairline)
             Row(
                 Modifier.fillMaxWidth()
-                    .selectable(choice.isYours, enabled = !choice.isOff, role = Role.RadioButton) { if (!choice.isYours) onPick(choice.departure) }
+                    .selectable(state == ChoiceState.yours, enabled = state.canBeTaken, role = Role.RadioButton) { if (!choice.isYours) onPick(choice.departure) }
+                    .then(if (state.canBeTaken && !choice.isYours) Modifier.semantics { onClick(label = take) { onPick(choice.departure); true } } else Modifier)
                     .heightIn(min = Dimens.control).padding(vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Column(Modifier.weight(1f).alpha(if (choice.isTooSoon || choice.isOff) 0.5f else 1f).clearAndSetSemantics { contentDescription = spoken }) {
-                    Text(
-                        listOfNotNull(Clock.of(choice.departure.expected), line?.let(::shortLineName)).joinToString(SEPARATOR),
-                        style = MaterialTheme.typography.bodyLarge.tabular, fontWeight = if (choice.isYours) FontWeight.Bold else FontWeight.Medium,
-                        color = if (choice.isOff || choice.departure.isLate) c.warning else c.ink,
-                        textDecoration = if (choice.isOff) TextDecoration.LineThrough else null,
-                    )
+                Column(Modifier.weight(1f).clearAndSetSemantics { contentDescription = spoken }) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (choice.departure.isRealtime && !choice.isOff && !choice.isTooSoon) LiveDot()
-                        Text(captionText(choice.caption), style = MaterialTheme.typography.bodyMedium, color = c.inkSoft)
+                        Text(
+                            Clock.of(choice.departure.expected), style = MaterialTheme.typography.bodyLarge.tabular, fontWeight = if (state == ChoiceState.yours) FontWeight.Bold else FontWeight.Medium,
+                            color = c.time(state, choice.departure.isLate), textDecoration = if (state == ChoiceState.off) TextDecoration.LineThrough else null,
+                        )
+                        if (choice.isLive(state)) LiveDot()
                     }
+                    Text(
+                        listOfNotNull(line?.let(::shortLineName)?.ifEmpty { null }, choiceText(choice, state)).joinToString(", "),
+                        style = MaterialTheme.typography.bodyMedium, color = c.words(if (state == ChoiceState.yours) ChoiceState.open else state),
+                    )
                 }
-                if (choice.isYours) Symbol(R.drawable.go_check, null, Modifier.size(24.dp), tint = c.tint)
+                if (state == ChoiceState.yours) Symbol(R.drawable.go_check, null, Modifier.size(24.dp), tint = c.tint)
             }
         }
         HorizontalDivider(color = c.hairline)
+        if (choices.isEmpty()) {
+            Text(stringResource(R.string.picker_none_left), Modifier.padding(vertical = 12.dp), style = MaterialTheme.typography.bodyLarge, color = c.inkSoft)
+            HorizontalDivider(color = c.hairline)
+        }
         if (onAll != null) {
             Row(
                 Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onAll).heightIn(min = Dimens.control).padding(vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(stringResource(R.string.picker_all), Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, color = c.ink)
-                Symbol(R.drawable.sym_chevron_right, null, Modifier.size(24.dp), tint = c.inkFaint)
+                Text(stringResource(R.string.picker_all), Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, color = c.tint)
+                Symbol(R.drawable.sym_chevron_right, null, Modifier.size(24.dp), tint = c.tint)
             }
             HorizontalDivider(color = c.hairline)
         }
@@ -216,11 +306,12 @@ private fun PickerRows(
 
 /** The room the control will take, so nothing below it jumps when the times are in. */
 @Composable
-internal fun PickerPlaceholder(modifier: Modifier = Modifier) {
+internal fun PickerPlaceholder(modifier: Modifier = Modifier, isShared: Boolean = false) {
     val c = polaris
+    val height = pickerHeight(isShared, LocalDensity.current.fontScale)
     val words = stringResource(R.string.strip_checking)
     Box(
-        modifier.fillMaxWidth().height(52.dp).background(c.ink.copy(alpha = 0.05f), MaterialTheme.shapes.medium).clearAndSetSemantics { contentDescription = words },
+        modifier.fillMaxWidth().height(height.dp).background(c.ink.copy(alpha = 0.05f), MaterialTheme.shapes.medium).clearAndSetSemantics { contentDescription = words },
         contentAlignment = Alignment.Center,
     ) { CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = c.inkFaint) }
 }
