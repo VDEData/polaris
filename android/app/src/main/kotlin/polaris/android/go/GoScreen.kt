@@ -414,12 +414,13 @@ private fun StepAnnouncement(trip: LiveTrip, words: GoWords, now: Instant) {
 private fun Header(trip: LiveTrip, words: GoWords, openSettings: () -> Unit, end: () -> Unit) {
     val c = polaris
     val endHint = stringResource(R.string.go_end_hint)
+    val large = LocalDensity.current.fontScale >= 1.5f
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         Column(Modifier.weight(1f)) {
             Text(words.arrive(trip), Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall, color = c.ink, maxLines = 2)
-            Text(words.headerDetail(trip), style = MaterialTheme.typography.bodyMedium, color = c.inkSoft, maxLines = 3, overflow = TextOverflow.Ellipsis)
+            Text(words.headerDetail(trip), style = MaterialTheme.typography.bodyMedium, color = c.inkSoft, maxLines = if (large) Int.MAX_VALUE else 3, overflow = TextOverflow.Ellipsis)
         }
-        val gear = if (LocalDensity.current.fontScale >= 1.5f) 30.dp else 24.dp
+        val gear = if (large) 30.dp else 24.dp
         IconButton(onClick = openSettings, modifier = Modifier.size(48.dp)) { Symbol(R.drawable.sym_settings, stringResource(R.string.settings_title), Modifier.size(gear), tint = c.inkSoft) }
         // Once there it only puts the trip away. Before that an outline, not a wash: the warning
         // colour needs the plain page behind it to stay readable.
