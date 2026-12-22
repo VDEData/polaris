@@ -212,6 +212,7 @@ struct MapCanvas: View {
                 await buses.runStop(busStopWatch, appKey: settings.tflKey)
             }
         }
+        .background { YourBusCamera(render: buses.render, scene: scene) }
         // Stood half-open on a table, the map has only the upright half: centre you in it again.
         .onChange(of: router.inTablePose) {
             if let trip = router.trip { updateCamera(for: trip) }
@@ -591,6 +592,20 @@ struct EstimatedDot: View {
             .frame(width: 22, height: 22)
             .allowsHitTesting(false)
             .accessibilityLabel("Your ride, about here by the clock")
+    }
+}
+
+/// Brings your bus into view on a route's page when the map first knows where it is, and when you
+/// pick another. Draws nothing: the buses move all the time, which the map's own body needn't know.
+struct YourBusCamera: View {
+    var render: BusRenderState
+    var scene: MapScene
+
+    var body: some View {
+        let bus = scene.isJourney ? render.buses.first { $0.id == scene.yourBus } : nil
+        Color.clear
+            .onChange(of: bus?.id, initial: true) { if let bus { scene.takeIn(bus: bus.coordinate) } }
+            .accessibilityHidden(true)
     }
 }
 

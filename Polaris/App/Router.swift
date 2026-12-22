@@ -394,6 +394,15 @@ final class MapScene {
         if yourBus != yours { yourBus = yours }
     }
 
+    /// Your bus is on the map: a route's page widens to take it in, unless you've moved the map or
+    /// the bus is so far off that your own route would shrink to fit it.
+    func takeIn(bus: Coordinate) {
+        guard isJourney, busStopWatch == nil, !movedByYou, let routeFrame, lastFrame?.coordinates.first == routeFrame.first else { return }
+        let (route, both) = (Self.rect(routeFrame), Self.rect(routeFrame + [bus]))
+        guard max(both.width, both.height) <= max(route.width, route.height) * 1.6 else { return }
+        frame(routeFrame + [bus])
+    }
+
     /// A ride's boarding stop, with its buses coming in. Which buses is up to the page (`watch`).
     func showBoarding(_ leg: Leg) {
         busStopWatch = nil
@@ -557,11 +566,15 @@ final class MapScene {
         if Date.now.timeIntervalSince(shapeChangedAt) > 1.5 { movedByYou = true }
     }
 
-    private func applyFrame() {
-        guard let (coordinates, margin) = lastFrame else { return }
-        let rect = coordinates.reduce(MKMapRect.null) { rect, c in
+    private static func rect(_ coordinates: [Coordinate]) -> MKMapRect {
+        coordinates.reduce(MKMapRect.null) { rect, c in
             rect.union(MKMapRect(origin: MKMapPoint(c.clLocation), size: MKMapSize(width: 1, height: 1)))
         }
+    }
+
+    private func applyFrame() {
+        guard let (coordinates, margin) = lastFrame else { return }
+        let rect = Self.rect(coordinates)
         // A margin round the route, and a floor so a short walk isn't street-level. Setting
         // the same position again does nothing, so a reframe changes it by a hair.
         frameNudge.toggle()
