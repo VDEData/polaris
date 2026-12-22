@@ -13,15 +13,16 @@ import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * The page's cards as they stand at one moment: each leads with its next departure that can still
- * be caught. Nothing here searches.
+ * The page's cards as they stand at one moment: each by its live bus while TfL is following one, or
+ * else with its next departure that can still be caught. Nothing here searches.
  */
 data class RouteCards(val top: List<Card>, val more: List<Card>) {
     /**
      * [option] is what the card shows now. [id] stays the ranked route's own, so the star, the pick
-     * and the list keep hold of the card when its next departure takes over.
+     * and the list keep hold of the card when its next departure takes over. [planned] is the route
+     * as it was found, for its page to work from the same way.
      */
-    data class Card(val id: String, val option: RouteOption)
+    data class Card(val id: String, val option: RouteOption, val planned: Journey = option.journey)
 
     /** The gold star: the first of the top routes. */
     val best: Card? get() = top.firstOrNull()
@@ -30,9 +31,24 @@ data class RouteCards(val top: List<Card>, val more: List<Card>) {
     fun shown(selectedId: String?): Card? = (top + more).firstOrNull { it.id == selectedId } ?: best
 
     companion object {
-        fun at(now: Instant, ranked: JourneyRanker.Ranked, journeys: List<Journey>): RouteCards {
-            val card = { option: RouteOption -> Card(option.id, StaleResults.leading(option, journeys, now)) }
-            return RouteCards(ranked.top.map(card), ranked.more.map(card))
+        /** [live] is a route by TfL's buses (`TripPlanner.live`), or null where its own times stand. */
+        fun at(now: Instant, ranked: JourneyRanker.Ranked, journeys: List<Journey>, live: (Journey) -> Journey? = { null }): RouteCards {
+            fun card(option: RouteOption): Card {
+                live(option.journey)?.let { return Card(option.id, StaleResults.moved(option, it), option.journey) }
+                val leading = StaleResults.leading(option, journeys, now)
+                val moved = if (leading.journey.id == option.journey.id) null else live(leading.journey)
+                return Card(option.id, if (moved == null) leading else StaleResults.moved(leading, moved), leading.journey)
+            }
+            return RouteCards(ranked.top.map(::card), ranked.more.map(::card))
+        }
+
+        /**
+         * A card's "+N min" against [reference] (the soonest there, or arriving by a time the last to
+         * leave), between the clock times the cards show. Live times have seconds, which nobody sees.
+         */
+        fun minutesBehind(journey: Journey, reference: Instant, arriveBy: Boolean): Int {
+            fun minute(time: Instant) = Math.floorDiv(time.epochSecond, 60L)
+            return (if (arriveBy) minute(reference) - minute(journey.departure) else minute(journey.arrival) - minute(reference)).toInt()
         }
     }
 }

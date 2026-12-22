@@ -63,7 +63,9 @@ import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.pluralStringResource
@@ -153,7 +155,23 @@ fun ResultsScreen(
             value = graph.clock()
         }
     }
-    val cards = remember(ui.ranked, ui.journeys, now) { RouteCards.at(now, ui.ranked, ui.journeys) }
+    // By the same bus as each route's own page, so nothing changes when it opens.
+    val planner = graph.planner
+    val picked by planner.state.collectAsStateWithLifecycle()
+    val boards by graph.departures.version.collectAsStateWithLifecycle()
+    val buses by planner.rides.version.collectAsStateWithLifecycle()
+    val leaving = (ui.resolved ?: ui.query).time
+    val cards = remember(ui.ranked, ui.journeys, leaving, now, picked, boards, buses) {
+        val at = graph.clock()
+        RouteCards.at(at, ui.ranked, ui.journeys) { planner.live(it, leaving, at) }
+    }
+    // The first buses of the routes at the top, once they've settled, while the list is in front.
+    val lifecycle = LocalLifecycleOwner.current
+    val leads = ui.ranked.top.map { it.journey }
+    LaunchedEffect(leads.map { it.id }, ui.isSearching, lifecycle) {
+        if (leads.isEmpty() || ui.isSearching) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) { planner.followFirstBuses(leads) { graph.settings.tflKey } }
+    }
 
     // The map: every listed route framed, the shown one in colour, the others faint.
     val content = remember(cards, ui.selectedId, night, ui.query) { sceneFor(ui, cards, night) }
@@ -242,7 +260,7 @@ private fun LazyListScope.routeCards(ui: ResultsViewModel.Ui, cards: RouteCards,
     val shown = cards.shown(ui.selectedId)?.id
     val open: (RouteCards.Card) -> Unit = { card ->
         model.open(card)
-        onOpen(card.option.id)
+        onOpen(card.planned.id)
     }
     items(cards.top, key = { it.id }) { card ->
         val isBest = card.id == cards.best?.id
@@ -710,7 +728,7 @@ fun RouteCard(option: RouteOption, isBest: Boolean, isShown: Boolean, reference:
     val c = polaris
     val j = option.journey
     val delta = reference?.let {
-        val minutes = (((if (arriveBy) it.epochSecond - j.departure.epochSecond else j.arrival.epochSecond - it.epochSecond)) / 60.0).roundToInt()
+        val minutes = RouteCards.minutesBehind(j, it, arriveBy)
         if (minutes > 0) (if (arriveBy) stringResource(R.string.route_leave_earlier, minutes) else stringResource(R.string.route_later, minutes)) else null
     }
     val platformWords = j.transitLegs.firstOrNull()?.let { ride -> ride.platform?.let { standingText(ride, it) } }

@@ -91,12 +91,12 @@ internal fun DeparturePicker(
     BoxWithConstraints(modifier.fillMaxWidth()) {
         val room = pickerRoom(maxWidth.value, fontScale, if (onAll == null) 0f else Dimens.control.value)
         val choices = DepartureChoices.make(board, ride, ready, now, differences, room).choices
-        val named = choices.any { it.line != null }
+        val named = choices.names(ride)
         val cells = choices.size + if (onAll == null) 0 else 1
         val corners = MaterialTheme.shapes.medium
         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().height(IntrinsicSize.Max).semantics { contentDescription = label }) {
             choices.forEachIndexed { index, choice ->
-                val spoken = spokenChoice(choice)
+                val spoken = spokenChoice(choice, named?.let { choice.line ?: it })
                 SegmentedButton(
                     selected = choice.isYours,
                     onClick = { if (!choice.isYours) onPick(choice.departure) },
@@ -112,7 +112,7 @@ internal fun DeparturePicker(
                     border = BorderStroke(1.dp, outline),
                     contentPadding = PaddingValues(horizontal = 2.dp, vertical = 6.dp),
                     icon = {},
-                    label = { Cell(choice, ride.takeIf { named }, Modifier.clearAndSetSemantics { contentDescription = spoken }) },
+                    label = { Cell(choice, named?.let { choice.line ?: it }, Modifier.clearAndSetSemantics { contentDescription = spoken }) },
                 )
             }
             if (onAll != null) {
@@ -131,17 +131,20 @@ internal fun DeparturePicker(
     }
 }
 
-/** One departure: its line where the ride has more than one ([lineOf]), its time, and what it means for you. */
+/** The ride's own line, to be said of each departure where some are another line's; null where all are the same. */
+private fun List<DepartureChoices.Choice>.names(ride: Leg): String? = if (any { it.line != null }) ride.line.orEmpty() else null
+
+/** One departure: its [line] where the ride has more than one, its time, and what it means for you. */
 @Composable
-private fun Cell(choice: DepartureChoices.Choice, lineOf: Leg?, modifier: Modifier) {
+private fun Cell(choice: DepartureChoices.Choice, line: String?, modifier: Modifier) {
     val c = polaris
     val departure = choice.departure
     Column(
         modifier.alpha(if (choice.isTooSoon || choice.isOff) 0.5f else 1f),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        if (lineOf != null) Text(
-            shortLineName(choice.line ?: lineOf.line.orEmpty()), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold,
+        if (line != null) Text(
+            shortLineName(line), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold,
             color = if (choice.isYours) c.ink else c.inkSoft, textAlign = TextAlign.Center, maxLines = 1,
         )
         Box {
@@ -170,9 +173,11 @@ private fun PickerRows(
 ) {
     val c = polaris
     val choices = DepartureChoices.make(board, ride, ready, now, differences, room = 4).choices
+    val named = choices.names(ride)
     Column(modifier.fillMaxWidth().selectableGroup()) {
         choices.forEach { choice ->
-            val spoken = spokenChoice(choice)
+            val line = named?.let { choice.line ?: it }
+            val spoken = spokenChoice(choice, line)
             HorizontalDivider(color = c.hairline)
             Row(
                 Modifier.fillMaxWidth()
@@ -182,7 +187,7 @@ private fun PickerRows(
             ) {
                 Column(Modifier.weight(1f).alpha(if (choice.isTooSoon || choice.isOff) 0.5f else 1f).clearAndSetSemantics { contentDescription = spoken }) {
                     Text(
-                        listOfNotNull(choice.line?.let(::shortLineName), Clock.of(choice.departure.expected)).joinToString(SEPARATOR),
+                        listOfNotNull(Clock.of(choice.departure.expected), line?.let(::shortLineName)).joinToString(SEPARATOR),
                         style = MaterialTheme.typography.bodyLarge.tabular, fontWeight = if (choice.isYours) FontWeight.Bold else FontWeight.Medium,
                         color = if (choice.isOff || choice.departure.isLate) c.warning else c.ink,
                         textDecoration = if (choice.isOff) TextDecoration.LineThrough else null,

@@ -50,6 +50,7 @@ import polaris.android.shell.Rest
 import polaris.android.shell.SceneEffect
 import polaris.android.shell.SheetPage
 import polaris.android.shell.factory
+import polaris.android.shell.framedAgainKey
 import polaris.android.ui.Dimens
 import polaris.android.ui.QuietButton
 import polaris.android.ui.Symbol
@@ -148,9 +149,7 @@ fun JourneyScreen(
     val busWatch = busRide?.let(planner::watch)
     val yours = busRide?.let { if (following != null) following.board(it)?.planned else plan?.service(it) }?.let { BusSnapshot.vehicle(it.id) }
     val atStop = dockedLeg?.takeIf { docks }
-    // Folded, unfolded or turned, the sheet covers another part of the map: the route is framed again
-    // in what's left, or it would be behind the sheet or off the edge.
-    val window = androidx.compose.ui.platform.LocalConfiguration.current.let { "${it.screenWidthDp}x${it.screenHeightDp}" }
+    val window = framedAgainKey()
     val content = remember(journey, query, night, focused, busWatch, yours, atStop, window) {
         journey?.let { j ->
             val drawing = JourneyMap.drawing(j, night, query?.origin?.takeUnless { it.isCurrentLocation }?.coordinate, query?.destination?.takeUnless { it.isCurrentLocation }?.coordinate)

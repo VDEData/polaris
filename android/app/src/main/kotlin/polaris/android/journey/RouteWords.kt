@@ -35,9 +35,9 @@ internal fun captionText(caption: DepartureChoices.Caption): String = when (capt
     is DepartureChoices.Caption.Change -> signedText(caption.minutes)
 }
 
-/** The same departure for TalkBack: "08:47, 476, gets you there 3 min later, live". */
+/** The same departure for TalkBack, with its [line] where the ride has more than one: "08:47, 476, gets you there 3 min later, live". */
 @Composable
-internal fun spokenChoice(choice: DepartureChoices.Choice): String {
+internal fun spokenChoice(choice: DepartureChoices.Choice, line: String?): String {
     val caption = choice.caption
     val means = when (caption) {
         DepartureChoices.Caption.TooSoon -> stringResource(R.string.picker_spoken_too_soon)
@@ -49,7 +49,7 @@ internal fun spokenChoice(choice: DepartureChoices.Choice): String {
         else -> captionText(caption)
     }
     val live = if (choice.departure.isRealtime && !choice.isOff) stringResource(R.string.picker_spoken_live) else null
-    return listOfNotNull(Clock.of(choice.departure.expected), choice.line, means, live).joinToString(", ")
+    return listOfNotNull(Clock.of(choice.departure.expected), line?.ifEmpty { null }, means, live).joinToString(", ")
 }
 
 /** The one line under a ride's departures. */

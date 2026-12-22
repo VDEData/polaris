@@ -72,6 +72,7 @@ import polaris.android.shell.LocalSheet
 import polaris.android.shell.MapScene
 import polaris.android.shell.SceneEffect
 import polaris.android.shell.SheetPage
+import polaris.android.shell.framedAgainKey
 import polaris.android.ui.FractalStar
 import polaris.android.ui.HalfDialog
 import polaris.android.ui.LegStrip
@@ -310,10 +311,7 @@ private fun GoMap(
         if (points.isEmpty()) drawing.bounds else JourneyMap.Bounds(points.minOf { it.latitude }, points.minOf { it.longitude }, points.maxOf { it.latitude }, points.maxOf { it.longitude })
     }
     val busWatch = remember(busRide, otherBuses) { busRide?.let { BusWatch.fromLeg(it, isGoMode = true, extraLines = otherBuses) } }
-    // Go frames the step again whenever the screen is made anew (a fold, a turn, a change of
-    // language or text size), where other pages keep their camera: the person is following the trip.
-    val instance = remember { java.util.UUID.randomUUID().toString() }
-    val window = androidx.compose.ui.platform.LocalConfiguration.current.let { "${it.screenWidthDp}x${it.screenHeightDp}:$instance" }
+    val window = framedAgainKey()
     SceneEffect(
         key,
         MapScene.Content(

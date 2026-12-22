@@ -36,6 +36,10 @@ object StaleResults {
         )
     }
 
+    /** The same card with its route at its live times. */
+    fun moved(option: RouteOption, live: Journey): RouteOption =
+        option.copy(journey = live, otherDepartures = option.otherDepartures.filter { it > live.departure })
+
     /** A card's own journey, then the later ones folded into it, in the order they leave. */
     fun folded(option: RouteOption, journeys: List<Journey>): List<Journey> {
         val signatures = option.foldedSignatures + option.journey.routeSignature

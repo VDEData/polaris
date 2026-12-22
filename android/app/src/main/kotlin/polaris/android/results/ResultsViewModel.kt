@@ -202,12 +202,12 @@ class ResultsViewModel(
     }
 
     /**
-     * Picks a card, and keeps its journey as the card shows it, for the page that opens from it
-     * (the same buses, and the departure it leads with now). No request.
+     * Picks a card, and keeps the route it leads with now, as planned, for the page that opens from
+     * it: the page times it by the same live bus. No request.
      */
     fun open(card: RouteCards.Card) {
         select(card.id)
-        val journey = card.option.journey
+        val journey = card.planned
         if (_ui.value.journeys.none { it == journey }) {
             opened[journey.id] = journey
             archive(foundAt ?: _ui.value.restoredFrom ?: now())

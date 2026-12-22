@@ -115,6 +115,17 @@ fun SceneEffect(key: NavKey, content: MapScene.Content) {
     DisposableEffect(key) { onDispose { scene.clear(key) } }
 }
 
+/**
+ * A route's page and Go frame the map again whenever the screen is made anew (a fold, a turn, a
+ * change of language, text size or appearance), where other pages keep their camera: the sheet then
+ * covers another part of the map, and the route would be behind it or off the edge.
+ */
+@Composable
+fun framedAgainKey(): String {
+    val instance = androidx.compose.runtime.remember { java.util.UUID.randomUUID().toString() }
+    return androidx.compose.ui.platform.LocalConfiguration.current.let { "${it.screenWidthDp}x${it.screenHeightDp}:$instance" }
+}
+
 /** Measures a page's low-rest bar for the sheet without drawing it or showing it to TalkBack. */
 @Composable
 fun MeasuredBar(onHeight: (Int) -> Unit, content: @Composable () -> Unit) {

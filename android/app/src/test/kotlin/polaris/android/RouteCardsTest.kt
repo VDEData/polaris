@@ -22,6 +22,7 @@ import polaris.engine.HttpRequest
 import polaris.engine.HttpResponse
 import polaris.engine.HttpTransport
 import polaris.engine.InMemoryKeyValueStore
+import polaris.engine.Journey
 import polaris.engine.JourneyQuery
 import polaris.engine.NetworkStatusCache
 import polaris.engine.Place
@@ -124,6 +125,50 @@ class RouteCardsTest {
         assertEquals(card.id, again.cards("08:08").shown(again.ui.value.selectedId)?.id)
         assertTrue(again.isOld(again.ui.value))
         assertEquals(sent, rig.transport.sent)
+    }
+
+    /** [journey] running [minutes] later, as TfL's buses would have it. */
+    private fun late(journey: Journey, minutes: Long, seconds: Long = 0): Journey = journey.copy(
+        legs = journey.legs.map { it.copy(departure = it.departure.plusSeconds(minutes * 60 + seconds), arrival = it.arrival.plusSeconds(minutes * 60 + seconds)) },
+        departure = journey.departure.plusSeconds(minutes * 60 + seconds), arrival = journey.arrival.plusSeconds(minutes * 60 + seconds),
+    )
+
+    /** A card shows its live bus's times and opens the route as it was found, which its page times the same way. */
+    @Test fun aCardGoesByItsLiveBusAndOpensTheRouteAsPlanned() = runTest(dispatcher) {
+        val rig = Rig()
+        val page = results(rig)
+        val found = page.ui.value.ranked.top.single().journey
+        val at = Instant.parse("2026-12-16T08:00:00Z")
+        fun cards(live: (Journey) -> Journey?) = RouteCards.at(at, page.ui.value.ranked, page.ui.value.journeys, live)
+        assertEquals(found, cards { null }.top.single().option.journey, "nothing live: the search's own times")
+
+        val card = cards { late(it, 3) }.top.single()
+        assertEquals(found.departure.plusSeconds(180) to found.arrival.plusSeconds(180), card.option.journey.departure to card.option.journey.arrival)
+        assertEquals(listOf(Instant.parse("2026-12-16T08:12:00Z")), card.option.otherDepartures)
+        assertTrue(cards { late(it, 9) }.top.single().option.otherDepartures.isEmpty(), "one it would leave after isn't another way to go")
+        assertEquals(found, card.planned)
+        page.open(card)
+        advanceUntilIdle()
+        assertEquals(found, assertNotNull(rig.archive.load("page")).journeys.first { it.id == card.planned.id })
+    }
+
+    /** Its own bus gone, the card's next is timed by its live bus too. */
+    @Test fun theNextBusOnACardIsLiveToo() = runTest(dispatcher) {
+        val page = results(Rig())
+        val own = page.ui.value.ranked.top.single().journey.id
+        val card = RouteCards.at(Instant.parse("2026-12-16T08:08:00Z"), page.ui.value.ranked, page.ui.value.journeys) { if (it.id == own) null else late(it, 2) }.top.single()
+        assertEquals("380", card.planned.transitLegs[0].line)
+        assertEquals(Instant.parse("2026-12-16T08:12:00Z"), card.planned.departure)
+        assertEquals(Instant.parse("2026-12-16T08:14:00Z"), card.option.journey.departure)
+        assertEquals(own, card.id)
+    }
+
+    /** "+N min" is the difference between the times on the cards, not between the seconds under them. */
+    @Test fun aCardsDifferenceIsBetweenTheTimesShown() = runTest(dispatcher) {
+        val journey = results(Rig()).ui.value.ranked.top.single().journey
+        assertEquals(0, RouteCards.minutesBehind(late(journey, 0, seconds = 50), journey.arrival, arriveBy = false), "08:18 and 08:18")
+        assertEquals(1, RouteCards.minutesBehind(late(journey, 1), journey.arrival.plusSeconds(50), arriveBy = false), "08:19 and 08:18")
+        assertEquals(3, RouteCards.minutesBehind(journey, journey.departure.plusSeconds(180), arriveBy = true))
     }
 
     @Test fun theNextSearchKeepsWhatLedTheLastOne() = runTest(dispatcher) {
