@@ -443,7 +443,8 @@ extension LiveTrip {
             // Beside "Arrive 11:41" and the clock: 11:00:40 is 41 min to go, as they read.
             let left = GoWords.minutes(from: now, to: eta)
             var parts = [destination, left > 0 ? "\(GoWords.minutesText(from: now, to: eta)) to go" : "Due now"]
-            if let walk = remainingWalk, !leg.mode.isTransit { parts.append("\(Self.distanceText(walk)) walk") }
+            // Under 5 m it would read "0 m walk".
+            if let walk = remainingWalk, walk >= 5, !leg.mode.isTransit { parts.append("\(Self.distanceText(walk)) walk") }
             return parts.joined(separator: " · ")
         }
     }

@@ -107,7 +107,8 @@ class GoWords(private val r: Resources) {
         // Beside "Arrive 12:54": the difference of the two clock times shown, as every count beside a time.
         val left = Strip.shownMinutes(trip.now, trip.eta)
         val time = if (left > 0) r.getString(R.string.go_to_go, minuteCount(left)) else r.getString(R.string.go_due_now)
-        val walk = trip.remainingWalk?.takeIf { !trip.leg.mode.isTransit }
+        // Under 5 m it would read "0 m walk".
+        val walk = trip.remainingWalk?.takeIf { it >= 5 && !trip.leg.mode.isTransit }
         return listOfNotNull(name, time, walk?.let { r.getString(R.string.go_walk_left, distance(it)) })
     }
 

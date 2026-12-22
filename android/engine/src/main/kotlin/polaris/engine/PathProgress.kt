@@ -195,7 +195,8 @@ object TripProgress {
     /**
      * Within this of a walk's end, you're there: the way into a large station is far from its pin,
      * where a bus stop is a pole on the pavement. Never more than a third of a walk to a ride, so
-     * a short change isn't over the moment you step off the train.
+     * a short change isn't over the moment you step off the train; never under 20 m to a stop on a
+     * street, as a good fix is that far out and a few steps must be able to end.
      */
     fun walkArrivedDistance(leg: Leg, next: LegMode?): Double {
         val base = when {
@@ -207,7 +208,7 @@ object TripProgress {
         val start = leg.start ?: return base
         val end = leg.end ?: return base
         val span = start.distance(end)
-        return if (span > 1) min(base, span * 0.35) else base
+        return if (span > 1) min(base, max(span * 0.35, if (next.isOnRoad) 20.0 else 0.0)) else base
     }
 
     /** Within this of where a ride gets off, you're there, whatever the clock says: a station is a building, and its pin can be far from the platform. */
@@ -248,7 +249,7 @@ object TripProgress {
         var index = start
         while (index < journey.legs.size - 1) {
             val due = (if (index == start) rideArrival else null) ?: arrivals?.getOrNull(index)
-            if (!finished(journey.legs[index], now, location, due, index == start && boarded, journey.legs[index + 1].mode, speed, accuracy)) break
+            if (!finished(journey.legs[index], now, location, due, index == start && boarded, journey.legs[index + 1].mode, speed, accuracy, isAfterRide = index > 0)) break
             index += 1
         }
         return index
@@ -258,7 +259,8 @@ object TripProgress {
      * Whether a leg is over: a walk at its end; a ride at its stop off and not running through it, or,
      * once you're on it, when it's due in. A good fix that shows you still on the way outranks the
      * clock, so a late bus never puts you off mid-journey; one that shows you away from the route
-     * waits two minutes past the time. A vague fix is no fix.
+     * waits two minutes past the time. A vague fix is no fix. A walk of nothing is over once you're
+     * anywhere about its stop, or off the ride before it with no fix to say otherwise.
      */
     fun finished(
         leg: Leg,
@@ -269,10 +271,15 @@ object TripProgress {
         next: LegMode? = null,
         speed: Double? = null,
         accuracy: Double? = null,
+        isAfterRide: Boolean = false,
     ): Boolean {
         val here = location?.takeIf { accuracy == null || accuracy <= usableAccuracy }
         val end = leg.end
-        if (!leg.mode.isTransit) return here != null && end != null && here.distance(end) < walkArrivedDistance(leg, next)
+        if (!leg.mode.isTransit) {
+            val isNothing = next != null && leg.isNoWalk
+            if (here == null || end == null) return isNothing && isAfterRide
+            return here.distance(end) < if (next != null && isNothing) alightedDistance(next) else walkArrivedDistance(leg, next)
+        }
         val deadline = due ?: leg.arrival
         // Underground, or as good as: the clock decides.
         here ?: return boarded && now >= deadline.plusSeconds(-30.0)

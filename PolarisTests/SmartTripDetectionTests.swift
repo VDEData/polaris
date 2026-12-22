@@ -760,6 +760,44 @@ struct SmartTripDetectionTests {
         #expect(said.trip.legIndex == 0)
     }
 
+    /// The bus stop outside the door, 5 m of "walk" away: no fix is that good, so being about the
+    /// stop is being at it. Planned from somewhere you aren't, or with no fix yet, you've still to walk.
+    @Test func aWalkOfNothingIsOverOnceYoureAboutTheStop() {
+        let bus = T.t0.addingTimeInterval(300)
+        var journey = T.busJourney(startingAt: T.t0)
+        journey.departure = bus
+        journey.legs[0] = Leg(mode: .walk, fromName: "Door", toName: "B", departure: bus, arrival: bus, distanceMeters: 5, path: [T.alongRide(-5), T.b])
+        #expect(TripProgress.advance(journey, from: 0, now: T.t0, location: T.alongRide(-35), accuracy: 12) == 1)
+        #expect(TripProgress.advance(journey, from: 0, now: T.t0, location: T.a, accuracy: 12) == 0)
+        #expect(TripProgress.advance(journey, from: 0, now: T.t0, location: nil) == 0)
+
+        // Set for later it stays set for later; an hour before, Go has you waiting with no walk to do.
+        let drive = T.Drive(journey, at: bus.addingTimeInterval(-7200), boards: [:], fix: T.alongRide(-20))
+        let trip = drive.trip!
+        trip.refresh()
+        #expect(trip.isUpcoming && trip.legIndex == 0)
+        drive.clock = T.t0
+        drive.fix = LiveTrip.Fix(coordinate: T.alongRide(-20), at: T.t0, accuracy: 12)
+        trip.refresh()
+        #expect(trip.phase == .waiting && trip.legIndex == 1)
+
+        // Off one bus where the next one stops: nothing to walk, seen or not.
+        let next = Leg(mode: .bus, line: "73", fromName: "C", toName: "D", departure: T.t0.addingTimeInterval(1200), arrival: T.t0.addingTimeInterval(1500), path: [T.c, T.d])
+        journey.legs[2] = Leg(mode: .walk, fromName: "C", toName: "C", departure: journey.legs[1].arrival, arrival: journey.legs[1].arrival, distanceMeters: 4,
+                              path: [T.alongRide(1796), T.c])
+        journey.legs.append(next)
+        #expect(TripProgress.advance(journey, from: 1, now: T.t0.addingTimeInterval(950), location: nil) == 3)
+        #expect(TripProgress.advance(journey, from: 1, now: T.t0.addingTimeInterval(850), location: T.alongRide(1760), speed: 0.5, accuracy: 12) == 3)
+    }
+
+    /// 30 m to the stop over the road: within a good fix's error of it will do. Between platforms
+    /// it's still a third of the way.
+    @Test func aFewStepsToABusStopCanEnd() {
+        let walk = Leg(mode: .walk, fromName: "Door", toName: "B", departure: T.t0, arrival: T.t0.addingTimeInterval(60), distanceMeters: 45, path: [T.alongRide(-30), T.b])
+        #expect(TripProgress.walkArrivedDistance(for: walk, to: .bus) == 20)
+        #expect(TripProgress.walkArrivedDistance(for: walk, to: .tube) < 11)
+    }
+
     @Test func coarseStationFixAndBigStationWalkAllowClockCompletion() {
         let tube = Leg(mode: .tube, line: "Victoria", fromName: "Oxford Circus", toName: "King's Cross",
                        departure: T.t0, arrival: T.t0.addingTimeInterval(600), path: [T.b, T.c])

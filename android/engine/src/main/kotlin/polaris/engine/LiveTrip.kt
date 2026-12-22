@@ -928,7 +928,8 @@ class LiveTrip(
         aimWalk()
         watchDeparture()
         val fix = trustedFix
-        val advanced = TripProgress.advance(
+        // Set for later, being at the stop already isn't setting off.
+        val advanced = if (isUpcoming) legIndex else TripProgress.advance(
             onFoot, legIndex, now, fix?.coordinate,
             rideArrival = if (leg.mode.isTransit) rideArrival else null,
             arrivals = timeline.steps.map { it.arrival },

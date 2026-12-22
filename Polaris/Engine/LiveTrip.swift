@@ -1488,10 +1488,12 @@ final class LiveTrip {
         watchDeparture()
         if missedSeen, let gone, gone.leg == legIndex { missedSeenFor = gone }
 
-        var advanced = TripProgress.advance(onFoot, from: legIndex, now: now, location: trustedPosition,
-                                            rideArrival: leg.mode.isTransit ? rideArrival : nil,
-                                            arrivals: timeline.steps.map(\.arrival), boarded: boarded,
-                                            speed: trustedFix?.speed, accuracy: trustedFix?.accuracy)
+        // Set for later, being at the stop already isn't setting off.
+        var advanced = isUpcoming ? legIndex
+            : TripProgress.advance(onFoot, from: legIndex, now: now, location: trustedPosition,
+                                   rideArrival: leg.mode.isTransit ? rideArrival : nil,
+                                   arrivals: timeline.steps.map(\.arrival), boarded: boarded,
+                                   speed: trustedFix?.speed, accuracy: trustedFix?.accuracy)
         // Picked up on a ride you weren't seen getting on, before its board (or the bus's live
         // times) is in: the timetable can't say it's over, as it may be running late. It waits
         // for the board, for the restore's quiet minute at most.

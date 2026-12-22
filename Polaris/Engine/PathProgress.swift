@@ -165,7 +165,8 @@ enum TripProgress {
     /// Walk completion radius: larger stations have concourse pins well away from entrances and
     /// escalators where GPS drops out, whereas bus stops sit at the pavement. Clamped to a fraction
     /// of the walk's own length so short in-station transfers (e.g. 44 m between Tube platforms)
-    /// are never skipped the moment you alight from the incoming train.
+    /// are never skipped the moment you alight from the incoming train. Never under 20 m to a stop
+    /// on a street, though: a good fix is that far out, and a few steps must be able to end.
     static func walkArrivedDistance(for leg: Leg, to nextMode: LegMode?) -> Double {
         let base: Double = switch nextMode {
         case nil: arrivedDistance
@@ -176,7 +177,11 @@ enum TripProgress {
         guard nextMode != nil, let start = leg.start, let end = leg.end else { return base }
         let span = start.distance(to: end)
         guard span > 1 else { return base }
-        return min(base, span * 0.35)
+        let least: Double = switch nextMode {
+        case .bus, .coach, .tram: 20
+        default: 0
+        }
+        return min(base, max(span * 0.35, least))
     }
 
     /// Where to start when a trip begins: the first leg not yet over.
@@ -237,8 +242,8 @@ enum TripProgress {
         while index < journey.legs.count - 1 {
             let due = (index == start ? rideArrival : nil) ?? arrivals?[safe: index]
             let nextMode = journey.legs[safe: index + 1]?.mode
-            guard finished(journey.legs[index], now: now, location: location, due: due,
-                           boarded: index == start && boarded, nextMode: nextMode, speed: speed, accuracy: accuracy) else { break }
+            guard finished(journey.legs[index], now: now, location: location, due: due, boarded: index == start && boarded,
+                           nextMode: nextMode, speed: speed, accuracy: accuracy, isAfterRide: index > 0) else { break }
             index += 1
         }
         return index
@@ -248,9 +253,10 @@ enum TripProgress {
     /// at speed), or a ride you're on when it's due in — unless fresh, accurate GPS proves you're
     /// still aboard along the route or moving at vehicle speed. Coarse fixes (> 65 m, e.g. station
     /// Wi-Fi) never block clock completion, and an accurate walking fix away from the route or near
-    /// a large station finishes after a short grace period.
+    /// a large station finishes after a short grace period. A walk of nothing is over once you're
+    /// anywhere about its stop, or off the ride before it with no fix to say otherwise.
     static func finished(_ leg: Leg, now: Date, location: Coordinate?, due: Date? = nil, boarded: Bool,
-                         nextMode: LegMode? = nil, speed: Double? = nil, accuracy: Double? = nil) -> Bool {
+                         nextMode: LegMode? = nil, speed: Double? = nil, accuracy: Double? = nil, isAfterRide: Bool = false) -> Bool {
         let usable = accuracy.map { $0 <= 65 } ?? true
         if leg.mode.isTransit {
             let atStart = location.flatMap { here in leg.start.map { here.distance(to: $0) < atStartDistance(for: leg) } } ?? false
@@ -279,8 +285,10 @@ enum TripProgress {
             // No fix (underground) or coarse fix (> 65 m, station Wi-Fi): let the clock finish it.
             return boarded && now >= deadline.addingTimeInterval(-30)
         }
-        guard usable, let location, let end = leg.end else { return false }
-        return location.distance(to: end) < walkArrivedDistance(for: leg, to: nextMode)
+        let isNothing = nextMode != nil && leg.isNoWalk
+        guard usable, let location, let end = leg.end else { return isNothing && isAfterRide }
+        let reach = if isNothing, let nextMode { alightedDistance(for: nextMode) } else { walkArrivedDistance(for: leg, to: nextMode) }
+        return location.distance(to: end) < reach
     }
 
     /// Still at the stop after the ride should have left (`departure`, where it's

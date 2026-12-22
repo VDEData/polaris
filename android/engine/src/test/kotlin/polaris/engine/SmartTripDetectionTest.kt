@@ -61,6 +61,46 @@ class SmartTripDetectionTest {
         assertTrue(TripProgress.finished(tube, s(730), pastExit, boarded = true, speed = 1.0, accuracy = 10.0))
     }
 
+    /**
+     * The bus stop outside the door, 5 m of "walk" away: no fix is that good, so being about the stop
+     * is being at it. Planned from somewhere you aren't, or with no fix yet, you've still to walk.
+     */
+    @Test fun aWalkOfNothingIsOverOnceYoureAboutTheStop() = runTest {
+        val bus = s(300)
+        val planned = Go.busJourney()
+        val door = Leg(mode = LegMode.walk, fromName = "Door", toName = "B", departure = bus, arrival = bus, distanceMeters = 5.0, path = listOf(alongRide(-5.0), Go.b))
+        val journey = planned.copy(departure = bus, legs = listOf(door) + planned.legs.drop(1))
+        assertEquals(1, TripProgress.advance(journey, 0, t0, alongRide(-35.0), accuracy = 12.0))
+        assertEquals(0, TripProgress.advance(journey, 0, t0, Go.a, accuracy = 12.0))
+        assertEquals(0, TripProgress.advance(journey, 0, t0, null))
+
+        // Set for later it stays set for later; an hour before, Go has you waiting with no walk to do.
+        val drive = drive(this, journey, s(-6900), alongRide(-20.0))
+        drive.refresh()
+        assertTrue(drive.trip.isUpcoming)
+        assertEquals(0, drive.trip.legIndex)
+        drive.clock = t0
+        drive.fix = LiveTrip.Fix(alongRide(-20.0), t0, accuracy = 12.0)
+        drive.refresh()
+        assertEquals(1, drive.trip.legIndex)
+        assertTrue(drive.trip.isWaiting)
+
+        // Off one bus where the next one stops: nothing to walk, seen or not.
+        val off = journey.legs[1].arrival
+        val change = Leg(mode = LegMode.walk, fromName = "C", toName = "C", departure = off, arrival = off, distanceMeters = 4.0, path = listOf(alongRide(1796.0), Go.c))
+        val next = Leg(mode = LegMode.bus, line = "73", fromName = "C", toName = "D", departure = s(1200), arrival = s(1500), path = listOf(Go.c, Go.d))
+        val two = journey.copy(legs = journey.legs.take(2) + change + next)
+        assertEquals(3, TripProgress.advance(two, 1, s(950), null))
+        assertEquals(3, TripProgress.advance(two, 1, s(850), alongRide(1760.0), speed = 0.5, accuracy = 12.0))
+    }
+
+    /** 30 m to the stop over the road: within a good fix's error of it will do. Between platforms it's still a third of the way. */
+    @Test fun aFewStepsToABusStopCanEnd() {
+        val walk = Leg(mode = LegMode.walk, fromName = "Door", toName = "B", departure = t0, arrival = s(60), distanceMeters = 45.0, path = listOf(alongRide(-30.0), Go.b))
+        assertEquals(20.0, TripProgress.walkArrivedDistance(walk, LegMode.bus))
+        assertTrue(TripProgress.walkArrivedDistance(walk, LegMode.tube) < 11)
+    }
+
     /** A change of 44 m between platforms isn't over the moment you step off the train; a big station is reached from its door. */
     @Test fun aWalkEndsByTheKindOfPlaceItLeadsTo() {
         val change = Go.bakerloo.legs[2]
