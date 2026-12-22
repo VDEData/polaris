@@ -31,14 +31,24 @@ class FixKeeper(private val clock: () -> Instant) {
     @Volatile var latest: LiveTrip.Fix? = null
         private set
 
-    /** [ageNanos]: how long before now the fix was taken (from Android's elapsed time, not its wall clock). */
-    fun offer(latitude: Double, longitude: Double, accuracy: Double?, ageNanos: Long, speed: Double?, network: Boolean): Boolean {
+    /**
+     * [ageNanos]: how long before now the fix was taken (from Android's elapsed time, not its wall
+     * clock). A speed or a heading ([course], degrees from north) too unsure to act on is left out,
+     * where the phone says how sure it is.
+     */
+    fun offer(
+        latitude: Double, longitude: Double, accuracy: Double?, ageNanos: Long, speed: Double?, network: Boolean,
+        course: Double? = null, speedAccuracy: Double? = null, courseAccuracy: Double? = null,
+    ): Boolean {
         if (accuracy == null || accuracy >= MAX_ACCURACY_METRES) return false
         if (ageNanos > MAX_AGE_NANOS) return false
         val at = clock().minusNanos(ageNanos.coerceAtLeast(0L))
         val current = latest
         if (current != null && network && (current.accuracy ?: 0.0) < accuracy && java.time.Duration.between(current.at, at).seconds < 10) return false
-        latest = LiveTrip.Fix(Coordinate(latitude, longitude), at, speed, accuracy)
+        latest = LiveTrip.Fix(
+            Coordinate(latitude, longitude), at, speed.takeIf { (speedAccuracy ?: 0.0) <= MAX_SPEED_ERROR }, accuracy,
+            course.takeIf { (courseAccuracy ?: 0.0) <= MAX_COURSE_ERROR },
+        )
         return true
     }
 
@@ -49,6 +59,10 @@ class FixKeeper(private val clock: () -> Instant) {
     companion object {
         const val MAX_ACCURACY_METRES = 100.0
         const val MAX_AGE_NANOS = 120_000_000_000L
+        /** Metres a second: worse than this, a walk and a bus look the same. */
+        const val MAX_SPEED_ERROR = 4.0
+        /** Degrees: worse than this, a heading can't say which way along a road you're going. */
+        const val MAX_COURSE_ERROR = 45.0
     }
 }
 
@@ -84,6 +98,9 @@ class AndroidLocationTracker(
         SystemClock.elapsedRealtimeNanos() - location.elapsedRealtimeNanos,
         if (location.hasSpeed()) location.speed.toDouble() else null,
         location.provider == LocationManager.NETWORK_PROVIDER,
+        course = if (location.hasBearing()) location.bearing.toDouble() else null,
+        speedAccuracy = if (location.hasSpeedAccuracy()) location.speedAccuracyMetersPerSecond.toDouble() else null,
+        courseAccuracy = if (location.hasBearingAccuracy()) location.bearingAccuracyDegrees.toDouble() else null,
     )
 
     @SuppressLint("MissingPermission")
