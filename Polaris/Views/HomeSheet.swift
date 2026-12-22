@@ -121,8 +121,8 @@ struct HomeSheet: View {
         }
         .task(id: location.isAuthorized) { await refreshNearby() }
         // Walked or ridden somewhere else: what's leaving near you is about here now. The service
-        // moves `last` only on a move worth showing; this asks again only past 150 m, once a minute.
-        .onChange(of: location.last) { _, here in
+        // moves `recent` only on a move worth showing; this asks again only past 150 m, once a minute.
+        .onChange(of: location.recent) { _, here in
             guard let here, router.path.isEmpty, scenePhase == .active, location.isAuthorized,
                   NearbyRefresh.isDue(after: nearbyAsked, here: here, now: .now) else { return }
             Task { await refreshNearby(at: here) }
