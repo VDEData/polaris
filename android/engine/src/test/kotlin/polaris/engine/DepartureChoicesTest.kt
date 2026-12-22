@@ -52,6 +52,8 @@ class DepartureChoicesTest {
     @Test fun anotherLineIsNamed() {
         val shown = choices(listOf(departure("a", at = 9), departure("b", "380", 12)), "a", ready = 6)
         assertEquals(listOf(null, "380"), shown.choices.map { it.line })
+        assertEquals(listOf(null, "380"), shown.choices.map { it.lineSaid(ride) })
+        assertEquals(listOf("244", "380"), shown.choices.map { it.lineSaid(ride, isShared = true) }, "each says whose it is")
     }
 
     /** Past what the later rides' boards cover: when it leaves, never a comparison of another kind. */
