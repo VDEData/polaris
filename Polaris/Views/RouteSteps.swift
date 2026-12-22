@@ -84,21 +84,20 @@ struct RouteSteps: View {
         if let trip {
             step.board = trip.board(for: leg)
             step.platform = trip.platform(for: leg) ?? leg.platform
-            step.ready = trip.ready(for: leg) ?? now
-            step.run = trip.run(to: leg)
+            step.reach = trip.reach(for: leg)
+            step.standBy = trip.standBy(for: leg) ?? now
             step.differences = trip.differences(for: leg)
             step.hasTimesAbove = trip.departuresAhead?.ride.id == leg.id
             step.isAboard = trip.legIndex == index && !trip.isWaiting && !trip.missedRide
         } else if let plan {
             step.board = plan.board(leg)
-            step.ready = plan.ready[leg.id] ?? now
-            step.run = plan.runs[leg.id] ?? 0
+            step.reach = plan.reach(for: leg, at: now)
+            step.standBy = plan.standBy(for: leg) ?? now
             step.differences = plan.differences[leg.id]
             step.lost = planner.lost[leg.id]
         }
         step.service = step.board?.planned
-        // Leaving from the next stop along, the walk there counts too.
-        if let service = step.service { step.standBy = step.ready.addingTimeInterval(service.extraWalk(from: leg)) }
+        step.isNearer = step.service?.stop.map { journey.walkOn(to: $0, for: index) < 0 } ?? false
         if trip == nil { step.platform = step.service?.platform ?? leg.platform }
         step.bus = planner.bus(step.service, for: leg, at: now)
         step.liveState = trip == nil ? planner.liveState(leg, at: now) : nil
@@ -202,16 +201,17 @@ private struct RouteStep: View {
         var board: DepartureBoard?
         /// The departure it's going for.
         var service: Departure?
-        /// When you can be at the ride's stop at the soonest, and at the one yours leaves from.
-        var ready = Date.distantPast
+        /// Which of them you could be there for.
+        var reach: BusReach?
+        /// When you can be at the soonest at the stop yours leaves from.
         var standBy = Date.distantPast
-        /// How much sooner than `ready` a run would have you there.
-        var run: TimeInterval = 0
         /// What each other departure would do to when you get there.
         var differences: [String: TimeInterval]?
         var platform: String?
         /// During Go, on this ride now: its departures would only say your own has gone.
         var isAboard = false
+        /// The stop its departure leaves from comes before the ride's own on the walk there.
+        var isNearer = false
         /// During Go, its departures are at the top of the page already.
         var hasTimesAbove = false
         var lost: PlannedTrip.Lost?
@@ -383,14 +383,14 @@ private struct RouteStep: View {
         return headsign.map { $0.lowercased().hasPrefix("via") ? $0 : "to \(StopName.short($0))" }
     }
 
-    /// Where to stand: the platform, or the stop's letter, and that it's the next stop along when it is.
+    /// Where to stand: the platform, or the stop's letter, and how far that is from the ride's own when it's another.
     private var standing: String? {
         guard step.state != .done else { return nil }
         let flag = step.platform.map { leg.standing(at: $0) }.map { $0.prefix(1).uppercased() + $0.dropFirst() }
         guard let service = step.service, let metres = service.otherStop(from: leg) else { return flag }
         let name = StopName.short(service.stopName)
         let other = flag ?? (NetworkStatus.stationKey(name) == NetworkStatus.stationKey(leg.fromName) ? "Another stop" : name)
-        return "\(other), \(LiveTrip.distanceText(metres)) further on"
+        return "\(other), \(LiveTrip.distanceText(metres)) \(step.isNearer ? "nearer" : "further on")"
     }
 
     private var service: some View {
@@ -439,7 +439,7 @@ private struct RouteStep: View {
         if step.hasTimesAbove {
             EmptyView()
         } else if let board = step.board, !board.departures.isEmpty {
-            DeparturePicker(board: board, ride: leg, ready: step.ready, run: step.run, now: now, differences: step.differences,
+            DeparturePicker(board: board, ride: leg, reach: step.reach ?? BusReach(ready: now, now: now, at: leg.stop), now: now, differences: step.differences,
                             isShared: lines.count > 1, onPick: onPick, onAll: onAll)
         } else {
             switch departures.board(leg) {

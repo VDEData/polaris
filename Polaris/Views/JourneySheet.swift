@@ -192,7 +192,7 @@ struct JourneySheet: View {
         let rides = journey.transitLegs.filter { $0.mode == .bus && TripPlanner.isSoon($0, at: now) }
         guard let ride = rides.first(where: { $0.id == scene.focusedLeg }) ?? rides.first else { return Watching() }
         return Watching(watch: planner.watch(ride), yours: plan.service(ride).flatMap { BusSnapshot.vehicle($0.id) },
-                        reach: plan.ready[ride.id].map { BusReach(ready: $0, run: plan.runs[ride.id] ?? 0, now: now) })
+                        reach: plan.reach(for: ride, at: now))
     }
 
     /// Each ride's board, as loaded.

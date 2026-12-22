@@ -67,6 +67,8 @@ struct LiveTripTests {
         #expect(Connection.make(remaining: 270, speed: nil, now: now, departure: now.addingTimeInterval(600), mode: .tube).verdict == .comfortable)
         #expect(Connection.make(remaining: 270, speed: nil, now: now, departure: now.addingTimeInterval(200), mode: .tube).verdict == .missing)
         // A brisk measured pace makes it.
+        // Going faster never makes it harder to catch, until it's faster than anyone runs.
+        #expect(Connection.pace(2.9) == 2.9 && Connection.pace(3.3) == 3 && Connection.pace(4.8) == 3 && Connection.pace(6) == nil && Connection.pace(0.2) == nil && Connection.pace(nil) == nil)
         #expect(Connection.make(remaining: 270, speed: 2.2, now: now, departure: now.addingTimeInterval(250), mode: .tube).verdict == .tight)
         // Buses need less time from the pavement.
         #expect(Connection.platformTime(.bus) < Connection.platformTime(.tube))
@@ -243,6 +245,26 @@ struct LiveTripTests {
         }
     }
 
+    /// Told to run for a bus from a stop further along the same road: running there isn't riding,
+    /// even with the other line's bus coming past. Riding on from that stop is.
+    @Test func runningToAStopFurtherAlongIsntRiding() {
+        let journey = Self.busJourney(startingAt: Self.t0)
+        for (speed, corroborated) in [(2.7, nil), (2.7, 1), (3.6, nil), (3.6, 1)] as [(Double, Int?)] {
+            var running = BoardingDetector(), unaware = BoardingDetector()
+            func ride(_ detector: inout BoardingDetector, _ metres: Double, _ second: Double, _ speed: Double, to stop: Double?) -> Int? {
+                detector.ride(journey, from: 0, coordinate: Self.alongRide(metres), at: Self.t0.addingTimeInterval(second), speed: speed, course: nil,
+                              accuracy: 5, corroboratedLeg: corroborated, boardingAt: stop.map { (1, Self.alongRide($0)) })
+            }
+            let seconds = Array(stride(from: 0.0, through: 330 / speed, by: 2))
+            #expect(seconds.allSatisfy { ride(&running, $0 * speed, $0, speed, to: 330) == nil }, "\(speed) m/s")
+            if speed > 3 || corroborated != nil {
+                #expect(seconds.contains { ride(&unaware, $0 * speed, $0, speed, to: nil) == 1 }, "\(speed) m/s: nothing to tell it apart by")
+            }
+            let after = seconds.last ?? 0
+            #expect(stride(from: 2.0, through: 40, by: 2).contains { ride(&running, 330 + $0 * 7, after + $0, 7, to: 330) == 1 }, "on the bus from there")
+        }
+    }
+
     @Test func getsOffWhereYouAreNotWhenThePlanSaid() {
         let journey = Self.busJourney(startingAt: Self.t0)
         // An earlier bus: at C two minutes before the planned one gets in.
@@ -344,6 +366,8 @@ struct LiveTripTests {
         var loaded: [UUID] = []
         /// Where walking directions were asked for to.
         var walks: [Coordinate] = []
+        /// Whether they're found: straight there.
+        var findsWalks = false
         /// Whether the phone has a way to the internet, for re-plans.
         var online = true
         var trip: LiveTrip!
@@ -358,7 +382,12 @@ struct LiveTripTests {
             trip = LiveTrip(journey: journey, query: query, location: LocationService(), departures: DepartureStore(),
                             clock: { [weak self] in self?.clock ?? start }, fix: { [weak self] in self?.fix },
                             boards: { [weak self] in self?.boards[$0.id] }, loadBoard: { [weak self] in self?.loaded.append($0.id) },
-                            routeWalk: { [weak self] _, end in self?.walks.append(end); return nil }, alerts: alerts,
+                            routeWalk: { [weak self] start, end in
+                                self?.walks.append(end)
+                                guard self?.findsWalks == true else { return nil }
+                                let metres = start.distance(to: end)
+                                return WalkRoute(path: [start, end], steps: [], distance: metres, expectedTime: metres / Connection.walkingSpeed)
+                            }, alerts: alerts,
                             search: search, isOnline: { [weak self] in self?.online ?? false }, picks: picks)
         }
 

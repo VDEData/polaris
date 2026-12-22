@@ -20,9 +20,8 @@ struct BoardSheet: View {
 
     private struct Shown {
         var board: DepartureBoard?
-        /// When you can be at the stop at the soonest, and how much sooner at a run.
-        var ready: Date?
-        var run: TimeInterval = 0
+        /// Which of them you could be there for.
+        var reach: BusReach?
         /// What each would do to when you get there, and when that is with yours.
         var differences: [String: TimeInterval] = [:]
         /// Nil where the whole route's arrival isn't worked out: each says when it gets to the stop off.
@@ -32,11 +31,11 @@ struct BoardSheet: View {
     private func shown(at now: Date) -> Shown {
         if let trip {
             let differences = trip.differences(for: leg)
-            return Shown(board: trip.board(for: leg)?.asOf(now), ready: trip.ready(for: leg), run: trip.run(to: leg), differences: differences,
+            return Shown(board: trip.board(for: leg)?.asOf(now), reach: trip.reach(for: leg), differences: differences,
                          arrival: differences.isEmpty ? nil : trip.timeline.arrival)
         }
         let plan = planner.plan(journey, leaving: time, at: now, comparing: true)
-        return Shown(board: plan.board(leg), ready: plan.ready[leg.id], run: plan.runs[leg.id] ?? 0, differences: plan.differences[leg.id] ?? [:],
+        return Shown(board: plan.board(leg), reach: plan.reach(for: leg, at: now), differences: plan.differences[leg.id] ?? [:],
                      arrival: plan.needsAnother || plan.differences[leg.id]?.isEmpty ?? true ? nil : plan.journey.arrival)
     }
 
@@ -107,7 +106,7 @@ struct BoardSheet: View {
     private func watching(_ shown: Shown, now: Date) -> Watching {
         Watching(watch: TripPlanner.isSoon(leg, at: now) ? planner.watch(leg) : nil,
                  yours: shown.board?.planned.flatMap { BusSnapshot.vehicle($0.id) },
-                 reach: shown.ready.map { BusReach(ready: $0, run: shown.run, now: now) })
+                 reach: shown.reach)
     }
 
     private func list(_ shown: Shown, now: Date) -> some View {
@@ -157,8 +156,8 @@ struct BoardSheet: View {
                              // With a ride after this one, that says nothing about when you get there.
                              difference: isYours ? nil : shown.differences[departure.id]
                                  ?? (shown.arrival == nil && journey.transitLegs.last?.id == leg.id ? board.shownDifference(departure) : nil),
-                             isTooSoon: shown.ready.map { departure.isTooSoon(for: leg, ready: $0, run: shown.run) } ?? false,
-                             needsRun: shown.ready.map { departure.needsRun(for: leg, ready: $0, now: now) } ?? false,
+                             isTooSoon: shown.reach.map(departure.isTooSoon(for:)) ?? false,
+                             needsRun: shown.reach.map(departure.needsRun(for:)) ?? false,
                              destination: StopName.short(leg.toName), shared: common, arrival: arrival(on: departure, isYours: isYours, shown),
                              platform: common.isOnePlatform ? nil : departure.platform.map { leg.standing(at: $0) })
                 }

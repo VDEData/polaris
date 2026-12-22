@@ -20,7 +20,6 @@ struct BusMarker: View {
     var onTap: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var pulse = false
 
     private var shouldPulse: Bool {
         !bus.waiting && !reduceMotion && (isYours || isSelected || allowAmbientPulse)
@@ -37,6 +36,12 @@ struct BusMarker: View {
     }
 
     var body: some View {
+        // The bus glides along its road; what it says changes there and then, so a tag never slides
+        // away from its line.
+        marker.animation(nil, value: mark)
+    }
+
+    @ViewBuilder private var marker: some View {
         let fill = Theme.line(bus.color)
         let onFill: Color = (bus.color?.luminance ?? 0) < 0.6 ? .white : .black
         let highlighted = isYours || isSelected
@@ -58,11 +63,7 @@ struct BusMarker: View {
             Button(action: onTap) {
                 VStack(spacing: 2) {
                     ZStack {
-                        if shouldPulse {
-                            Capsule()
-                                .fill(fill.opacity(pulse ? 0.0 : 0.28))
-                                .frame(width: badgeWidth + (pulse ? 14 : 4), height: badgeHeight + (pulse ? 14 : 4))
-                        }
+                        if shouldPulse { BusPulse(fill: fill, width: badgeWidth, height: badgeHeight) }
                         if let heading = bus.heading {
                             let relative = heading - scene.cameraHeading
                             let rad = relative * .pi / 180
@@ -116,22 +117,6 @@ struct BusMarker: View {
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
-            .onAppear {
-                guard shouldPulse else { return }
-                withAnimation(.easeOut(duration: 2.2).repeatForever(autoreverses: false)) {
-                    pulse = true
-                }
-            }
-            .onChange(of: shouldPulse) { _, active in
-                if active {
-                    pulse = false
-                    withAnimation(.easeOut(duration: 2.2).repeatForever(autoreverses: false)) {
-                        pulse = true
-                    }
-                } else {
-                    pulse = false
-                }
-            }
             .accessibilityLabel(accessibilityText)
             .accessibilityHint("Focuses this bus on the map")
         }
@@ -188,7 +173,7 @@ struct BusMarker: View {
                 }
                 .frame(width: size.width, height: size.height)
                 .background(Theme.surface, in: .capsule)
-                .overlay(Capsule().strokeBorder(Theme.hairline, lineWidth: 0.5))
+                .overlay(Capsule().strokeBorder(isSelected ? Theme.tint : Theme.hairline, lineWidth: isSelected ? 2 : 0.5))
                 .shadow(color: .black.opacity(0.2), radius: 2, y: 1)
                 .contentShape(.capsule)
             }
@@ -206,6 +191,23 @@ struct BusMarker: View {
         if let label { parts.append(label == "Due" ? "due now" : "in \(label)") }
         if needsRun { parts.append("if you run") }
         return parts.joined(separator: ", ")
+    }
+}
+
+/// The slow halo about a bus that's live. A view of its own, so it starts again each time it comes back.
+private struct BusPulse: View {
+    var fill: Color
+    var width: CGFloat
+    var height: CGFloat
+    @State private var isOut = false
+
+    var body: some View {
+        Capsule()
+            .fill(fill.opacity(isOut ? 0 : 0.28))
+            .frame(width: width + (isOut ? 14 : 4), height: height + (isOut ? 14 : 4))
+            .onAppear {
+                withAnimation(.easeOut(duration: 2.2).repeatForever(autoreverses: false)) { isOut = true }
+            }
     }
 }
 
@@ -259,14 +261,15 @@ struct LiveBusMarkersLayer: MapContent {
 
     private var shown: [(bus: BusRenderState.Bus, mark: BusRenderState.Mark)] {
         guard isRoute else { return render.buses.map { ($0, .due(isAbove: false)) } }
-        // Where they last were, with no word since: which you could catch isn't known.
-        let buses = isAboard || render.isStale ? BusRenderState.aboard(render.buses, yours: yours, selected: selected)
+        let buses = isAboard ? BusRenderState.aboard(render.buses, yours: yours, selected: selected)
+            : render.isStale ? BusRenderState.lastSeen(render.buses, yours: yours, selected: selected, drawn: scene.lastShown)
             : BusRenderState.catchable(render.buses, yours: yours, selected: selected, reach: reach)
         let points = buses.reduce(into: [String: CGPoint]()) { $0[$1.id] = place($1.coordinate) }
         let marks = BusRenderState.marks(buses, at: points, yours: yours, selected: selected, in: view, covered: covered,
                                          keepingOff: isAboard ? [] : [stop, you].compactMap { $0.flatMap(place) },
                                          before: scene.busMarks, saysDue: !isAboard)
         scene.busMarks = marks
+        if !render.isStale { scene.lastShown = Set(marks.keys) }
         return buses.compactMap { bus in marks[bus.id].map { (bus, $0) } }
     }
 
@@ -281,7 +284,7 @@ struct LiveBusMarkersLayer: MapContent {
                     isYours: bus.id == yours,
                     isSelected: bus.id == selected,
                     mark: mark,
-                    needsRun: !isAboard && bus.dueAtStop.map { reach?.needsRun(due: $0, extraWalk: bus.extraWalk) ?? false } ?? false,
+                    needsRun: !isAboard && bus.dueAtStop.map { reach?.needsRun(due: $0, at: bus.stop) ?? false } ?? false,
                     allowAmbientPulse: pulses,
                     scene: scene,
                     onTap: { onSelectBus(bus) }
@@ -317,7 +320,7 @@ struct LiveBusSummary: View {
 
     var body: some View {
         if let current = store.watch, current.samePrimary(as: watch) {
-            let approaching = store.approaching.filter { reach?.canCatch(due: $0.due, extraWalk: $0.extraWalk(from: current)) ?? true }
+            let approaching = store.approaching.filter { reach?.canCatch(due: $0.due, at: $0.stop) ?? true }
             let multi = current.isMultiLine || Set(approaching.map(\.lineID).filter { !$0.isEmpty }).count > 1
             Group {
                 if let onTap, !approaching.isEmpty {
@@ -339,7 +342,7 @@ struct LiveBusSummary: View {
                 HStack(spacing: 8) {
                     Label {
                         VStack(alignment: .leading, spacing: 2) {
-                            let needsRun = reach?.needsRun(due: first.due, extraWalk: first.extraWalk(from: current)) ?? false
+                            let needsRun = reach?.needsRun(due: first.due, at: first.stop) ?? false
                             if isMulti, !first.lineName.isEmpty {
                                 FlowLayout(spacing: 6) {
                                     AltLinePill(line: first.lineName,

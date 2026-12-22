@@ -16,7 +16,7 @@ struct TripPlannerTests {
 
     private func choices(_ departures: [Departure], planned: String?, ready: Double, now: Double = 0, room: Int = 4) -> DepartureChoices {
         let ride = Plan.bus().legs[1]
-        return DepartureChoices.make(Plan.board(departures, planned: planned), for: ride, ready: Plan.at(ready), now: Plan.at(now), room: room)
+        return DepartureChoices.make(Plan.board(departures, planned: planned), for: ride, reach: BusReach(ready: Plan.at(ready), now: Plan.at(now), at: ride.stop), now: Plan.at(now), room: room)
     }
 
     @Test func theControlStartsOneBeforeTheFirstYouCanMake() {
@@ -49,7 +49,7 @@ struct TripPlannerTests {
     @Test func anotherLineIsNamedAndSpokenWhole() {
         let ride = Plan.bus().legs[1]
         let board = Plan.board([Plan.departure("a", at: 9), Plan.departure("b", "380", at: 12)], planned: "a")
-        let shown = DepartureChoices.make(board, for: ride, ready: Plan.at(6), now: Plan.t0, room: 4)
+        let shown = DepartureChoices.make(board, for: ride, reach: BusReach(ready: Plan.at(6), now: Plan.t0, at: ride.stop), now: Plan.t0, room: 4)
         #expect(shown.choices.map(\.line) == [nil, "380"])
         let clock = { Plan.at($0).clock }
         #expect(DepartureChoices.spoken(shown.choices[0], ride: ride, now: Plan.t0) == "\(clock(9)), leaves in 9 min, live")
@@ -77,7 +77,7 @@ struct TripPlannerTests {
         #expect(plan.service(bus)?.id == "tfl-A")
         #expect(plan.differences[bus.id]?.mapValues { Int($0 / 60) } == ["tfl-B": 0, "tfl-C": 15])
         #expect(plan.differences[train.id]?.mapValues { Int($0 / 60) } == ["t40": 15])
-        let choices = DepartureChoices.make(plan.board(bus), for: bus, ready: try #require(plan.ready[bus.id]), now: Plan.t0,
+        let choices = DepartureChoices.make(plan.board(bus), for: bus, reach: plan.reach(for: bus, at: Plan.t0), now: Plan.t0,
                                             differences: plan.differences[bus.id] ?? [:], room: 4)
         #expect(choices.choices.map(\.caption) == ["in 8 min", "same", "+15 min"])
         // And tapping it does exactly that.

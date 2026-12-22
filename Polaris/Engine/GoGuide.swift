@@ -609,8 +609,8 @@ extension LiveTrip {
             return GoCard(title: "Tight: walk briskly for the \(departure.clock) \(line)\(platform)", detail: missAdvice(ride: ride),
                           symbol: "figure.walk.motion", tone: .warning)
         case .missing:
-            // Still offered, and marked as a run, above and on the map.
-            if let ready = ready(for: ride), BusReach(ready: ready, run: run(to: ride), now: now).canCatch(due: departure) {
+            // Still offered above and on the map, and said as it's marked there.
+            if isARun {
                 return GoCard(title: "Run for the \(departure.clock) \(line)\(platform)", detail: missAdvice(ride: ride),
                               symbol: "figure.run", tone: .warning)
             }
@@ -627,10 +627,13 @@ extension LiveTrip {
         func words(_ earlier: Departure, _ gain: TimeInterval) -> String {
             "ou could make the \(earlier.expected.clock)\(otherLine(earlier).map { " \($0)" } ?? ""): \(Int((-gain / 60).rounded())) min sooner at \(StopName.short(ride.toName))."
         }
-        let ready = ready(for: ride) ?? connection.ready, run = run(to: ride)
-        let atAWalk = board.earlierThanPlanned(after: connection.ready) { !$0.isTooSoon(for: ride, ready: ready, run: run) }
+        let reach = reach(for: ride) ?? BusReach(ready: connection.ready, now: now, at: ride.stop)
+        // One that may not be coming is nothing to hurry for.
+        func isOpen(_ departure: Departure) -> Bool { departure.reportedClosed == nil && !departure.isTooSoon(for: reach) }
+        // A bus by what marks it on the map; a train by its platform too.
+        let atAWalk = board.earlierThanPlanned(after: ride.mode == .bus ? now : connection.ready) { isOpen($0) && !$0.needsRun(for: reach) }
         if let atAWalk, let gain = gain(atAWalk) { return "Y" + words(atAWalk, gain) }
-        guard let atARun = board.earlierThanPlanned(after: now, where: { !$0.isTooSoon(for: ride, ready: ready, run: run) }), let gain = gain(atARun) else { return nil }
+        guard let atARun = board.earlierThanPlanned(after: now, where: isOpen), let gain = gain(atARun) else { return nil }
         return "Run and y" + words(atARun, gain)
     }
 

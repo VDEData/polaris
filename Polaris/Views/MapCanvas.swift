@@ -16,6 +16,8 @@ struct MapCanvas: View {
     /// How far down the map starts to show: under the status bar, or Go's banner.
     @State private var mapTop: CGFloat = 0
     @State private var buttonsRect = CGRect.zero
+    /// How many times the sheet and the window have settled into a new shape.
+    @State private var settled = 0
     /// The map is turned away from north, so the compass shows in place of 3D.
     @State private var isTurned = false
     /// Last settled visible map region (exact uncovered area via MapProxy), driving
@@ -57,6 +59,9 @@ struct MapCanvas: View {
             if location.isAuthorized {
                 UserAnnotation { LocationDot().environment(location).environment(scene) }
             }
+            if let start = router.trip?.journey.legs.first?.start {
+                Annotation("", coordinate: start.clLocation) { SetOutRing(start: start, location: location) }
+            }
             if let trip = router.trip { TripEstimateLayer(trip: trip) }
             if case .home = scene.content, scene.pins.isEmpty { nearbyTransitStops }
             if allowsBusStopLayer { mapBusStops }
@@ -89,7 +94,7 @@ struct MapCanvas: View {
                     region: visibleRegion,
                     place: { proxy.convert($0.clLocation, to: .global) },
                     view: shownRect,
-                    covered: [buttonsRect],
+                    covered: [buttonsRect, creditRect],
                     location: location,
                     scene: scene,
                     onSelectBus: selectBus
@@ -204,6 +209,11 @@ struct MapCanvas: View {
             try? await Task.sleep(for: .milliseconds(700))
             guard !Task.isCancelled else { return }
             scene.reframeAfterShapeChange()
+            settled += 1
+        }
+        // The region is read here, not in the task: MapKit answers from what SwiftUI has drawn, and
+        // asked between updates, with the camera just moved, it can stop the app.
+        .onChange(of: settled) {
             if let raw = rawMapRegion { visibleRegion = uncoveredRegion(using: proxy, fallback: raw) }
         }
         // Fetch TfL bus stops for whichever part of London the map settles on.
@@ -232,7 +242,7 @@ struct MapCanvas: View {
         .onChange(of: router.inTablePose) {
             if let trip = router.trip { updateCamera(for: trip) }
         }
-        .background { TripCamera(trip: router.trip, render: buses.render, scene: scene) }
+        .background { TripCamera(trip: router.trip, render: buses.render, scene: scene, onYours: { buses.yours = $0 }) }
         }
     }
 
@@ -386,9 +396,17 @@ struct MapCanvas: View {
     private var shownRect: CGRect? {
         let window = router.windowSize
         let (left, right) = (max(leadingInset, router.safeArea.leading), window.width - router.safeArea.trailing)
-        let bottom = window.height - bottomInset
+        // The sheet's height is what it has over the home indicator, whose strip it covers too.
+        let bottom = window.height - router.safeArea.bottom - bottomInset
         guard right - left > 80, bottom - mapTop > 80 else { return nil }
         return CGRect(x: left, y: mapTop, width: right - left, height: bottom - mapTop)
+    }
+
+    /// MapKit's logo and Legal link, at the foot of that on the leading side (measured on the simulator):
+    /// nothing of ours goes over them.
+    private var creditRect: CGRect {
+        guard let shownRect else { return .zero }
+        return CGRect(x: shownRect.minX + 8, y: shownRect.maxY - 28, width: 92, height: 22)
     }
 
     /// The window and the part of it the sheet, pane or panel leaves for the map.
@@ -659,8 +677,14 @@ struct TripBusMarkersLayer: MapContent {
     var scene: MapScene
     var onSelectBus: (BusRenderState.Bus) -> Void
 
+    /// With no word from TfL the board is the timetable's, which can't say which bus: the last it said.
+    private var yours: String? {
+        if let trip { return trip.markedBusID ?? (render.isStale ? trip.heldBusID : nil) }
+        return scene.yourBus ?? (render.isStale ? scene.lastBus : nil)
+    }
+
     var body: some MapContent {
-        LiveBusMarkersLayer(render: render, yours: trip.map(\.markedBusID) ?? scene.yourBus, selected: selected, isRoute: isRoute,
+        LiveBusMarkersLayer(render: render, yours: yours, selected: selected, isRoute: isRoute,
                             reach: trip.map(\.busReach) ?? scene.busReach, isAboard: trip?.isOnBus ?? false,
                             allowAmbientPulse: allowAmbientPulse, place: place, view: view, covered: covered,
                             stop: trip.map(\.busWatch?.from) ?? scene.busWatch?.from, you: location.last,
@@ -674,6 +698,8 @@ struct TripCamera: View {
     var trip: LiveTrip?
     var render: BusRenderState
     var scene: MapScene
+    /// Told which bus you're going for, whenever that changes.
+    var onYours: (String?) -> Void
 
     private struct Key: Equatable {
         var legIndex: Int?
@@ -715,9 +741,23 @@ struct TripCamera: View {
             .onChange(of: key) {
                 if let trip { scene.follow(trip: trip) }
             }
+            .onChange(of: trip.map { $0.markedBusID ?? $0.heldBusID } ?? (scene.yourBus ?? scene.lastBus), initial: true) { onYours($1) }
             .onChange(of: coming?.key, initial: true) {
                 if let trip { scene.keepInView(comingBuses: coming?.at ?? [], for: trip) }
             }
+            .accessibilityHidden(true)
+    }
+}
+
+/// Where you set out from, during Go: a ring, as the filled dot is you, and only once you've left it.
+private struct SetOutRing: View {
+    var start: Coordinate
+    var location: LocationService
+
+    var body: some View {
+        let isThere = location.last.map { $0.distance(to: start) < 40 } ?? false
+        Circle().fill(.white).strokeBorder(Theme.here, lineWidth: 3).frame(width: 14, height: 14)
+            .opacity(isThere ? 0 : 1)
             .accessibilityHidden(true)
     }
 }
@@ -811,7 +851,7 @@ struct JourneyStops: MapContent {
             // Getting off at the destination itself, the star is there.
             if let end = leg.end, leg.id != journey.legs.last?.id { stop(leg, at: end, name: leg.toName, isBoarding: false) }
         }
-        if let start = journey.legs.first?.start, !journey.legs.isEmpty {
+        if !inTrip, let start = journey.legs.first?.start {
             Annotation("", coordinate: start.clLocation) {
                 Circle().fill(Theme.here).stroke(.white, lineWidth: 2.5).frame(width: 14, height: 14)
             }

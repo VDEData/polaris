@@ -9,9 +9,15 @@ import Testing
 struct CatchableBusesTests {
     typealias Plan = PlannedTripTests
 
-    private func bus(_ id: String, _ line: String = "244", due: Double?, waiting: Bool = false, extraWalk: TimeInterval = 0) -> BusRenderState.Bus {
+    private func bus(_ id: String, _ line: String = "244", due: Double?, waiting: Bool = false, at stop: BusReach.Stop? = nil) -> BusRenderState.Bus {
         BusRenderState.Bus(id: id, lineID: line.lowercased(), lineName: line, coordinate: Plan.stop, destination: "", dueAtStop: due.map(Plan.at),
-                           waiting: waiting, extraWalk: extraWalk)
+                           waiting: waiting, stop: stop)
+    }
+
+    private static let own = BusReach.Stop(Plan.stop, platform: nil)
+    /// A stop so many seconds' walk along the road from the ride's own.
+    private static func stop(_ walk: TimeInterval, platform: String? = nil) -> BusReach.Stop {
+        BusReach.Stop(Coordinate(latitude: Plan.stop.latitude + walk * Connection.walkingSpeed / Departure.alongStreets / 111_195, longitude: Plan.stop.longitude), platform: platform)
     }
 
     // MARK: Which
@@ -37,11 +43,11 @@ struct CatchableBusesTests {
     }
 
     @Test func atTheStopThereIsNothingToRunFor() {
-        let reach = BusReach(ready: Plan.at(0.3), now: Plan.t0)
+        let reach = BusReach(ready: Plan.at(0.3), now: Plan.t0, at: Self.own), along = Self.stop(120)
         #expect(reach.canCatch(due: Plan.t0) && !reach.needsRun(due: Plan.t0))
         // The other line's stop is two minutes along the road.
-        #expect(!reach.canCatch(due: Plan.t0, extraWalk: 120))
-        #expect(reach.needsRun(due: Plan.at(1.5), extraWalk: 120) && !reach.needsRun(due: Plan.at(3), extraWalk: 120))
+        #expect(!reach.canCatch(due: Plan.t0, at: along))
+        #expect(reach.needsRun(due: Plan.at(1.5), at: along) && !reach.needsRun(due: Plan.at(3), at: along))
     }
 
     /// Every one you could get, soonest first, with yours and one you've tapped always there.
@@ -57,11 +63,92 @@ struct CatchableBusesTests {
 
     /// Due before the stop you'd wait at is one thing; another line's own stop is further on.
     @Test func aBusFromAnotherStopNeedsTheWalkToIt() {
-        let reach = BusReach(ready: Plan.at(4), now: Plan.t0)
-        let all = [bus("near", due: 4), bus("far", "380", due: 4, extraWalk: 180), bus("later", "380", due: 8, extraWalk: 180)]
+        let reach = BusReach(ready: Plan.at(4), now: Plan.t0, at: Self.own)
+        let all = [bus("near", due: 4, at: Self.own), bus("far", "380", due: 4, at: Self.stop(180)), bus("later", "380", due: 8, at: Self.stop(180))]
         #expect(BusRenderState.catchable(all, yours: nil, selected: nil, reach: reach).map(\.id) == ["near", "later"])
-        #expect(Departure.extraWalk(50) == 0, "one stop, by two sources")
-        #expect(Departure.extraWalk(200) > 120)
+    }
+
+    /// The letter on the flag says which stop it is, on the map as in the departures. Without one,
+    /// two sources can put one stop some way apart.
+    @Test func theMapAndTheDeparturesAgreeWhichStopIsWhich() throws {
+        func north(_ metres: Double) -> Coordinate { Coordinate(latitude: Plan.stop.latitude + metres / 111_320, longitude: Plan.stop.longitude) }
+        for (own, other, metres, walks) in [("E", "Stop E", 90.0, false), ("Stop E", "F", 45, true), (nil, "F", 45, false), (nil, "F", 200, true)] as [(String?, String?, Double, Bool)] {
+            var leg = Plan.bus().legs[1]
+            leg.platform = own
+            var departure = Plan.departure("tfl-a", at: 9)
+            departure.stopCoordinate = north(metres)
+            departure.platform = other
+            var approach = BusSnapshot.Approach(bus: TfLBuses.Bus(id: "tfl-a", coordinate: Plan.stop, destination: "", nextStop: 0, due: [:]), due: Plan.at(9), stopsAway: 1, near: "")
+            approach.stopCoordinate = departure.stopCoordinate
+            approach.stopLetter = other
+            let onTheMap = try #require(leg.stop).walk(to: try #require(approach.stop))
+            #expect(onTheMap == departure.extraWalk(from: leg), "\(own ?? "none") to \(other ?? "none"), \(metres) m")
+            #expect((departure.extraWalk(from: leg) > 0) == walks, "\(own ?? "none") to \(other ?? "none"), \(metres) m")
+        }
+    }
+
+    /// Whatever the seconds: one that's offered can be taken, and says what it does.
+    @Test func whatIsOfferedCanBeTaken() throws {
+        for walk in [0.3, 1, 1.5, 6, 20] {
+            for second in stride(from: 0.0, through: 58, by: 7) {
+                let now = Plan.t0.addingTimeInterval(second), journey = Plan.bus(leaves: 30, walk: walk), ride = journey.legs[1]
+                let departures = stride(from: 0.5, through: 34, by: 0.25).map { Plan.departure("tfl-\($0)", at: $0) }
+                let board = { (leg: Leg) in leg.id == ride.id ? Plan.board(departures) : nil }
+                let plan = PlannedTrip.make(journey, leaving: .leaveNow, now: now, comparing: true, board: board)
+                let first = try #require(departures.first { !$0.isTooSoon(for: plan.reach(for: ride, at: now)) })
+                let taken = PlannedTrip.make(journey, leaving: .leaveNow, held: [ride.id: DeparturePick(first, byYou: true)], now: now, board: board)
+                #expect(taken.service(ride)?.id == first.id && taken.lost.isEmpty, "\(walk) min, \(second) s: \(first.id)")
+                #expect(first.id == plan.service(ride)?.id || (plan.differences[ride.id]?[first.id]).map { $0 < 0 } == true, "\(walk) min, \(second) s: \(first.id)")
+            }
+        }
+    }
+
+    /// One you can't make at a run either isn't one to run for, though it's yours or you've tapped it.
+    @Test func oneThatIsOutOfReachIsNotARun() {
+        let reach = BusReach(ready: Plan.at(6), run: 104, now: Plan.t0)
+        #expect(!reach.canCatch(due: Plan.at(1)) && !reach.needsRun(due: Plan.at(1)))
+        let ride = Plan.bus().legs[1]
+        let choices = DepartureChoices.make(Plan.board([Plan.departure("tfl-a", at: 1), Plan.departure("tfl-b", at: 9)], planned: "tfl-a"), for: ride,
+                                            reach: reach, now: Plan.t0, room: 4).choices
+        #expect(choices.map(\.isYours) == [true, false] && choices.map(\.needsRun) == [false, false])
+    }
+
+    /// Two to run for: the first is on the strip as it is on the map, not pushed off the front of it.
+    @Test func theStripStartsFromTheFirstYoudRunFor() {
+        let ride = Plan.bus().legs[1]
+        let board = Plan.board([1, 4.5, 6, 8.5, 10, 12].map { Plan.departure("tfl-\($0)", at: $0) }, planned: "tfl-8.5")
+        func shown(_ run: TimeInterval) -> [String] {
+            DepartureChoices.make(board, for: ride, reach: BusReach(ready: Plan.at(8), run: run, now: Plan.t0), now: Plan.t0, room: 4).choices.map(\.id)
+        }
+        #expect(shown(4 * 60) == ["tfl-4.5", "tfl-6.0", "tfl-8.5", "tfl-10.0"])
+        #expect(shown(0) == ["tfl-6.0", "tfl-8.5", "tfl-10.0", "tfl-12.0"], "the one just before the first you can make")
+    }
+
+    /// A twenty-minute walk isn't a ten-minute run: the bus you were going for is let go once five
+    /// minutes' running wouldn't do it.
+    @Test func goLetsGoOfABusNobodyCouldRunFor() {
+        let journey = Plan.bus(leaves: 20, walk: 20), ride = journey.legs[1]
+        func goingFor(_ due: Double) -> String? {
+            TripTimeline.make(journey, log: TripLog(began: Plan.t0), current: 0, now: Plan.t0, walkLeft: 20 * 60, insisted: [ride.id], held: [ride.id]) {
+                $0.id == ride.id ? Plan.board([Plan.departure("tfl-a", at: due), Plan.departure("tfl-b", at: 24)], planned: "tfl-a") : nil
+            }.steps[1].service?.id
+        }
+        #expect(goingFor(15) == "tfl-a" && goingFor(14.2) == "tfl-a", "and a minute's grace on top")
+        #expect(goingFor(11) == "tfl-b")
+    }
+
+    /// Which bus a route was for goes with it: a stop's own page has nobody walking to it.
+    @Test func aStopsPageKnowsNothingOfTheRouteBeforeIt() {
+        let journey = Plan.bus(), scene = MapScene()
+        let place = Place(name: "Work", coordinate: Plan.home)
+        let stop = BusStop(id: "490", name: "Stop A", coordinate: Plan.stop, lines: ["244"], isTfL: true)
+        for leave in [{ scene.showHome() }, { scene.showBusStop(stop) }, { scene.showResults([journey]) }] {
+            scene.showJourney(journey, to: place)
+            scene.watch(BusWatch(leg: journey.legs[1]), yours: "tfl-a", reach: BusReach(ready: Plan.at(6), now: Plan.t0))
+            #expect(scene.yourBus == "tfl-a" && scene.busReach != nil)
+            leave()
+            #expect(scene.yourBus == nil && scene.busReach == nil)
+        }
     }
 
     /// The map takes in the couple before yours, never the ones behind it.
@@ -165,6 +252,82 @@ struct CatchableBusesTests {
         #expect(marks([("a", 200, 300), ("tapped", 300, 300)], selected: "tapped")["tapped"] == .due(isAbove: false))
     }
 
+    /// Two nose to tail, and you tap the one that isn't yours: it goes off to the side, and neither
+    /// covers the other. In a queue of tags it isn't the one left out.
+    @Test func theOneYouTappedKeepsClearOfYours() {
+        let places: [(String, CGFloat, CGFloat)] = [("yours", 200, 300), ("tapped", 206, 306)]
+        let shown = marks(places, yours: "yours", selected: "tapped", in: view)
+        #expect(shown["yours"] == .due(isAbove: false) && isAside(shown["tapped"]) && isClear(shown, places, in: view), "\(shown)")
+        let queue = places + [("a", 212, 312), ("b", 194, 294), ("c", 218, 318), ("d", 188, 288)]
+        let all = marks(queue, yours: "yours", selected: "tapped", in: view)
+        #expect(isAside(all["tapped"]) && isClear(all, queue, in: view), "\(all)")
+        #expect(all.values.count { isAside($0) } == BusRenderState.mostAside + 1)
+    }
+
+    /// The one you tapped has been to your stop, or you're aboard yours: with no minutes to say, it never covers yours.
+    @Test func oneYouTappedWithNoTimeNeverCoversYours() {
+        for (due, saysDue) in [(nil, true), (5, false)] as [(Double?, Bool)] {
+            func tapped(_ x: CGFloat, _ y: CGFloat) -> BusRenderState.Mark? {
+                BusRenderState.marks([bus("yours", due: 3), bus("tapped", due: due)], at: ["yours": CGPoint(x: 200, y: 300), "tapped": CGPoint(x: x, y: y)],
+                                     yours: "yours", selected: "tapped", in: view, saysDue: saysDue)["tapped"]
+            }
+            #expect(tapped(200, 282) == nil)
+            #expect(tapped(236, 318) == .dot)
+            #expect(tapped(300, 300) == .due(isAbove: false))
+        }
+    }
+
+    /// TfL goes quiet on the way to the stop: only yours stays, where it was. With none known to be
+    /// yours, the ones that were on show do, never every bus on the road.
+    @Test func withNoWordFromTfLOnlyYoursStays() {
+        let all = [bus("a", due: nil), bus("yours", due: nil), bus("far", due: nil)]
+        #expect(BusRenderState.lastSeen(all, yours: "yours", selected: nil, drawn: ["a", "yours"]).map(\.id) == ["yours"])
+        #expect(BusRenderState.lastSeen(all, yours: "yours", selected: "a", drawn: []).map(\.id) == ["a", "yours"])
+        #expect(BusRenderState.lastSeen(all, yours: nil, selected: nil, drawn: ["a", "yours"]).map(\.id) == ["a", "yours"])
+        #expect(BusRenderState.lastSeen(all, yours: "gone", selected: nil, drawn: []).isEmpty)
+        // The page goes on knowing which was yours, until it's another ride's or another page.
+        let journey = Plan.bus(), scene = MapScene(), watch = BusWatch(leg: journey.legs[1])
+        scene.showJourney(journey, to: Place(name: "Work", coordinate: Plan.home))
+        scene.watch(watch, yours: "tfl-a", reach: nil)
+        scene.watch(watch, yours: nil, reach: nil)
+        #expect(scene.yourBus == nil && scene.lastBus == "tfl-a")
+        scene.watch(nil, yours: nil, reach: nil)
+        #expect(scene.lastBus == nil)
+    }
+
+    /// Of the buses still to start only the next is drawn, or they'd pile up at the first stop; the one
+    /// you're going for is there however many are in front of it.
+    @Test func yoursIsDrawnWhileItWaitsBehindAnother() {
+        let first = TfLBuses.Route.Stop(id: "A", name: "First", letter: nil, coordinate: Plan.home)
+        let yours = TfLBuses.Route.Stop(id: "B", name: "Yours", letter: nil, coordinate: Plan.stop)
+        let route = TfLBuses.Route(lineID: "1", direction: "outbound", stops: [first, yours], path: [Plan.home, Plan.stop], stopAlong: nil)
+        func waiting(_ id: String, _ minutes: Double) -> TfLBuses.Bus {
+            TfLBuses.Bus(id: id, coordinate: Plan.home, destination: "", nextStop: 0, due: ["A": Plan.at(minutes), "B": Plan.at(minutes + 4)], waiting: true)
+        }
+        let all = [waiting("next", 4), waiting("yours", 12), waiting("later", 20)]
+        #expect(LiveBusStore.filterDrawn(all, on: route, at: Plan.t0).map(\.id) == ["next"])
+        #expect(LiveBusStore.filterDrawn(all, on: route, at: Plan.t0, kept: ["yours"]).map(\.id) == ["next", "yours"])
+    }
+
+    /// Two stops you might be at: whichever gets you to a bus sooner.
+    @Test func aBusIsReachedFromTheNearerOfTwoStops() {
+        let far = Self.stop(200)
+        // Four minutes to your own, and past it another three to the far one, where you're going.
+        let reach = BusReach(ready: Plan.at(4 + 200 / 60), run: 60, now: Plan.t0, at: far).or(BusReach(ready: Plan.at(4), run: 60, now: Plan.t0, at: Self.own))
+        #expect(reach.canCatch(due: Plan.at(4), at: Self.own) && !reach.needsRun(due: Plan.at(4), at: Self.own))
+        #expect(reach.canCatch(due: Plan.at(3), at: Self.own) && reach.needsRun(due: Plan.at(3), at: Self.own))
+        #expect(!reach.canCatch(due: Plan.at(4), at: far) && reach.needsRun(due: Plan.at(6.5), at: far) && !reach.needsRun(due: Plan.at(7.5), at: far))
+    }
+
+    /// "May not run" and "run for it" don't go together.
+    @Test func nobodyIsToldToRunForOneThatMayNotCome() {
+        let reach = BusReach(ready: Plan.at(6), run: 180, now: Plan.t0)
+        var departure = Plan.departure("t-3", at: 3.5)
+        #expect(departure.needsRun(for: reach))
+        departure.reportedClosed = Plan.t0
+        #expect(!departure.needsRun(for: reach) && !departure.isTooSoon(for: reach))
+    }
+
     /// Coming down to the stop from the north, its minutes go over it: the stop and you are under it.
     @Test func minutesKeepOffTheStop() {
         #expect(marks([("yours", 200, 300)], yours: "yours", stop: CGPoint(x: 200, y: 320)) == ["yours": .due(isAbove: true)])
@@ -202,8 +365,8 @@ struct CatchableBusesTests {
         #expect(plan.service(ride)?.id == "yours", "nobody is sent running by themselves")
         let saved = try #require(plan.runs[ride.id])
         #expect(abs(saved - 3 * 60) < 1, "half of the six minutes, not \(saved)")
-        let ready = try #require(plan.ready[ride.id])
-        let shown = DepartureChoices.make(plan.board(ride), for: ride, ready: ready, run: plan.runs[ride.id] ?? 0, now: Plan.t0,
+        let reach = plan.reach(for: ride, at: Plan.t0)
+        let shown = DepartureChoices.make(plan.board(ride), for: ride, reach: reach, now: Plan.t0,
                                           differences: plan.differences[ride.id] ?? [:], room: 4).choices
         let run = try #require(shown.first { $0.id == "run" })
         #expect(run.needsRun && !run.isTooSoon && run.caption == "−6 min")
@@ -211,10 +374,9 @@ struct CatchableBusesTests {
         #expect(DepartureChoices.spoken(run, ride: ride, now: Plan.t0).contains("gets you there 6 min sooner, if you run"))
         #expect(shown.first { $0.id == "gone" }.map(\.isTooSoon) ?? true)
         // The map goes by the same.
-        let reach = BusReach(ready: ready, run: plan.runs[ride.id] ?? 0, now: Plan.t0)
         for departure in departures {
-            #expect(reach.canCatch(due: departure.expected) == !departure.isTooSoon(for: ride, ready: ready, run: plan.runs[ride.id] ?? 0), "\(departure.id)")
-            #expect(reach.needsRun(due: departure.expected) == departure.needsRun(for: ride, ready: ready, now: Plan.t0), "\(departure.id)")
+            #expect(reach.canCatch(due: departure.expected) == !departure.isTooSoon(for: reach), "\(departure.id)")
+            #expect(reach.needsRun(due: departure.expected) == departure.needsRun(for: reach), "\(departure.id)")
         }
         // Taken, it's yours, and the page says what it asks of you.
         let taken = PlannedTrip.make(journey, leaving: .leaveNow, held: [ride.id: DeparturePick(departures[1], byYou: true)], now: Plan.t0) {

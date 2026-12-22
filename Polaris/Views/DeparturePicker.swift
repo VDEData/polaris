@@ -5,9 +5,8 @@ import SwiftUI
 struct DeparturePicker: View {
     let board: DepartureBoard?
     let ride: Leg
-    /// When you can be at the stop at the soonest, and how much sooner than that at a run.
-    var ready: Date
-    var run: TimeInterval = 0
+    /// Which of them you could be there for.
+    var reach: BusReach
     var now: Date
     /// What each would do to when you get there.
     var differences: [String: TimeInterval]?
@@ -49,7 +48,7 @@ struct DeparturePicker: View {
     // MARK: One control
 
     private var control: some View {
-        let shown = DepartureChoices.make(board, for: ride, ready: ready, run: run, now: now, differences: differences, room: Self.room(width: width, segment: segment, more: more))
+        let shown = DepartureChoices.make(board, for: ride, reach: reach, now: now, differences: differences, room: Self.room(width: width, segment: segment, more: more))
         let mixed = isShared || shown.choices.contains { $0.line != nil }
         return HStack(spacing: 0) {
             ForEach(shown.choices) { choice in
@@ -142,7 +141,7 @@ struct DeparturePicker: View {
 
     /// Side by side they would be cut off: one under another, yours ticked.
     private var rows: some View {
-        let shown = DepartureChoices.make(board, for: ride, ready: ready, run: run, now: now, differences: differences, room: 4)
+        let shown = DepartureChoices.make(board, for: ride, reach: reach, now: now, differences: differences, room: 4)
         let mixed = isShared || shown.choices.contains { $0.line != nil }
         return VStack(alignment: .leading, spacing: 0) {
             ForEach(shown.choices) { choice in

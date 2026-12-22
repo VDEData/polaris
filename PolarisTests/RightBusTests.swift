@@ -68,13 +68,13 @@ import Testing
             leg.id == ride.id ? P.board([P.departure("tfl-A", at: 6), P.departure("tfl-B", at: 15)])
                 : P.board([P.departure("X", "Southeastern", at: 22, ride: 10, mode: .rail)], planned: "X")
         }
-        let shown = DepartureChoices.make(plan.board(ride), for: ride, ready: P.at(5), now: P.t0, differences: plan.differences[ride.id], room: 4)
+        let shown = DepartureChoices.make(plan.board(ride), for: ride, reach: BusReach(ready: P.at(5), now: P.t0, at: ride.stop), now: P.t0, differences: plan.differences[ride.id], room: 4)
         let later = try #require(shown.choices.last)
         #expect(later.caption == "in 15 min" && later.isWait && !later.isYours)
         #expect(DepartureChoices.spoken(later, ride: ride, now: P.t0).contains("leaves in 15 min"))
         // An hour off and not yours, it isn't called yours.
         let far = DepartureChoices.make(P.board([P.departure("tfl-A", at: 6), P.departure("s1", at: 75)], planned: "tfl-A"),
-                                        for: ride, ready: P.at(5), now: P.t0, differences: [:], room: 4)
+                                        for: ride, reach: BusReach(ready: P.at(5), now: P.t0, at: ride.stop), now: P.t0, differences: [:], room: 4)
         #expect(far.choices.map(\.caption) == ["in 6 min", "later"])
     }
 
