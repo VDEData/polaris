@@ -164,7 +164,7 @@ private fun Disclosure(text: String, open: Boolean, hint: String, style: android
     val c = polaris
     val turned by animateFloatAsState(if (open) 180f else 0f, label = "chevron")
     Row(
-        Modifier.fillMaxWidth().clickable(role = Role.Button, onClickLabel = hint, onClick = toggle).heightIn(min = Dimens.control).then(modifier),
+        Modifier.fillMaxWidth().clickable(role = Role.Button, onClickLabel = hint, onClick = toggle).heightIn(min = Dimens.control).then(modifier).padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Text(text, Modifier.weight(1f, fill = false), style = style, color = c.inkSoft)
