@@ -430,6 +430,50 @@ class LiveTripTest {
         assertTrue(miss.copy(cost = 30, costIsFloor = true, losesConnection = false).isCostly)
     }
 
+    /**
+     * The times beside yours say what each does to the whole trip, as the card's advice does and as
+     * the route's page did before Go: not just when it reaches the change.
+     */
+    @Test fun theOtherDeparturesAreComparedOverTheWholeTrip() = runTest {
+        val journey = Go.bakerloo
+        val first = journey.legs[1]
+        val second = journey.legs[3]
+        val drive = Drive(this, journey, at("06:36:00"), Go.bakerlooBoards(journey), Go.start)
+        val trip = drive.trip
+        drive.tick("06:36:00")
+        // Three minutes later at Baker Street misses the 06:55 Jubilee, and the next is four after it.
+        assertEquals(4, trip.differences(first)["Bakerloo-06:44:00"])
+        assertEquals(8, trip.differences(first)["Bakerloo-06:48:00"])
+        val missed = assertNotNull(trip.ifMissed)
+        assertEquals("Bakerloo-06:44:00", missed.next.id)
+        assertEquals(4, missed.cost)
+        // Yours isn't compared with itself, and one that has gone isn't offered.
+        assertNull(trip.differences(first)["Bakerloo-06:41:00"])
+        assertNull(trip.differences(first)["Bakerloo-06:22:00"])
+        // The train after the change too.
+        assertEquals(4, trip.differences(second)["Jubilee-06:59:00"])
+        assertEquals(at("06:52:00"), trip.ready(second))
+
+        // You set off at 06:36, not 06:34, with five minutes to walk; early, it's by what's left too.
+        assertTrue(assertNotNull(trip.ready(first)) <= at("06:41:00"))
+        val sooner = Drive(this, journey, at("06:28:00"), Go.bakerlooBoards(journey), Go.start)
+        val early = sooner.trip
+        sooner.tick("06:28:00")
+        assertTrue(assertNotNull(early.ready(first)) <= at("06:33:00"))
+        assertNotNull(early.differences(first)["Bakerloo-06:34:00"])
+
+        // Taking one moves the comparison to it.
+        trip.pick(assertNotNull(trip.board(first)?.departures?.firstOrNull { it.id == "Bakerloo-06:44:00" }), first)
+        assertEquals(at("07:24:00"), trip.eta)
+        assertEquals(-4, trip.differences(first)["Bakerloo-06:41:00"])
+
+        // On it, there's nothing left to choose.
+        drive.tick("06:44:10", Go.paddington)
+        trip.take(LiveTrip.Step.Boarded(first))
+        assertTrue(trip.differences(first).isEmpty())
+        assertTrue(trip.differences(second).isNotEmpty())
+    }
+
     // Already aboard
 
     private fun busJourney(t0: Instant) = Go.busJourney(t0)

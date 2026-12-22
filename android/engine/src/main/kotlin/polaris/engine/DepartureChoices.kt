@@ -33,7 +33,7 @@ data class DepartureChoices(
         data object Cancelled : Caption
         /** TfL said a while ago that it couldn't run. */
         data object MayNotRun : Caption
-        /** Yours, in this many minutes: none is now. */
+        /** Yours, or one that can't be compared, in this many minutes: none is now. */
         data class In(val minutes: Int) : Caption
         /** Yours, an hour or more away: the time above says enough. */
         data object Yours : Caption
@@ -69,10 +69,10 @@ data class DepartureChoices(
             }
             start = maxOf(0, minOf(start, open.size - room))
             val shown = open.subList(start, minOf(open.size, start + room))
-            return DepartureChoices(shown.map { choice(it, board, ride, ready, now, differences[it.id]) }, open.size - shown.size)
+            return DepartureChoices(shown.map { choice(it, board, ride, ready, now, differences[it.id], isWholeRoute = differences.isNotEmpty()) }, open.size - shown.size)
         }
 
-        private fun choice(departure: Departure, board: DepartureBoard, ride: Leg, ready: Instant, now: Instant, difference: Int?): Choice {
+        private fun choice(departure: Departure, board: DepartureBoard, ride: Leg, ready: Instant, now: Instant, difference: Int?, isWholeRoute: Boolean): Choice {
             val yours = departure.id == board.plannedId
             val caption = when {
                 departure.notRunning != null -> Caption.NotRunning
@@ -80,6 +80,8 @@ data class DepartureChoices(
                 departure.reportedClosed != null -> Caption.MayNotRun
                 yours -> wait(departure.expected, now)
                 departure.isTooSoon(ride, ready) -> Caption.TooSoon
+                // Past what the later rides' boards cover: when it leaves, not a comparison of another kind.
+                isWholeRoute && difference == null -> wait(departure.expected, now)
                 else -> change(difference ?: board.arrivalMinutes(departure) ?: Strip.shownMinutes(ride.departure, departure.expected))
             }
             val isOtherLine = ride.line != null && Journey.normalise(ride.line) != Journey.normalise(departure.line)

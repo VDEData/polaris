@@ -77,6 +77,19 @@ data class DepartureBoard(
         })
     }
 
+    /**
+     * What the stop's own feed warns of, unless [notices] on the ride already say it: TfL's word on
+     * the line is the better one, but "Stop closed" is not about the line.
+     */
+    fun alert(notices: List<ServiceNotice>, line: String?): ServiceAlert? {
+        if (notices.isEmpty()) return alerts.firstOrNull()
+        val named = line?.ifEmpty { null }?.let { Regex("\\b${Regex.escape(it)}\\b", RegexOption.IGNORE_CASE) }
+        return alerts.firstOrNull { alert ->
+            named?.containsMatchIn(alert.header) != true &&
+                notices.none { it.title.contains(alert.header, ignoreCase = true) || it.detail.contains(alert.header, ignoreCase = true) }
+        }
+    }
+
     private val running: List<Departure> get() = departures.filter { !it.isCancelled }
 
     /**

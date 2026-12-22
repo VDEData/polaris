@@ -26,9 +26,11 @@ data class Reach(
         /**
          * The rule for the leg at [index] of [journey]. Of what the search asked for ([leaving]) only
          * a leave time moves a first ride: leaving now or arriving by a time says nothing about when
-         * you set off.
+         * you set off. [underWay] is during Go, when the journey's times are the trip's as it's going:
+         * the walk to the first ride may be half done, so that ride is reached when the walk ends, as
+         * a change is.
          */
-        fun forRide(index: Int, journey: Journey, leaving: TimeMode): Reach {
+        fun forRide(index: Int, journey: Journey, leaving: TimeMode, underWay: Boolean = false): Reach {
             val asked = (leaving as? TimeMode.DepartAt)?.at
             val before = journey.legs.take(index)
             val previous = before.indexOfLast { it.mode.isTransit }
@@ -37,6 +39,7 @@ data class Reach(
                 val walk = before.drop(previous + 1).sumOf { it.duration }
                 return Reach(notBefore = before[previous].arrival.plusSeconds(walk))
             }
+            if (underWay && before.isNotEmpty()) return Reach(notBefore = before.last().arrival)
             // The first ride: the walk there, from now or from the time you asked to leave.
             return Reach(notBefore = asked, leadIn = before.sumOf { it.duration })
         }

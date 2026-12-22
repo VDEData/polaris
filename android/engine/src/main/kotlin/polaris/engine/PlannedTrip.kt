@@ -75,7 +75,7 @@ data class PlannedTrip(
         const val WORTH_CHANGING_SECONDS = 3 * 60.0
 
         /** As many of a ride's other departures as are worked out: more than any screen shows at once. */
-        private const val COMPARED = 24
+        internal const val COMPARED = 24
 
         /** How many are weighed up to go for: the first few you can make, or the ones nearest a plan to be there by a time. */
         private const val SOONEST_WEIGHED = 6

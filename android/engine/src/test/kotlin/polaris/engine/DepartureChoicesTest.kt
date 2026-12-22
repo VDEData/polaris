@@ -54,6 +54,13 @@ class DepartureChoicesTest {
         assertEquals(listOf(null, "380"), shown.choices.map { it.line })
     }
 
+    /** Past what the later rides' boards cover: when it leaves, never a comparison of another kind. */
+    @Test fun oneThatCantBeComparedOverTheWholeRouteSaysOnlyWhenItLeaves() {
+        val board = DepartureBoard("Stop", every(6, 9, 12), plannedId = "d6")
+        val shown = DepartureChoices.make(board, ride, at(5), at(0), mapOf("d9" to 10), room = 4).choices
+        assertEquals(listOf(Caption.In(6), Caption.Change(10), Caption.In(12)), shown.map { it.caption })
+    }
+
     @Test fun yoursCountsDownThenSaysOnlyThatItsYours() {
         assertEquals(Caption.In(0), choices(every(9), "d9", ready = 6, now = 8.5).choices[0].caption)
         assertEquals(Caption.In(0), choices(every(9), "d9", ready = 6, now = 9.5).choices[0].caption)

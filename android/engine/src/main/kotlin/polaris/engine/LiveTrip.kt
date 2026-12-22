@@ -114,6 +114,9 @@ class LiveTrip(
         private set
     var timeline: TripTimeline
         private set
+    /** When the ride you're on gets in and the seconds of walking left, as the timeline was last worked out from. */
+    private var arrivalTimed: Instant? = null
+    private var walkLeftTimed: Double? = null
     var replan: ReplanState = ReplanState.Idle
         private set
     var replanWatch = Replan.Watch()
@@ -316,6 +319,47 @@ class LiveTrip(
     private fun rawBoard(ride: Leg): DepartureBoard? {
         val planned = journey.legs.firstOrNull { it.id == ride.id } ?: ride
         return live.board(planned, timetable(planned), now)?.going(picks[ride.id])
+    }
+
+    /** When you can be at the stop of a ride still ahead, at the soonest. */
+    fun ready(ride: Leg): Instant? {
+        val index = journey.legs.indexOfFirst { it.id == ride.id }
+        if (index < legIndex || index < 0) return null
+        val planned = Reach.forRide(index, timeline.journey, query.time, underWay = true).earliest(now)
+        // On the walk there: by the walking that's left, as you may have set off before the plan did.
+        if (index != legIndex + 1 || leg.mode.isTransit) return planned
+        return minOf(planned, now.plusSeconds(walkLeftTimed ?: leg.duration))
+    }
+
+    /** What [differences] was worked out from. */
+    private data class Compared(val timeline: TripTimeline, val boards: List<DepartureBoard?>, val leg: Int, val minute: Long)
+    private val compared = mutableMapOf<String, Pair<Compared, Map<String, Int>>>()
+
+    /**
+     * What taking each other departure of a ride still ahead would do to when you get there, in
+     * minutes, through every change after it, as on the route's page before Go. By departure; one
+     * whose later rides are past what their boards cover is left out.
+     */
+    fun differences(ride: Leg): Map<String, Int> {
+        val index = journey.legs.indexOfFirst { it.id == ride.id }
+        if (index < 0 || index < legIndex || (index == legIndex && boarded)) return emptyMap()
+        val yours = timeline.steps.getOrNull(index)?.service?.id ?: return emptyMap()
+        val boards = journey.legs.map { if (it.mode.isTransit) rawBoard(it) else null }
+        val from = Compared(timeline, boards, legIndex, Math.floorDiv(now.epochSecond, 60L))
+        compared[ride.id]?.let { (known, differences) -> if (known == from) return differences }
+        val ready = ready(ride) ?: now
+        val open = boards[index]?.departures.orEmpty().filter {
+            !it.isCancelled && it.id != yours && it.expected >= ready.plusSeconds(it.extraWalk(ride) - PlannedTrip.HURRY_SECONDS)
+        }
+        val differences = open.take(PlannedTrip.COMPARED).mapNotNull { departure ->
+            val other = timed { leg ->
+                val at = journey.legs.indexOfFirst { it.id == leg.id }
+                boards.getOrNull(at)?.let { if (at == index) it.copy(plannedId = departure.id, isInsisted = true) else it }
+            }
+            if (other.steps.any { it.isEstimate }) null else departure.id to Strip.shownMinutes(timeline.arrival, other.arrival)
+        }.toMap()
+        compared[ride.id] = from to differences
+        return differences
     }
 
     /** Takes another departure for a ride still to come, as you do on the route's page before Go. */
@@ -1167,9 +1211,13 @@ class LiveTrip(
         // be past it, and jumping to the fix comes next, so it keeps its planned time, as with no fix.
         val offWalk = !catchingUp && walkProgress == null && trustedPosition != null
         val metresLeft = walkProgress?.remaining ?: if (offWalk) remainingWalk else null
-        val walkLeft = if (!leg.mode.isTransit) metresLeft?.let { it / pace } else null
-        timeline = TripTimeline.make(journey, log, legIndex, now, arrival, walkLeft) { rawBoard(it) }
+        arrivalTimed = arrival
+        walkLeftTimed = if (!leg.mode.isTransit) metresLeft?.let { it / pace } else null
+        timeline = timed { rawBoard(it) }
     }
+
+    private fun timed(board: (Leg) -> DepartureBoard?): TripTimeline =
+        TripTimeline.make(journey, log, legIndex, now, arrivalTimed, walkLeftTimed, board)
 
     /** The card and the alerts follow the timeline, and Go looks for a reason to re-plan. */
     private fun publish() {
