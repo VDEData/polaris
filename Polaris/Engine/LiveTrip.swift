@@ -377,6 +377,18 @@ final class LiveTrip {
         let age = now.timeIntervalSince(fix.at)
         if leg.mode.isTransit {
             guard age <= Self.rideFixMaxAge else { return nil }
+    /// Location is allowed but only roughly, so no fix is ever good enough to follow you by.
+    var locationIsApproximate: Bool { location.isApproximate }
+    /// Notifications are off for Polaris: nothing can tell you to get off with the phone locked.
+    private(set) var alertsBlocked = false
+
+    /// Looks at what Settings allow now: once alerts are handed over, and when you come back to
+    /// Polaris. Turned on since, the alerts still to come are handed over again: they went nowhere.
+    func checkPermissions() async {
+        guard let allowed = await alerts.allowed(), !arrived, !abandoned, allowed != !alertsBlocked else { return }
+        alertsBlocked = !allowed
+        if allowed, let sentAlerts { alerts.schedule(sentAlerts) }
+    }
             guard let since = log.boardings[legIndex]?.at ?? (isWaiting ? nil : rideDeparture) else { return fix }
             return fix.at >= since ? fix : nil
         }
@@ -1500,6 +1512,7 @@ final class LiveTrip {
                          gone: gone, missedSaid: missedSaid, missedSeenFor: missedSeenFor)
     }
 
+            Task { [weak self] in await self?.checkPermissions() }
     /// Keeps the trip for a relaunch, when something worth keeping has changed: a step, a
     /// boarding, a leg ended, a Switch, a search or a declined offer (not a walk's seconds).
     private func persist() {

@@ -20,10 +20,13 @@ struct TripAlert: Equatable, Sendable {
     func offer(_ message: Replan.Message?)
     /// Fires a live proximity nudge immediately (e.g. "Get off at Bank next").
     func notifyNow(_ alert: TripAlert)
+    /// Whether Settings let them show, as of now; nil where nobody has been asked yet.
+    func allowed() async -> Bool?
 }
 
 extension TripAlertScheduling {
     func notifyNow(_ alert: TripAlert) {}
+    func allowed() async -> Bool? { true }
 }
 
 /// Timed nudges while a trip is live: when to leave, and when to get off. Timed
@@ -127,11 +130,44 @@ extension TripAlerts {
 }
 
 /// Trip alerts as local notifications. Changes go one after another, so an End
-/// straight after a re-time can't leave alerts behind it; permission is asked once.
+/// straight after a re-time can't leave alerts behind it; permission is asked once, and what
+/// Settings say is read each time, as it can change on the way.
 @MainActor
 final class SystemTripAlerts: TripAlertScheduling {
+    private let status: @MainActor () async -> UNAuthorizationStatus
+    private let ask: @MainActor () async -> Bool
     private var queue: Task<Void, Never>?
-    private var authorised: Bool?
+
+    /// `status`: what Settings say. `ask`: the system's own question. Tests give their own.
+    init(status: @escaping @MainActor () async -> UNAuthorizationStatus = {
+             await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+         },
+         ask: @escaping @MainActor () async -> Bool = {
+             (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])) == true
+         }) {
+        self.status = status
+        self.ask = ask
+    }
+
+    /// After anything already on its way, so the answer to a question on screen is waited for.
+    func allowed() async -> Bool? {
+        await queue?.value
+        return switch await status() {
+        case .notDetermined: nil
+        case .denied: false
+        default: true
+        }
+    }
+
+    /// Whether a notification may go out now, asking where nobody has said yet.
+    func mayNotify() async -> Bool {
+        switch await status() {
+        case .notDetermined: await ask()
+        case .denied: false
+        default: true
+        }
+    }
+
     /// Monotonic token so a cancelled/withdrawn offer can never publish out of order after `offer(nil)`.
     private var offerToken = 0
 
@@ -183,10 +219,7 @@ final class SystemTripAlerts: TripAlertScheduling {
         center.removePendingNotificationRequests(withIdentifiers: [TripAlerts.offerID])
         center.removeDeliveredNotifications(withIdentifiers: [TripAlerts.offerID])
         guard let message, token == offerToken else { return }
-        if authorised == nil {
-            authorised = (try? await center.requestAuthorization(options: [.alert, .sound])) == true
-        }
-        guard authorised == true, token == offerToken else { return }
+        guard await mayNotify(), token == offerToken else { return }
         let content = UNMutableNotificationContent()
         content.title = message.title
         content.body = message.detail
@@ -198,10 +231,7 @@ final class SystemTripAlerts: TripAlertScheduling {
 
     private func deliverNow(_ alert: TripAlert) async {
         let center = UNUserNotificationCenter.current()
-        if authorised == nil {
-            authorised = (try? await center.requestAuthorization(options: [.alert, .sound])) == true
-        }
-        guard authorised == true else { return }
+        guard await mayNotify() else { return }
         let id = TripAlerts.prefix + alert.id
         // If this is an immediate proximity get-off nudge ("getoff.now.N"), remove any pending
         // timed copy ("getoff.N") without touching this immediate request ID during later `apply()`.
@@ -219,10 +249,7 @@ final class SystemTripAlerts: TripAlertScheduling {
 
     private func apply(_ alerts: [TripAlert]) async {
         let center = UNUserNotificationCenter.current()
-        if authorised == nil {
-            authorised = (try? await center.requestAuthorization(options: [.alert, .sound])) == true
-        }
-        guard authorised == true else { return }
+        guard await mayNotify() else { return }
         center.removePendingNotificationRequests(withIdentifiers: TripAlerts.allIDs)
         for alert in TripAlerts.toAdd(alerts, now: .now) {
             let content = UNMutableNotificationContent()

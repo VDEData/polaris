@@ -67,6 +67,8 @@ struct GoCard: Equatable {
     var actions: [Action] = []
     /// Urgent guidance (e.g. "Get off next", "Passed stop?") stays ahead of speculative offers.
     var urgent: Bool = false
+    /// Asks you something about the trip ("Did you get on?"), rather than to change a setting.
+    var asks: Bool { actions.contains { $0 != .openSettings } }
 }
 
 /// How Go says times and places.
@@ -454,7 +456,7 @@ extension LiveTrip {
         case .upcoming:
             return upcomingCard
         case .waiting:
-            return goneCard ?? statusCard
+            return goneCard ?? permissionCard ?? statusCard
         case .riding:
             if overshotStop {
                 // On a final-leg ride, omit "I've got off" so tapping it doesn't falsely claim "Arrived".
@@ -477,22 +479,35 @@ extension LiveTrip {
                     urgent: true
                 )
             }
-            return statusCard
+            return permissionCard ?? statusCard
         case .walking, .changing:
-            if let card = connectionCard { return card }
-            if let card = statusCard { return card }
-            if locationDenied {
-                return GoCard(
-                    title: "Location is off",
-                    detail: "Turn on Location in Settings so Go can follow your walk and tell you when to get off.",
-                    symbol: "location.slash",
-                    tone: .warning,
-                    actions: [.openSettings]
-                )
-            }
+            if let card = connectionCard ?? statusCard ?? permissionCard { return card }
             if position == nil { return GoCard(title: "Waiting for your location", symbol: "location.slash", tone: .calm) }
             return nil
         }
+    }
+
+    /// What Settings stop Go from doing, with the way there: seeing where you are, or telling you
+    /// to get off a ride still to come.
+    private var permissionCard: GoCard? {
+        if locationDenied {
+            return GoCard(title: "Location is off",
+                          detail: "Turn on Location in Settings so Go can follow your walk and tell you when to get off.",
+                          symbol: "location.slash", tone: .warning, actions: [.openSettings])
+        }
+        if locationIsApproximate {
+            return GoCard(title: "Precise Location is off", detail: "Turn it on in Settings so Go can follow you.",
+                          symbol: "location.slash", tone: .warning, actions: [.openSettings])
+        }
+        guard alertsBlocked, journey.legs.dropFirst(legIndex).contains(where: \.mode.isTransit) else { return nil }
+        return GoCard(title: "Get-off alerts are off", detail: "Turn on notifications in Settings to be told when to get off.",
+                      symbol: "bell.slash", tone: .warning, actions: [.openSettings])
+    }
+
+    /// What End stops, for its question. Not alerts that weren't going to come.
+    var endingStops: String {
+        alertsBlocked ? "Live tracking and the Lock Screen view will stop."
+            : "Live tracking, get-off alerts and the Lock Screen view will stop."
     }
 
     private var upcomingCard: GoCard? {

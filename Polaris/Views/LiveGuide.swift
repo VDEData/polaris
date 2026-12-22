@@ -119,13 +119,15 @@ struct LiveGuide: View {
     @Environment(LiveBusStore.self) private var buses
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.openURL) private var openURL
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var raisedForSetting = false
 
     /// True when the top map banner is faded out behind a full-height sheet on phone/cover.
     private var bannerHidden: Bool { router.foldX == nil && router.detent == .large }
 
     var body: some View {
         let card = trip.card
-        let cardIsUrgent = card?.urgent == true || card?.actions.isEmpty == false
+        let cardIsUrgent = card?.urgent == true || card?.asks == true
         VStack(alignment: .leading, spacing: 14) {
             LiveGuideHeader(trip: trip, onSettings: onSettings, onEnd: onEnd)
 
@@ -209,8 +211,18 @@ struct LiveGuide: View {
         .onChange(of: trip.offer?.journey.id) { _, offered in
             if offered != nil { raise() }
         }
-        .onChange(of: card?.actions.isEmpty == false) { _, asks in
+        .onChange(of: card?.asks == true) { _, asks in
             if asks { raise() }
+        }
+        // A setting to change raises it once: left off on purpose, it isn't news at every stop.
+        .onChange(of: card?.actions == [.openSettings], initial: true) { _, isSetting in
+            guard isSetting, !raisedForSetting else { return }
+            raisedForSetting = true
+            raise()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            // Back from Settings, perhaps.
+            if phase == .active { Task { await trip.checkPermissions() } }
         }
     }
 
@@ -553,7 +565,7 @@ struct LiveGuideHeader: View {
                     Button("End Journey", role: .destructive, action: onEnd)
                     Button("Keep Going", role: .cancel) {}
                 } message: {
-                    Text("Live tracking, get-off alerts and the Lock Screen view will stop.")
+                    Text(trip.endingStops)
                 }
         }
     }
