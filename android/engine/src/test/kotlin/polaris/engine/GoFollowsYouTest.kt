@@ -379,20 +379,33 @@ class GoFollowsYouTest {
     }
 
     /**
-     * Go pressed at 06:40 with the walk due to end at 06:39. The clock says you're at Paddington;
-     * the first good fix says you're still at the start of the walk, so that's the step.
+     * Go pressed half a minute after the walk was due to end, at 06:39, for the 06:41 the route's page
+     * was going for. The clock says you're at Paddington; the first good fix says you're still at the
+     * start of the walk, so that's the step.
      */
     @Test fun goPressedLateKeepsTheWalk() = runTest {
-        val drive = Drive(this, bakerloo, at("06:40:00"), Go.bakerlooBoards(bakerloo), null)
-        drive.tick("06:40:02")
+        val board = Go.bakerlooBoards(bakerloo).getValue(ride.id)
+        val drive = Drive(this, bakerloo, at("06:39:30"), Go.bakerlooBoards(bakerloo), null, picks = mapOf(ride.id to DeparturePick(assertNotNull(board.planned))))
+        drive.tick("06:39:32")
         assertEquals(1, drive.trip.legIndex)
         // Too vague to say where you are.
-        drive.see(at("06:40:04"), Go.start, accuracy = 90.0)
+        drive.see(at("06:39:34"), Go.start, accuracy = 90.0)
         assertEquals(1, drive.trip.legIndex)
-        drive.see(at("06:40:06"), Go.start)
+        drive.see(at("06:39:36"), Go.start)
         assertEquals(0, drive.trip.legIndex)
         assertEquals(at("06:41:00"), drive.trip.nextRideDeparture)
         assertEquals(Connection.Verdict.missing, drive.trip.connection?.verdict)
+    }
+
+    /** Half a minute later there's no being there for it, hurry or not: the walk is for the next you'll make. */
+    @Test fun goPressedTooLateWalksToTheNext() = runTest {
+        val drive = Drive(this, bakerloo, at("06:40:00"), Go.bakerlooBoards(bakerloo), null)
+        drive.tick("06:40:02")
+        assertEquals(1, drive.trip.legIndex)
+        drive.see(at("06:40:06"), Go.start)
+        assertEquals(0, drive.trip.legIndex)
+        assertEquals(at("06:48:00"), drive.trip.nextRideDeparture)
+        assertEquals(Connection.Verdict.comfortable, drive.trip.connection?.verdict)
     }
 
     @Test fun goPressedLateAtTheStopOrByHandStaysPut() = runTest {

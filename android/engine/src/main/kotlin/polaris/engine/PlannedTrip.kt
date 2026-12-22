@@ -110,8 +110,8 @@ data class PlannedTrip(
             val ride = plan.legs[first]
             val reach = Reach.forRide(first, plan, leaving).let { if (walkLeft == null) it else it.copy(leadIn = walkLeft) }
             val ready = reach.earliest(now)
-            // Never setting off before the time you asked to leave at.
-            val start = maxOf(now, minOf(reach.notBefore ?: now, plan.departure))
+            // Never setting off before the time you asked to leave at, though a planner may have.
+            val start = maxOf(now, reach.notBefore ?: now)
 
             val boards = mutableMapOf<String, DepartureBoard>()
             val picks = mutableMapOf<String, DeparturePick>()
@@ -190,14 +190,21 @@ data class PlannedTrip(
 
             val atStop = mutableMapOf(ride.id to ready)
             for ((index, leg) in plan.legs.withIndex()) if (index > first && leg.mode.isTransit) atStop[leg.id] = timeline.steps[index - 1].arrival
+            // With no saying when yours gets there, there's no saying what another would change.
+            val isGuess = timeline.steps.any { it.isEstimate }
             val differences = if (!comparing || passed || cancelled != null) emptyMap() else plan.transitLegs.mapNotNull { leg ->
                 val known = boards[leg.id] ?: return@mapNotNull null
+                if (isGuess) return@mapNotNull leg.id to emptyMap()
                 val from = atStop.getValue(leg.id)
+                val index = plan.legs.indexOfFirst { it.id == leg.id }
+                // A later ride's departures are still to come in: what an earlier one could meet there isn't known.
+                val isWaiting = plan.legs.drop(index + 1).any { it.mode.isTransit && it.id !in boards }
                 val open = known.departures.filter { !it.isCancelled && it.id != known.plannedId && !it.isTooSoon(leg, from) }
                 leg.id to open.take(COMPARED).mapNotNull { departure ->
                     val other = timed(asked, if (leg.id == ride.id) departure else chosen, leg.id to departure)
                     // Past what a later ride's departures cover it would be a guess.
-                    if (other.steps.any { it.isEstimate }) null else departure.id to Strip.shownMinutes(timeline.arrival, other.arrival)
+                    if (other.steps.any { it.isEstimate } || (isWaiting && departure.expected < timeline.steps[index].departure)) null
+                    else departure.id to Strip.shownMinutes(timeline.arrival, other.arrival)
                 }.toMap()
             }.toMap()
             return PlannedTrip(timeline, boards, picks, lost, atStop, differences, passed, cancelled, missed)
