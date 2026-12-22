@@ -39,6 +39,25 @@ object JourneyMap {
         /** A box no bigger than a street corner (a single point): centre on it instead of fitting. */
         val isPoint: Boolean get() = abs(north - south) < 1e-4 && abs(east - west) < 1e-4
         val centre: Coordinate get() = Coordinate((south + north) / 2, (west + east) / 2)
+
+        /** The longer way across, in metres. */
+        private val span: Double get() = maxOf(metres(Coordinate(south, west), Coordinate(north, west)), metres(centre.copy(longitude = west), centre.copy(longitude = east)))
+
+        /**
+         * The same view with [bus] in it, unless it's so far off that what was shown would shrink to
+         * nothing much. A lone stop has no size of its own: a bus within a mile or so is worth the zoom.
+         */
+        fun takingIn(bus: Coordinate): Bounds {
+            val both = Bounds(minOf(south, bus.latitude), minOf(west, bus.longitude), maxOf(north, bus.latitude), maxOf(east, bus.longitude))
+            return if (both.span <= maxOf(span * 1.6, 2_000.0)) both else this
+        }
+    }
+
+    /** A stop and the streets around it: close enough in for each bus to say when it's due. */
+    fun around(stop: Coordinate, metres: Double = 300.0): Bounds {
+        val lat = metres / 111_320.0
+        val lon = lat / cos(Math.toRadians(stop.latitude))
+        return Bounds(stop.latitude - lat, stop.longitude - lon, stop.latitude + lat, stop.longitude + lon)
     }
 
     data class Drawing(val lines: List<Line>, val stops: List<Stop>, val bounds: Bounds?)

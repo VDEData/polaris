@@ -1,5 +1,6 @@
 package polaris.engine
 
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import java.time.Duration
 import java.time.Instant
@@ -25,6 +26,16 @@ data class Departure(
     val platform: String? = null,
     /** When it reaches the stop the journey gets off at, if it calls there. */
     val arrivalThere: Instant? = null,
+    /**
+     * TfL's reason it can't run, when its way there crosses a stretch with no service: the
+     * timetable still lists it. Such a departure is also [isCancelled], so nothing counts on it.
+     */
+    val notRunning: String? = null,
+    /**
+     * When TfL's status that says it can't run was fetched (null: just now). Once that's older than
+     * a search would use, the board stops striking it and says when TfL said so ([DepartureBoard.asOf]).
+     */
+    val reportedClosed: Instant? = null,
 ) {
     /** Seconds late (negative when early). */
     val delay: Double get() = expected.seconds - scheduled.seconds
@@ -45,8 +56,39 @@ data class DepartureBoard(
     /** The one the journey plans to catch, when the timetable has it. */
     val plannedId: String? = null,
     val alerts: List<ServiceAlert> = emptyList(),
+    /** You chose the planned one yourself: a later ride keeps it for as long as you can make it. */
+    val isInsisted: Boolean = false,
+    /** Bus lines TfL has just listed every bus of ([BusSnapshot.followed]). */
+    val followed: Set<String> = emptySet(),
 ) {
     val planned: Departure? get() = departures.firstOrNull { it.id == plannedId }
+
+    /**
+     * The board as it reads at [now]: a departure struck on TfL's word goes back to the timetable,
+     * keeping when TfL said so, once that word is older than a search would use. A board left open
+     * never shows old status as certain.
+     */
+    fun asOf(now: Instant): DepartureBoard {
+        if (departures.none { it.notRunning != null }) return this
+        return copy(departures = departures.map {
+            val checked = it.reportedClosed
+            if (it.notRunning == null || checked == null || NetworkStatusCache.isFresh(checked, now)) it
+            else it.copy(notRunning = null, isCancelled = false)
+        })
+    }
+
+    /**
+     * What the stop's own feed warns of, unless [notices] on the ride already say it: TfL's word on
+     * the line is the better one, but "Stop closed" is not about the line.
+     */
+    fun alert(notices: List<ServiceNotice>, line: String?): ServiceAlert? {
+        if (notices.isEmpty()) return alerts.firstOrNull()
+        val named = line?.ifEmpty { null }?.let { Regex("\\b${Regex.escape(it)}\\b", RegexOption.IGNORE_CASE) }
+        return alerts.firstOrNull { alert ->
+            named?.containsMatchIn(alert.header) != true &&
+                notices.none { it.title.contains(alert.header, ignoreCase = true) || it.detail.contains(alert.header, ignoreCase = true) }
+        }
+    }
 
     private val running: List<Departure> get() = departures.filter { !it.isCancelled }
 
@@ -81,8 +123,29 @@ data class DepartureBoard(
         return Strip.shownMinutes(planned.arrivalThere ?: planned.expected, other.arrivalThere ?: other.expected)
     }
 
+    /**
+     * Other buses on this board for [leg]: the board only holds what also calls where the ride gets
+     * off, so any of them will do. The ones the ride already lists are left out, soonest first, at
+     * most [Leg.MAX_ALTERNATIVES].
+     */
+    fun alternativeBusLines(leg: Leg): List<Leg.AlternativeLine> {
+        if (leg.mode != LegMode.bus) return emptyList()
+        val listed = leg.allLines.map(Journey::normalise).toSet()
+        return running.filter { it.mode == LegMode.bus && it.line.isNotEmpty() && Journey.normalise(it.line) !in listed }
+            .distinctBy { Journey.normalise(it.line) }
+            .take(Leg.MAX_ALTERNATIVES)
+            .map {
+                Leg.AlternativeLine(
+                    line = it.line, lineColor = it.lineColor ?: leg.lineColor, headsign = it.headsign.ifEmpty { null },
+                    fromName = it.stopName.ifEmpty { leg.fromName }, start = it.stopCoordinate, end = leg.end,
+                )
+            }
+    }
+
     private fun soonestThere(departures: List<Departure>): Departure? =
         departures.minWithOrNull(compareBy<Departure>({ it.arrivalThere ?: it.expected }, { it.expected }))
+
+    companion object
 }
 
 /** Departures within a short walk: one row per line and direction, from its nearest stop. */
@@ -118,20 +181,26 @@ data class NearbyResult(
  * within Transitous's light-use policy.
  */
 class DepartureProvider(private val http: HTTP) {
-    suspend fun board(leg: Leg): DepartureBoard {
+    /** [network] is TfL's status where a search has it, to strike what can't run: see [parseBoard]. */
+    suspend fun board(leg: Leg, network: NetworkStatusCache.Checked? = null): DepartureBoard {
         val request = boardRequest(leg) ?: throw ProviderError.NoRoutes
-        return parseBoard(http.data(request), leg)
+        val data = http.data(request)
+        return withContext(http.reading) { parseBoard(data, leg, network?.status, network?.at) }
     }
 
-    suspend fun nearby(coordinate: Coordinate, now: Instant = Instant.now()): List<NearbyLine> =
-        parseNearby(http.data(nearbyRequest(coordinate, now)), coordinate, now)
+    suspend fun nearby(coordinate: Coordinate, now: Instant = Instant.now()): List<NearbyLine> {
+        val data = http.data(nearbyRequest(coordinate, now))
+        return withContext(http.reading) { parseNearby(data, coordinate, now) }
+    }
 
     suspend fun nearbyWithStops(coordinate: Coordinate, now: Instant = Instant.now()): NearbyResult {
         val data = http.data(nearbyRequest(coordinate, now))
-        return NearbyResult(
-            lines = parseNearby(data, coordinate, now),
-            busStops = parseNearbyStops(data, now),
-        )
+        return withContext(http.reading) {
+            NearbyResult(
+                lines = parseNearby(data, coordinate, now),
+                busStops = parseNearbyStops(data, now),
+            )
+        }
     }
 
     companion object {
@@ -183,7 +252,15 @@ class DepartureProvider(private val http: HTTP) {
             else -> null
         }
 
-        fun parseBoard(data: ByteArray, leg: Leg): DepartureBoard {
+        /**
+         * With [network], a departure whose way to the stop off runs through a stretch TfL reports
+         * with no service is kept but marked not running (and cancelled, so no hint counts on it),
+         * while the status is fresh ([checked], null for just now). Older, the signal may be fixed:
+         * the departure only carries when TfL said it wasn't running ([DepartureBoard.asOf]).
+         */
+        fun parseBoard(
+            data: ByteArray, leg: Leg, network: NetworkStatus? = null, checked: Instant? = null, now: Instant = Instant.now(),
+        ): DepartureBoard {
             val response = HTTP.decode<Response>(data)
             val wantedLine = leg.line?.let(Journey::normalise)
             val seen = mutableSetOf<String>()
@@ -197,14 +274,29 @@ class DepartureProvider(private val http: HTTP) {
                 // Anything that calls where the journey gets off is a way there; without the
                 // trip's stops to check, fall back to the same line.
                 val stops = time.nextStops
+                // Where it calls on the way to the stop off, to check against TfL's closures.
+                var via = leg.intermediateStops
+                var toName = leg.toName
                 if (!stops.isNullOrEmpty()) {
                     val thereIndex = stops.indexOfFirst { isAlighting(it, leg) }
                     if (thereIndex < 0) continue
                     val there = stops[thereIndex]
                     departure = departure.copy(arrivalThere = Time.iso(there.arrival) ?: Time.iso(there.scheduledArrival))
                     if (!(sameLine || departure.mode == leg.mode)) continue
+                    via = stops.take(thereIndex).map { it.name }
+                    toName = there.name
                 } else if (!sameLine) {
                     continue
+                }
+                // One the feed cancels is cancelled whatever TfL says.
+                if (network != null && !departure.isCancelled) {
+                    val ride = Leg(
+                        mode = departure.mode, line = departure.line, fromName = departure.stopName, toName = toName,
+                        departure = departure.expected, arrival = departure.arrivalThere ?: departure.expected, intermediateStops = via,
+                    )
+                    network.closure(ride)?.let { closed ->
+                        departure = departure.copy(isCancelled = true, notRunning = closed.reason(firstSentence = true), reportedClosed = checked)
+                    }
                 }
                 departures += departure
                 val line = leg.line
@@ -235,7 +327,7 @@ class DepartureProvider(private val http: HTTP) {
                 plannedId = planned?.id,
                 // Line news before station notices, which run long.
                 alerts = alerts.sortedBy { it.detail?.length ?: 0 },
-            )
+            ).asOf(now)
         }
 
         fun parseNearby(data: ByteArray, around: Coordinate, now: Instant): List<NearbyLine> {
@@ -409,6 +501,8 @@ sealed interface Loadable<out T> {
 class DepartureStore(
     private val provider: DepartureProvider,
     private val clock: () -> Instant = Instant::now,
+    /** TfL's status as the last search had it, however old. Never asked for on a board's account. */
+    private val network: () -> NetworkStatusCache.Checked? = { null },
 ) {
     private val boards = java.util.concurrent.ConcurrentHashMap<String, Loadable<DepartureBoard>>()
     /** When each board was last fetched successfully (kept a minute) and last asked for at all (the floor). */
@@ -466,7 +560,7 @@ class DepartureStore(
         }
         try {
             if (boards[key]?.value == null) set { boards[key] = Loadable.Loading }
-            val board = provider.board(leg)
+            val board = provider.board(leg, network())
             fetched[key] = now
             failures.remove(key)
             set { boards[key] = Loadable.Loaded(board) }

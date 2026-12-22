@@ -65,6 +65,9 @@ class GoDeviceTest {
             check(AppGraph.cached()?.trips?.trip?.value === trip) { "a new activity started another trip" }
 
             compose.onAllNodes(hasText("End")).onFirst().performClick()
+            // Asked first: ending stops the alerts too.
+            compose.waitUntil(5_000) { compose.onAllNodes(hasText("End trip")).fetchSemanticsNodes().isNotEmpty() }
+            compose.onAllNodes(hasText("End trip")).onFirst().performClick()
             compose.waitUntil(10_000) { compose.onAllNodes(hasText("Go")).fetchSemanticsNodes().isNotEmpty() }
             check(AppGraph.cached()?.trips?.trip?.value == null) { "End left the trip running" }
             compose.waitUntil(10_000) { !java.io.File(context.noBackupFilesDir, "trip.json").exists() }
@@ -132,6 +135,9 @@ class GoDeviceTest {
             check(tapped) { "no notification prompt to allow" }
             compose.waitUntil(15_000) { alarmsSet() > 0 }
             compose.onAllNodes(hasText("End")).onFirst().performClick()
+            // Asked first: ending stops the alerts too.
+            compose.waitUntil(5_000) { compose.onAllNodes(hasText("End trip")).fetchSemanticsNodes().isNotEmpty() }
+            compose.onAllNodes(hasText("End trip")).onFirst().performClick()
             compose.waitUntil(10_000) { alarmsSet() == 0 }
         }
     }

@@ -23,6 +23,8 @@ interface Locator {
     suspend fun current(): Coordinate?
     /** The last fix any app had, without waiting; null without permission. */
     fun last(): Coordinate?
+    /** Where you are now, without waiting: null unless something has had a fix in the last few seconds. */
+    fun recent(): Coordinate? = null
 }
 
 /**
@@ -52,9 +54,11 @@ class AndroidLocator(private val context: Context) : Locator {
             .maxByOrNull { it.time }?.let { Coordinate(it.latitude, it.longitude) }
     }
 
+    override fun recent(): Coordinate? = if (hasPermission) fresh()?.let { Coordinate(it.latitude, it.longitude) } else null
+
     /** The newest last-known fix if it is under [FRESH_FOR_NANOS] old. */
     @SuppressLint("MissingPermission")
-    private fun recent(): Location? {
+    private fun fresh(): Location? {
         val m = manager ?: return null
         val now = SystemClock.elapsedRealtimeNanos()
         return providers().mapNotNull { runCatching { m.getLastKnownLocation(it) }.getOrNull() }
@@ -66,7 +70,7 @@ class AndroidLocator(private val context: Context) : Locator {
     override suspend fun current(): Coordinate? {
         if (!hasPermission) return null
         val m = manager ?: return null
-        recent()?.let { return Coordinate(it.latitude, it.longitude) }
+        recent()?.let { return it }
         val provider = providers().firstOrNull { it != LocationManager.PASSIVE_PROVIDER } ?: return null
         // AndroidX's compat call covers Android 9 and 10 with a complete listener (their
         // LocationListener has abstract provider callbacks) and removes it on cancel. Anything the

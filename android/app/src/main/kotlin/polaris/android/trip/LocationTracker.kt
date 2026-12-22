@@ -15,9 +15,21 @@ import java.time.Instant
 interface LocationTracking {
     /** The latest usable fix; null before the first, and after [stop]. */
     val latest: LiveTrip.Fix?
+    /** Why there can be no fix at all, read afresh each time (it changes in the phone's settings); null when there can. */
+    val problem: LocationProblem? get() = null
     /** Starts listening, if location is allowed (else does nothing; call again once it is). */
     fun start()
     fun stop()
+}
+
+/** Why Go can't see where you are. */
+enum class LocationProblem {
+    /** Polaris isn't allowed any location. */
+    Denied,
+    /** Only approximate location, a kilometre or more out. */
+    Approximate,
+    /** Location is switched off for the whole phone. */
+    PhoneOff,
 }
 
 /**
@@ -31,14 +43,24 @@ class FixKeeper(private val clock: () -> Instant) {
     @Volatile var latest: LiveTrip.Fix? = null
         private set
 
-    /** [ageNanos]: how long before now the fix was taken (from Android's elapsed time, not its wall clock). */
-    fun offer(latitude: Double, longitude: Double, accuracy: Double?, ageNanos: Long, speed: Double?, network: Boolean): Boolean {
+    /**
+     * [ageNanos]: how long before now the fix was taken (from Android's elapsed time, not its wall
+     * clock). A speed or a heading ([course], degrees from north) too unsure to act on is left out,
+     * where the phone says how sure it is.
+     */
+    fun offer(
+        latitude: Double, longitude: Double, accuracy: Double?, ageNanos: Long, speed: Double?, network: Boolean,
+        course: Double? = null, speedAccuracy: Double? = null, courseAccuracy: Double? = null,
+    ): Boolean {
         if (accuracy == null || accuracy >= MAX_ACCURACY_METRES) return false
         if (ageNanos > MAX_AGE_NANOS) return false
         val at = clock().minusNanos(ageNanos.coerceAtLeast(0L))
         val current = latest
         if (current != null && network && (current.accuracy ?: 0.0) < accuracy && java.time.Duration.between(current.at, at).seconds < 10) return false
-        latest = LiveTrip.Fix(Coordinate(latitude, longitude), at, speed, accuracy)
+        latest = LiveTrip.Fix(
+            Coordinate(latitude, longitude), at, speed.takeIf { (speedAccuracy ?: 0.0) <= MAX_SPEED_ERROR }, accuracy,
+            course.takeIf { (courseAccuracy ?: 0.0) <= MAX_COURSE_ERROR },
+        )
         return true
     }
 
@@ -49,6 +71,10 @@ class FixKeeper(private val clock: () -> Instant) {
     companion object {
         const val MAX_ACCURACY_METRES = 100.0
         const val MAX_AGE_NANOS = 120_000_000_000L
+        /** Metres a second: worse than this, a walk and a bus look the same. */
+        const val MAX_SPEED_ERROR = 4.0
+        /** Degrees: worse than this, a heading can't say which way along a road you're going. */
+        const val MAX_COURSE_ERROR = 45.0
     }
 }
 
@@ -65,6 +91,13 @@ class AndroidLocationTracker(
 ) : LocationTracking {
     private val keeper = FixKeeper(clock)
     override val latest: LiveTrip.Fix? get() = keeper.latest
+    override val problem: LocationProblem?
+        get() = when {
+            approximateOnly(context) -> LocationProblem.Approximate
+            !hasPrecise(context) -> LocationProblem.Denied
+            manager?.let { androidx.core.location.LocationManagerCompat.isLocationEnabled(it) } == false -> LocationProblem.PhoneOff
+            else -> null
+        }
     private var listening = false
     private val manager get() = context.getSystemService(LocationManager::class.java)
 
@@ -84,6 +117,9 @@ class AndroidLocationTracker(
         SystemClock.elapsedRealtimeNanos() - location.elapsedRealtimeNanos,
         if (location.hasSpeed()) location.speed.toDouble() else null,
         location.provider == LocationManager.NETWORK_PROVIDER,
+        course = if (location.hasBearing()) location.bearing.toDouble() else null,
+        speedAccuracy = if (location.hasSpeedAccuracy()) location.speedAccuracyMetersPerSecond.toDouble() else null,
+        courseAccuracy = if (location.hasBearingAccuracy()) location.bearingAccuracyDegrees.toDouble() else null,
     )
 
     @SuppressLint("MissingPermission")

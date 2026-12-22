@@ -37,16 +37,32 @@ class TripService : Service() {
         val notification = current ?: minimal(this)
         val type = if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION else 0
         val started = runCatching { ServiceCompat.startForeground(this, TripNotifier.ID_TRIP, notification, type) }.isSuccess
-        if (!started || current == null) {
+        isUp = started && current != null
+        if (!isUp) {
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
             stopSelf()
         }
         return START_NOT_STICKY
     }
 
+    override fun onDestroy() {
+        isUp = false
+        super.onDestroy()
+    }
+
     companion object {
+        /** It is running in front as it should: no need to start it again each time Polaris is opened. */
+        @Volatile var isUp = false
+            private set
+
         /** The trip's notification as last built, for the service to show. */
         @Volatile var current: Notification? = null
+
+        /** The trip has ended and the service is on its way out: the next trip starts it again, however soon. */
+        fun stopping() {
+            current = null
+            isUp = false
+        }
 
         fun minimal(context: Context): Notification = NotificationCompat.Builder(context, TripNotifier.CHANNEL_TRIP)
             .setSmallIcon(R.drawable.go_arrow)
@@ -113,9 +129,10 @@ class TripActionReceiver : BroadcastReceiver() {
 }
 
 /**
- * A timed nudge's alarm: posts it while its trip runs. In this process it asks the trip's notifier
- * (which may have posted it already); with the process gone it reads the saved trip, so a trip
- * ended from the shade, or gone stale, gets nothing.
+ * A timed nudge's alarm: posts it while its trip runs. In this process the trip looks first (it may
+ * not have for a while, with the phone asleep: a bus held up gets in later than when the alarm was
+ * set), then its notifier shows the nudge as it stands now, if it still should. With the process
+ * gone it reads the saved trip, so a trip ended from the shade, or gone stale, gets nothing.
  */
 class TripAlarmReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -137,8 +154,13 @@ class TripAlarmReceiver : BroadcastReceiver() {
             TripNoticePlan.AlarmAction.Rearm -> { TripNotifier.armNudge(context, id, title, body, due.toEpochMilli()); return }
             TripNoticePlan.AlarmAction.Post -> Unit
         }
-        if (graph != null && (running || graph.trips.hasPending)) {
-            if (!running || graph.notifier?.alarmFired(id) != false) TripNotifier.postAlert(context, id, title, body)
+        if (graph != null && running) {
+            graph.trips.look()
+            graph.notifier?.alarmFired(id)
+            return
+        }
+        if (graph != null && graph.trips.hasPending) {
+            TripNotifier.postAlert(context, id, title, body)
             return
         }
         // No trip in this process: only the saved file can say one is still on.

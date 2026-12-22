@@ -526,8 +526,7 @@ class NetworkStatusCache(private val clock: Clock = Clock.systemUTC()) {
     private var cached: Pair<Instant, NetworkStatus>? = null
 
     suspend fun status(http: HTTP, appKey: String?): NetworkStatus? = mutex.withLock {
-        val now = clock.instant()
-        cached?.let { (at, status) -> if (Duration.between(at, now) < freshFor) return@withLock status }
+        cached?.let { (at, status) -> if (isFresh(at, clock.instant())) return@withLock status }
         val status = try {
             NetworkStatus.fetch(http, appKey)
         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -536,15 +535,27 @@ class NetworkStatusCache(private val clock: Clock = Clock.systemUTC()) {
             // Without it the routes still show, just unchecked.
             return@withLock null
         }
-        cached = clock.instant() to status
+        val now = clock.instant()
+        cached = now to status
+        last = Checked(status, now)
         status
     }
 
+    /** A status and when it was fetched. */
+    data class Checked(val status: NetworkStatus, val at: Instant)
+
+    /** The last status fetched, for a departure board: it says how old it is, and isn't fetched for one. */
+    @Volatile var last: Checked? = null
+        private set
+
     /** Forgets the kept status (tests that use the shared cache start from empty). */
-    internal suspend fun clear() = mutex.withLock { cached = null }
+    internal suspend fun clear() = mutex.withLock { cached = null; last = null }
 
     companion object {
         val freshFor: Duration = Duration.ofMinutes(3)
+
+        /** A status this old is as good as a new one: what a search would use without asking again. */
+        fun isFresh(checked: Instant, now: Instant): Boolean = Duration.between(checked, now) < freshFor
 
         /** One for the whole app, as Swift's static `cachedNetwork` is: every search shares it. */
         val shared = NetworkStatusCache()

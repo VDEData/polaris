@@ -1,7 +1,9 @@
 package polaris.android.trip
 
 import android.Manifest
+import android.app.Activity
 import android.app.ActivityManager
+import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -9,6 +11,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.Bundle
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
@@ -37,7 +40,9 @@ import java.time.Instant
  *   keeps time and fixes with the app in the background (it shows the same notification);
  * - the timed nudges (get off next, time to leave) as inexact alarms, and a faster way found while
  *   Polaris isn't in front, on the "Trip alerts" channel.
- * Without the notification permission nothing here is shown and Go carries on in the app.
+ * Without the notification permission nothing here is shown and Go carries on in the app. Each time
+ * Polaris comes back in front everything here is put right again, since notifications or location
+ * may have been turned on in the phone's settings meanwhile.
  */
 class TripNotifier(
     private val context: Context,
@@ -50,9 +55,26 @@ class TripNotifier(
     private var destination = ""
     private var running = false
 
-    val allowed: Boolean
-        get() = Build.VERSION.SDK_INT < 33 ||
-            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+    /** Read afresh each time: it changes in the phone's settings, on any version of Android. */
+    val allowed: Boolean get() = mayPost(context)
+
+    init {
+        (context.applicationContext as? Application)?.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
+            override fun onActivityResumed(activity: Activity) = inFrontAgain()
+            override fun onActivityCreated(activity: Activity, state: Bundle?) {}
+            override fun onActivityStarted(activity: Activity) {}
+            override fun onActivityPaused(activity: Activity) {}
+            override fun onActivityStopped(activity: Activity) {}
+            override fun onActivitySaveInstanceState(activity: Activity, state: Bundle) {}
+            override fun onActivityDestroyed(activity: Activity) {}
+        })
+    }
+
+    private fun inFrontAgain() {
+        nudges.apply()
+        repost()
+        startService()
+    }
 
     private fun channels() {
         val system = context.getSystemService(NotificationManager::class.java) ?: return
@@ -74,18 +96,26 @@ class TripNotifier(
     }
 
     override fun start(destination: String, card: TripCard, adopt: Boolean) {
+        // Allowed only now (asked on this Go tap): the nudges planned before are set.
+        nudges.apply()
+        // Set for later: only its nudges, till Go follows it (the trip starts this again then).
+        if (trip()?.isUpcoming == true) return
         this.destination = destination
         running = true
         shown = null
+        // Following now, so there's nothing left to open Polaris for.
+        manager.cancel("follow", ID_ALERT)
         update(card)
-        // Allowed only now (asked on this Go tap): the nudges planned before are set.
-        nudges.apply()
         startService()
     }
 
-    /** The location-type service, only once precise location is allowed (Android refuses it without location), started while the app is in front. */
+    /**
+     * The location-type service, only once precise location is allowed (Android refuses it without
+     * location), started while the app is in front: a trip set for later whose time comes with the
+     * phone asleep has it from when Polaris is next opened.
+     */
     fun startService() {
-        if (!running || !allowed) return
+        if (!running || !allowed || TripService.isUp) return
         // Approximate location alone can't follow the trip, so no location service runs for it.
         if (!hasPrecise(context) || !inFront()) return
         runCatching { ContextCompat.startForegroundService(context, Intent(context, TripService::class.java)) }
@@ -114,7 +144,7 @@ class TripNotifier(
     override fun end() {
         running = false
         shown = null
-        TripService.current = null
+        TripService.stopping()
         manager.cancel(ID_TRIP)
         manager.cancel(ID_OFFER)
         context.stopService(Intent(context, TripService::class.java))
@@ -125,7 +155,7 @@ class TripNotifier(
      * (`setAndAllowWhileIdle`, no exact-alarm permission); Android may hold one by a few minutes in
      * deep sleep (Doze). [NudgeKeeper] decides which to set, cancel or post now.
      */
-    private val nudges = NudgeKeeper(object : NudgePort {
+    private val port = object : NudgePort {
         override val allowed get() = this@TripNotifier.allowed
         override fun setAlarm(alert: TripAlert) {
             val (title, body) = words.alert(alert)
@@ -135,28 +165,33 @@ class TripNotifier(
         }
         override fun cancelAlarm(id: String) = cancelAlarm(context, id)
         override fun post(alert: TripAlert) {
+            // Polaris is open already: that's what it asks for.
+            if (alert.kind is TripAlert.Kind.Follow && inFront()) return
             channels()
             val (title, body) = words.alert(alert)
-            postAlert(context, alert.id, title, body)
+
+            // In the place of the timed one it says sooner, so the shade never has both.
+            postAlert(context, alert.replaces ?: alert.id, title, body)
         }
+        override fun takeBack(id: String) = manager.cancel(id, ID_ALERT)
         override fun isShowing(id: String) = isShowing(context, id)
-    }, clock)
+    }
+    private val nudges = NudgeKeeper(port, clock)
 
     override fun schedule(alerts: List<TripAlert>) = nudges.schedule(alerts)
 
+    override fun notifyNow(alert: TripAlert) = nudges.now(alert)
+
     fun wasShown(id: String) = nudges.wasShown(id)
 
-    /** A nudge's alarm fired in this process: shown unless it already was. */
-    fun alarmFired(id: String): Boolean {
-        if (nudges.wasShown(id)) return false
-        nudges.shown(id)
-        return true
+    /** A nudge's alarm came in this process: shown as it is planned now, unless it already was, was taken back or has moved. */
+    fun alarmFired(id: String) {
+        nudges.fire(id)?.let(port::post)
     }
 
     override fun cancel() {
         nudges.cancelAll()
-        polaris.engine.TripAlerts.allIds.forEach { manager.cancel(it, ID_ALERT) }
-        manager.cancel(ID_ALERT_SUMMARY)
+        takeBack(manager)
     }
 
     override fun offer(message: ReplanMessage?) {
@@ -187,7 +222,9 @@ class TripNotifier(
             .setSmallIcon(R.drawable.go_arrow)
             .setContentTitle(context.getString(R.string.go_channel_trip))
             .setSilent(true)
-        if (card != null) {
+        if (card != null && card.step is TripCard.Step.There) {
+            b.setContentText(context.getString(R.string.go_arrived_here)).setOngoing(true)
+        } else if (card != null) {
             b.setContentText(context.getString(R.string.go_arrive, words.clock(card.arrival)))
                 .setWhen(card.arrival.toEpochMilli()).setShowWhen(true).setUsesChronometer(true).setChronometerCountDown(true)
                 // The countdown is to the arrival, so it says so, as the full one labels its own.
@@ -207,12 +244,17 @@ class TripNotifier(
         val w = words
         val (title, detail) = cardText(card, w)
         val plan = TripNoticePlan.of(card, clock())
-        val miss = card.miss?.let { missText(it, w) }
+        // Just after one has left, what missing the next would cost is one "Next 09:43" too many.
+        val waiting = card.step as? TripCard.Step.Waiting
+        val miss = card.miss?.takeUnless { waiting?.gone != null || waiting?.missed != null }?.let { missText(it, w) }
         val offer = card.replan?.let { w.said(it).short }
-        val arrive = if (card.countdown != TripCard.Countdown.arrive) context.getString(R.string.go_arrive, w.clock(card.arrival)) else null
-        val label = context.getString(
+        val arrived = card.step is TripCard.Step.There
+        // The walk's own line has its arrival; anything else says it here.
+        val arrive = if (!arrived && card.step !is TripCard.Step.WalkToEnd) context.getString(R.string.go_arrive, w.clock(card.arrival)) else null
+        val label = if (arrived) null else context.getString(
             when (card.countdown) {
                 TripCard.Countdown.leaves -> R.string.go_card_leaves_in
+                TripCard.Countdown.next -> R.string.go_card_next_in
                 TripCard.Countdown.getOff -> R.string.go_card_get_off_in
                 TripCard.Countdown.arrive -> R.string.go_card_arrives_in
             },
@@ -233,11 +275,11 @@ class TripNotifier(
             .setPublicVersion(publicVersion(card))
             .setContentIntent(open(REQUEST_OPEN, null))
             .setDeleteIntent(broadcast(ACTION_DISMISSED))
-            // The countdown to what matters now, ticking by itself.
+            // The countdown to what matters now, ticking by itself (once there, just when that was).
             .setWhen(card.countdownTo.toEpochMilli())
             .setShowWhen(true)
-            .setUsesChronometer(true)
-            .setChronometerCountDown(true)
+            .setUsesChronometer(!arrived)
+            .setChronometerCountDown(!arrived)
             // With no service to clear it (the process gone), it goes by itself when the trip would be stale.
             .setTimeoutAfter(plan.timeoutMillis)
         card.lineColor?.let { builder.setColor(it.toColor().let { c -> android.graphics.Color.argb(c.alpha, c.red, c.green, c.blue) }).setColorized(false) }
@@ -252,24 +294,50 @@ class TripNotifier(
     private fun cardText(card: TripCard, w: GoWords): Pair<String, String> {
         val line = card.line?.let(w::line) ?: ""
         fun platform(raw: String?, bus: Boolean) = raw?.let { context.getString(if (bus) R.string.go_stop else R.string.go_platform, it) }
+        // Counting to the arrival instead, nobody knows when the next one leaves: no time to give.
+        val timed = card.countdown != TripCard.Countdown.arrive
         return when (val step = card.step) {
             is TripCard.Step.Waiting -> {
                 val where = platform(step.platform, step.bus)
-                val title = if (where != null) context.getString(R.string.go_card_leaves_platform, line, w.clock(card.countdownTo), where)
-                else context.getString(R.string.go_card_leaves, line, w.clock(card.countdownTo))
-                title to (step.headsign?.let { context.getString(R.string.go_card_towards, it) } ?: context.getString(R.string.go_card_from, step.from))
+                val towards = step.headsign?.let { context.getString(R.string.go_card_towards, it) } ?: context.getString(R.string.go_card_from, step.from)
+                val gone = step.gone
+                val missed = step.missed
+                // The one after the one missed, or one nobody has a time for: "Next Bakerloo".
+                val which = if (missed != null || !timed) context.getString(R.string.go_next_line, line) else line
+                val leaves = when {
+                    !timed -> if (where != null) context.getString(R.string.go_with_platform, which, where) else which
+                    where != null -> context.getString(R.string.go_card_leaves_platform, which, w.clock(card.countdownTo), where)
+                    else -> context.getString(R.string.go_card_leaves, which, w.clock(card.countdownTo))
+                }
+                when {
+                    gone != null -> context.getString(R.string.go_card_gone, w.clock(gone)) to context.getString(R.string.go_card_say)
+                    missed != null -> context.getString(R.string.go_undo_missed, w.clock(missed)) to leaves
+                    else -> leaves to towards
+                }
             }
-            is TripCard.Step.Riding -> context.getString(R.string.go_card_get_off, w.clock(card.countdownTo)) to when {
-                step.yours != null -> context.getString(R.string.go_card_stop_detail, step.to, context.getString(R.string.go_card_on_the, w.clock(step.yours!!), line))
-                step.stops != null -> context.getString(R.string.go_card_stop_detail, step.to, context.resources.getQuantityString(R.plurals.go_card_stops, step.stops!!, step.stops.toString()))
-                else -> step.to
+            is TripCard.Step.Riding -> {
+                val stops = step.stops?.takeIf { it > 0 }
+                val yours = step.yours
+                when {
+                    step.passed -> context.getString(R.string.go_passed_title, step.to) to context.getString(R.string.go_passed_next)
+                    else -> context.getString(if (step.next) R.string.go_card_off_next else R.string.go_card_get_off, w.clock(card.countdownTo)) to when {
+                        yours != null -> context.getString(R.string.go_card_stop_detail, step.to, context.getString(R.string.go_card_on_the, w.clock(yours), line))
+                        stops != null -> context.getString(R.string.go_card_stop_detail, step.to,
+                            context.resources.getQuantityString(if (step.estimated) R.plurals.go_card_stops_about else R.plurals.go_card_stops, stops, stops.toString()))
+                        else -> step.to
+                    }
+                }
             }
             is TripCard.Step.WalkToRide -> {
                 val where = platform(step.platform, step.bus)
-                val title = if (where != null) context.getString(R.string.go_card_catch_platform, line, w.clock(card.countdownTo), where)
-                else context.getString(R.string.go_card_catch, line, w.clock(card.countdownTo))
-                title to context.getString(R.string.go_walk_to, step.stop)
+                val title = when {
+                    !timed -> if (where != null) context.getString(R.string.go_with_platform, line, where) else context.getString(R.string.go_next_line, line)
+                    where != null -> context.getString(R.string.go_card_catch_platform, line, w.clock(card.countdownTo), where)
+                    else -> context.getString(R.string.go_card_catch, line, w.clock(card.countdownTo))
+                }
+                title to context.getString(if (step.change) R.string.go_card_change_at else R.string.go_walk_to, step.stop)
             }
+            is TripCard.Step.There -> context.getString(R.string.go_arrived_here) to step.destination
             is TripCard.Step.WalkToEnd -> context.getString(R.string.go_walk_to, step.destination) to
                 context.getString(R.string.go_card_walk_left, step.metres?.let(w::distance) ?: w.minutes(step.minutes), w.clock(card.arrival))
         }
@@ -338,11 +406,21 @@ class TripNotifier(
         /** Made once per process, never saved or logged. */
         val TOKEN: String = java.util.UUID.randomUUID().toString()
 
-        /** A timed nudge, posted by its alarm on the "Trip alerts" channel. */
-        fun postAlert(context: Context, id: String, title: String, body: String) {
-            val allowed = Build.VERSION.SDK_INT < 33 ||
+        /** Allowed by the permission Android 13 and later ask for, and not switched off for Polaris in the settings. */
+        fun mayPost(context: Context): Boolean = NotificationManagerCompat.from(context).areNotificationsEnabled() && (
+            Build.VERSION.SDK_INT < 33 ||
                 ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
-            if (!allowed) return
+            )
+
+        /** Every nudge a trip can have left in the shade. */
+        private fun takeBack(manager: NotificationManagerCompat) {
+            (polaris.engine.TripAlerts.allIds + polaris.engine.TripAlerts.immediateIds).forEach { manager.cancel(it, ID_ALERT) }
+            manager.cancel(ID_ALERT_SUMMARY)
+        }
+
+        /** A nudge, on the "Trip alerts" channel. */
+        fun postAlert(context: Context, id: String, title: String, body: String) {
+            if (!mayPost(context)) return
             val open = PendingIntent.getActivity(
                 context, REQUEST_OPEN,
                 Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP).putExtra(EXTRA_OPEN_GO, true),
@@ -410,8 +488,7 @@ class TripNotifier(
             val manager = NotificationManagerCompat.from(context)
             manager.cancel(ID_TRIP)
             manager.cancel(ID_OFFER)
-            polaris.engine.TripAlerts.allIds.forEach { manager.cancel(it, ID_ALERT) }
-            manager.cancel(ID_ALERT_SUMMARY)
+            takeBack(manager)
         }
     }
 }

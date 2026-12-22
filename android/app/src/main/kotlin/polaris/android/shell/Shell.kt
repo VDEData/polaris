@@ -79,6 +79,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.launch
 import polaris.android.map.CameraFocus
 import polaris.android.map.CameraSnapshot
@@ -481,6 +483,7 @@ private fun MapAndSheet(
     var resolvingStopJob by remember { mutableStateOf<Job?>(null) }
 
     val focusCoordinate: (Coordinate) -> Unit = { coord ->
+        shell.busFrames.moved()
         cameraFocus = CameraFocus(coordinate = coord, minZoom = 15.0)
     }
     val openBusStop: (BusStop, String?) -> Unit = { stop, line ->
@@ -539,6 +542,16 @@ private fun MapAndSheet(
             lineWatch != null -> graph.liveBuses.run(lineWatch) { graph.settings.tflKey }
             else -> graph.liveBuses.clear()
         }
+    }
+    // Apart from the watch, so taking another bus marks it at once and asks TfL for nothing.
+    LaunchedEffect(content.busMarks) { graph.liveBuses.mark(content.busMarks) }
+    LaunchedEffect(content.frame) { shell.busFrames.framing(content.frame) }
+    LaunchedEffect(content.frame, content.holdsBus, content.busMarks?.yours) {
+        val frame = content.frame ?: return@LaunchedEffect
+        val yours = content.busMarks?.yours?.takeIf { content.holdsBus } ?: return@LaunchedEffect
+        if (shell.busFrames.holds(frame, yours)) return@LaunchedEffect
+        val bus = graph.liveBuses.rendered.mapNotNull { state -> state.buses.firstOrNull { it.id == yours } }.first()
+        shell.busFrames.take(frame, yours, bus.coordinate)
     }
 
     val sheet = rememberSaveable(saver = SheetState.Saver) { SheetState(Rest.Half, Rest.Half) }
@@ -665,7 +678,7 @@ private fun MapAndSheet(
         PolarisMap(
             drawing = content.drawing,
             others = content.others,
-            frame = if (top is HomePage && keepHomeCamera) null else content.frame,
+            frame = if (top is HomePage && keepHomeCamera) null else shell.busFrames.of(content.frame),
             night = night,
             modifier = Modifier.fillMaxSize().semantics { isTraversalGroup = true; traversalIndex = 1f },
             contentPadding = covered,
@@ -696,7 +709,10 @@ private fun MapAndSheet(
             clock = graph.clock,
             cameraFocus = cameraFocus,
             allowJourneyStopTap = content.allowJourneyStopTap,
-            onCameraMoveStarted = { isCameraMoving = true },
+            onCameraMoveStarted = {
+                isCameraMoving = true
+                shell.busFrames.moved()
+            },
             onRegionChanged = { region, snapshot ->
                 isCameraMoving = false
                 visibleRegion = region
