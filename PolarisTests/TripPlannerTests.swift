@@ -84,6 +84,20 @@ struct TripPlannerTests {
         #expect(taken.journey.arrival == plan.journey.arrival + 15 * 60)
     }
 
+    /// Said once over the list instead of on every row, and only when it's true of them all.
+    @Test func whatEveryDepartureSharesIsSaidOnce() {
+        let (first, other) = (Plan.departure("a", "73", at: 3), Plan.departure("b", "476", at: 6))
+        let both = BoardSheet.Shared([first, other])
+        #expect(both.heading == "73 or 476 to \(StopName.short(first.headsign))")
+        #expect(!both.isOneLine && both.isOnePlatform)
+        var elsewhere = other
+        elsewhere.headsign = "Tottenham Hale"
+        #expect(BoardSheet.Shared([first, elsewhere]).heading == nil)
+        var untimed = other
+        untimed.arrivalThere = nil
+        #expect(BoardSheet.Shared([first, untimed]).heading == nil)
+    }
+
     @Test func theFullListKeepsTheLastCoupleThatHaveGone() {
         let all = [-20, -12, -5, 3, 9].map { Plan.departure("d\(Int($0))", at: $0) }
         #expect(BoardSheet.listed(Plan.board(all), now: Plan.t0).map(\.id) == ["d-12", "d-5", "d3", "d9"])

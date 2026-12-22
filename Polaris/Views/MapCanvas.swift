@@ -595,16 +595,21 @@ struct EstimatedDot: View {
     }
 }
 
-/// Brings your bus into view on a route's page when the map first knows where it is, and when you
-/// pick another. Draws nothing: the buses move all the time, which the map's own body needn't know.
+/// Brings your bus into view on a route's page and its departures: when the map first knows where
+/// it is, when you pick another, and when the view changes. Draws nothing: the buses move all the time, which the map's own body needn't know.
 struct YourBusCamera: View {
     var render: BusRenderState
     var scene: MapScene
 
+    private struct Key: Equatable {
+        var bus: String?
+        var frames: Int
+    }
+
     var body: some View {
         let bus = scene.isJourney ? render.buses.first { $0.id == scene.yourBus } : nil
         Color.clear
-            .onChange(of: bus?.id, initial: true) { if let bus { scene.takeIn(bus: bus.coordinate) } }
+            .onChange(of: Key(bus: bus?.id, frames: scene.busFrames), initial: true) { if let bus { scene.takeIn(bus: bus.coordinate) } }
             .accessibilityHidden(true)
     }
 }

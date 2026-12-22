@@ -362,7 +362,7 @@ final class MapScene {
     func showJourney(_ journey: Journey, to destination: Place) {
         // Back from one of its own pages (its departures): the map stays as it was, buses and all.
         if case .journey(let shown, _) = content, shown.id == journey.id, busStopWatch == nil {
-            if let routeFrame { frame(routeFrame) }
+            if let routeFrame { frame(routeFrame, withBus: holdsBus) }
             return
         }
         content = .journey(journey, destination: destination)
@@ -372,11 +372,14 @@ final class MapScene {
         busStopWatch = nil
         let route = journey.legs.flatMap(\.path)
         routeFrame = route
-        frame(route)
+        holdsBus = true
+        frame(route, withBus: true)
     }
 
     /// What a route's page last put in view: all of it, or the leg picked out.
     private var routeFrame: [Coordinate]?
+    /// Whether that view has room for the bus you're waiting for: not when a train or a walk is picked out.
+    private var holdsBus = false
 
     func focus(_ leg: Leg, extraBusLines: [Leg.AlternativeLine] = []) {
         focusedLeg = leg.id
@@ -384,7 +387,8 @@ final class MapScene {
         // Picking out a walk or a train leaves the buses you're waiting for on the map.
         if let watch = BusWatch(leg: leg, extraLines: extraBusLines) { busWatch = watch }
         routeFrame = leg.path
-        frame(leg.path)
+        holdsBus = leg.mode == .bus
+        frame(leg.path, withBus: holdsBus)
     }
 
     /// The bus ride a route's page is following, and the bus it's going for. The camera stays put.
@@ -397,17 +401,33 @@ final class MapScene {
     /// Your bus is on the map: a route's page widens to take it in, unless you've moved the map or
     /// the bus is so far off that your own route would shrink to fit it.
     func takeIn(bus: Coordinate) {
-        guard isJourney, busStopWatch == nil, !movedByYou, let routeFrame, lastFrame?.coordinates.first == routeFrame.first else { return }
-        let (route, both) = (Self.rect(routeFrame), Self.rect(routeFrame + [bus]))
-        guard max(both.width, both.height) <= max(route.width, route.height) * 1.6 else { return }
-        frame(routeFrame + [bus])
+        guard isJourney, busStopWatch == nil, !movedByYou, let frame = busFrame else { return }
+        let (own, both) = (Self.rect(frame.coordinates), Self.rect(frame.coordinates + [bus]))
+        // A lone stop has no size of its own: a bus within a mile or so is worth the zoom.
+        let limit = max(max(own.width, own.height) * 1.6, 2000 * MKMapPointsPerMeterAtLatitude(bus.latitude))
+        guard max(both.width, both.height) <= limit else { return }
+        self.frame(frame.coordinates + [bus], margin: frame.margin)
+        busFrame = frame
+    }
+
+    /// What's framed on a route's page or its departures, before your bus is added to it.
+    private var busFrame: (coordinates: [Coordinate], margin: Double)?
+    /// Goes up when a view your bus belongs in is framed: time to add it again.
+    private(set) var busFrames = 0
+
+    private func frame(_ coordinates: [Coordinate], margin: Double = 250, withBus: Bool) {
+        frame(coordinates, margin: margin)
+        guard withBus else { return }
+        busFrame = lastFrame
+        busFrames += 1
     }
 
     /// A ride's boarding stop, with its buses coming in. Which buses is up to the page (`watch`).
     func showBoarding(_ leg: Leg) {
         busStopWatch = nil
         if leg.mode == .bus { focusedLeg = leg.id }
-        if let start = leg.start { frame([start], metres: leg.mode == .bus ? 550 : 300) }
+        guard let start = leg.start else { return }
+        frame([start], margin: 300 * MKMapPointsPerMeterAtLatitude(start.latitude), withBus: leg.mode == .bus)
     }
 
     /// A stop near you and one line leaving it, live where it's a London bus.
@@ -529,6 +549,7 @@ final class MapScene {
         guard !coordinates.isEmpty else { return }
         followAskedAt = nil
         lastFrame = (coordinates, margin)
+        busFrame = nil
         movedByYou = false
         applyFrame()
     }

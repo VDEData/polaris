@@ -310,11 +310,11 @@ struct BoardSheet: View {
             list(shown, now: context.date)
                 // The stop's own name is the title, so the list starts at the top of the page.
                 .navigationTitle(StopName.short(shown.board?.stopName ?? leg.fromName))
+                .navigationSubtitle(shared(by: shown, now: context.date).heading ?? "Calling at \(StopName.short(leg.toName))")
                 .onChange(of: watching(shown.board), initial: true) { _, watching in
                     if trip == nil { scene.watch(watching.watch, yours: watching.yours) }
                 }
         }
-        .navigationSubtitle("Calling at \(StopName.short(leg.toName))")
         .lowRestBar()
         .navigationBarTitleDisplayMode(.inline)
         .task(id: scenePhase == .active && trip == nil) {
@@ -326,6 +326,29 @@ struct BoardSheet: View {
             if trip == nil { await planner.refresh(journey, appKey: settings.tflKey) } else { await departures.load(leg, force: true) }
         }
         .onAppear { scene.showBoarding(leg) }
+    }
+
+    /// What every departure listed has in common is said once, over the list, and left off its rows.
+    struct Shared: Equatable {
+        /// "73 or 476 to Stoke Newington", where they all go to the same place.
+        var heading: String?
+        var isOneLine: Bool
+        var isOnePlatform: Bool
+
+        init(_ departures: [Departure]) {
+            let lines = departures.map(\.line).uniqued()
+            let ends = Set(departures.map(\.headsign))
+            isOneLine = lines.count == 1
+            isOnePlatform = Set(departures.map(\.platform)).count == 1
+            // Named only when each says when it gets there: a row with nothing but a time is no use.
+            if departures.count > 1, ends.count == 1, let end = ends.first, !end.isEmpty, lines.count <= 3, departures.allSatisfy({ $0.arrivalThere != nil }) {
+                heading = "\(lines.formatted(.list(type: .or))) to \(StopName.short(end))"
+            }
+        }
+    }
+
+    private func shared(by shown: Shown, now: Date) -> Shared {
+        Shared(shown.board.map { Self.listed($0, now: now) } ?? [])
     }
 
     private struct Watching: Equatable {
@@ -373,7 +396,8 @@ struct BoardSheet: View {
     }
 
     private func rows(_ open: [Departure], of board: DepartureBoard, shown: Shown, now: Date) -> some View {
-        VStack(spacing: 0) {
+        let common = Shared(open)
+        return VStack(spacing: 0) {
             ForEach(Array(open.enumerated()), id: \.element.id) { index, departure in
                 let isYours = departure.id == board.plannedID && departure.notRunning == nil
                 if index > 0 { RowDivider() }
@@ -381,7 +405,8 @@ struct BoardSheet: View {
                     BoardRow(departure: departure, isPlanned: isYours, now: now,
                              difference: isYours ? nil : shown.differences[departure.id] ?? board.arrivalDifference(departure),
                              isTooSoon: shown.ready.map { departure.expected < $0.addingTimeInterval(-PlannedTrip.hurry) } ?? false,
-                             destination: StopName.short(leg.toName))
+                             destination: StopName.short(leg.toName), shared: common,
+                             platform: common.isOnePlatform ? nil : departure.platform.map { leg.standing(at: $0) })
                 }
                 .buttonStyle(.plain)
                 .disabled(departure.isCancelled || departure.notRunning != nil || departure.hasGone(at: now))
@@ -455,6 +480,9 @@ private struct BoardRow: View {
     /// It leaves before you can be at the stop.
     var isTooSoon = false
     var destination: String
+    var shared: BoardSheet.Shared
+    /// Where to stand, when that differs between them.
+    var platform: String?
     @Environment(Router.self) private var router
     @Environment(\.boardIsNarrow) private var boardIsNarrow
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -470,7 +498,7 @@ private struct BoardRow: View {
             if typeSize.isAccessibilitySize { stacked } else { row }
         }
         .padding(.horizontal, 12)
-        .frame(minHeight: 60)
+        .frame(minHeight: shared.heading == nil ? 60 : 52)
         .background {
             if isPlanned { RoundedRectangle(cornerRadius: 12).fill(Theme.tint.opacity(0.12)).padding(3) }
         }
@@ -494,8 +522,8 @@ private struct BoardRow: View {
                     wait(alignment: .leading)
                 }
             }
-            pill
-            headsign.fixedSize(horizontal: false, vertical: true)
+            if !(shared.heading != nil && shared.isOneLine) { pill }
+            if shared.heading == nil { headsign.fixedSize(horizontal: false, vertical: true) }
             Text(detail(naming: false))
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -543,7 +571,12 @@ private struct BoardRow: View {
             clock
                 .frame(width: timeWidth, alignment: .leading)
             VStack(alignment: .leading, spacing: 3) {
-                if isNarrow {
+                if shared.heading != nil {
+                    HStack(spacing: 8) {
+                        if !shared.isOneLine { pill.fixedSize() }
+                        Text(detail(naming: false)).font(.subheadline).foregroundStyle(.secondary)
+                    }
+                } else if isNarrow {
                     // Narrow, the line's name and the headsign stay whole: side by side when they
                     // fit, the headsign under the line when they don't.
                     ViewThatFits(in: .horizontal) {
@@ -565,12 +598,14 @@ private struct BoardRow: View {
                 // The stop off by name where it fits on the line, otherwise just when it gets there,
                 // on a second line if need be: the page's heading names the stop, and a cut-off
                 // platform helps nobody.
-                ViewThatFits(in: .horizontal) {
-                    if !isNarrow { Text(detail(naming: true)).lineLimit(1) }
-                    Text(detail(naming: false)).fixedSize(horizontal: false, vertical: true)
+                if shared.heading == nil {
+                    ViewThatFits(in: .horizontal) {
+                        if !isNarrow { Text(detail(naming: true)).lineLimit(1) }
+                        Text(detail(naming: false)).fixedSize(horizontal: false, vertical: true)
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                 }
-                .font(.caption)
-                .foregroundStyle(.secondary)
             }
             Spacer(minLength: 6)
             wait(alignment: .trailing)
@@ -592,7 +627,7 @@ private struct BoardRow: View {
     private func detail(naming: Bool) -> String {
         var parts: [String] = []
         if let there = departure.arrivalThere { parts.append(naming ? "\(destination) \(there.clock)" : "Arrives \(there.clock)") }
-        if let platform = departure.platform { parts.append("platform \(platform)") }
+        if let platform { parts.append(platform) }
         return parts.joined(separator: " · ")
     }
 
