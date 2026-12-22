@@ -74,4 +74,16 @@ object MultiBusFixture {
         """{"vehicleId":"${it.vehicleID}","lineId":"${it.lineID}","lineName":"${it.lineID}","direction":"${it.direction}",""" +
             """"naptanId":"${it.stopID}","destinationName":"${it.destination}","expectedArrival":"${it.expected}"}"""
     }
+
+    /** TfL, answered by [handler], which can take as long as it likes or throw. */
+    fun http(handler: suspend (HttpRequest) -> HttpResponse): HTTP = HTTP(HttpTransport(handler), appVersion = "1.0-test")
+
+    fun json(body: String): HttpResponse = HttpResponse(200, body.toByteArray())
+
+    /** What was asked for, as TfL's address has it after the host: "Line/244,380/Arrivals". */
+    val HttpRequest.asked: String get() = url.substringAfter("api.tfl.gov.uk/").substringBefore("?")
+
+    /** The lines an arrivals request is for, or null for another kind of request. */
+    val HttpRequest.arrivalLines: List<String>?
+        get() = asked.takeIf { it.endsWith("/Arrivals") }?.split("/")?.get(1)?.split(",")
 }
