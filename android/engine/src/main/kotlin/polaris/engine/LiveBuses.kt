@@ -100,8 +100,9 @@ fun RideTimes.board(ride: Leg, timetable: DepartureBoard?, now: Instant): Depart
 
 private typealias Found = Pair<BusSnapshot.Line, TfLBuses.Bus>
 
+/** One line's times gone old while another's were kept up say nothing about where its buses are. */
 private fun BusSnapshot.onTheRoad(now: Instant): List<Found> =
-    lines.flatMap { line -> buses(line, now).filter { !it.waiting }.map { line to it } }
+    lines.filter { isFresh(it, now) || !isFresh(now) }.flatMap { line -> buses(line, now).filter { !it.waiting }.map { line to it } }
 
 /** It has been by your stop. */
 private val Found.hasLeft: Boolean get() = second.nextStop > (first.stopIndex ?: Int.MAX_VALUE)

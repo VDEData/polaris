@@ -162,6 +162,20 @@ class RightBusEdgeTest {
         assertEquals(10.0, minutes(trip.timeline.journey.departure))
     }
 
+    // TfL's buses
+
+    @Test fun aBusGoingNoFurtherThanYourStopIsLeftOutHoweverFarOff() {
+        val ride = bus().legs[1]
+        val watch = assertNotNull(BusWatch.fromLeg(ride))
+        val route = MultiBusFixture.route("244")
+        fun departures(destination: String) = BusSnapshot(
+            watch, listOf(BusSnapshot.Line(watch.allLines.single(), route, stopIndex = 1, endIndex = 3)),
+            listOf(0 to 20, 1 to 23).map { (stop, due) -> MultiBusFixture.prediction("A", "244", stop, due * 60, destination) }, updatedAt = t0,
+        ).departures(ride, t0)
+        assertEquals(emptyList(), departures(route.stops[1].name))
+        assertEquals(1, departures(route.stops[3].name).size, "its forecast only runs out there")
+    }
+
     // In Go
 
     @Test fun oneMissedAnswerDoesntLoseGoTheBusYouChose() = runTest {
