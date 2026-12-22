@@ -37,6 +37,12 @@ final class DepartureStore {
          fetchNearby: (@MainActor (Coordinate) async throws -> [NearbyLine])? = nil) {
         self.clock = clock
         self.fetchBoard = fetchBoard
+        #if DEBUG
+        if fetchNearby == nil, ScreenDemo.nearby != nil {
+            self.fetchNearby = { try await ScreenDemo.lines(near: $0) }
+            return
+        }
+        #endif
         self.fetchNearby = fetchNearby
     }
 

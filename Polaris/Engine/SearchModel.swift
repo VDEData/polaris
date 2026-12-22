@@ -93,7 +93,11 @@ final class SearchModel {
 
     init(usage: GoogleUsage = .shared, asking: Dependencies = .live) {
         self.usage = usage
+        #if DEBUG
+        self.asking = ScreenDemo.asking ?? asking
+        #else
         self.asking = asking
+        #endif
     }
 
     /// The network's status is the same for every search for a few minutes.
