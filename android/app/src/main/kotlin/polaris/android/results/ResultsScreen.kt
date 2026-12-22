@@ -74,12 +74,14 @@ import polaris.android.go.standingText
 import polaris.android.ui.SEPARATOR
 import polaris.android.app.AppGraph
 import polaris.android.journey.DONE_ALPHA
+import polaris.android.journey.STACKED
 import polaris.android.shell.LocalSheet
 import polaris.android.shell.Rest
 import androidx.compose.ui.text.withLink
 import polaris.android.shell.LocalWindowLayout
 import polaris.android.shell.MapScene
 import polaris.android.shell.SheetPage
+import polaris.android.shell.WindowLayout
 import polaris.android.shell.ResultsPage
 import polaris.android.shell.SceneEffect
 import polaris.android.shell.SearchFor
@@ -179,7 +181,7 @@ fun ResultsScreen(
     }
 
     // The map: every listed route framed, the shown one in colour, the others faint.
-    val content = remember(cards, ui.selectedId, night, ui.query) { sceneFor(ui, cards, night) }
+    val content = remember(cards, ui.selectedId, night, ui.query, ui.resolved, ui.nothing) { sceneFor(ui, cards, night) }
     SceneEffect(key, content)
 
     var showOptions by rememberSaveable { mutableStateOf(false) }
@@ -194,6 +196,17 @@ fun ResultsScreen(
     // fits beside the map with a disruption showing.
     val tight = layout.short
     val belowFull = sheet.state?.rest != Rest.Full
+    val needsAll = noteNeedsAll(layout, androidx.compose.ui.platform.LocalDensity.current.fontScale)
+    var raisedForNote by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(ui.nothing != null, ui.ranked.top.isEmpty(), needsAll) {
+        if (ui.nothing != null && needsAll && belowFull) {
+            sheet.request(Rest.Full)
+            raisedForNote = true
+        } else if (raisedForNote && ui.ranked.top.isNotEmpty()) {
+            sheet.restore()
+            raisedForNote = false
+        }
+    }
 
     SheetPage(key, bar = { Bar(ui.query, onBack) }) {
         LazyColumn(
@@ -236,7 +249,7 @@ fun ResultsScreen(
             val summarise = layout.short || (notices.size > 1 && (large || (belowFull && !docks)))
             if (notices.isNotEmpty()) item(key = "notices") { NoticeList(notices, summarised = summarise) }
             val hasRoom = LeadBoard.hasRoom(layout, sheet.state?.rest)
-            routeCards(ui, cards, now, model, onOpen) { card, openAll ->
+            routeCards(ui, cards, now, model, onOpen, needsAll) { card, openAll ->
                 if (hasRoom && !card.planned.isBlocked) ({
                     LeadDepartures(graph, card.planned, leaving, now, openAll, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 14.dp))
                 }) else null
@@ -263,7 +276,7 @@ fun ResultsScreen(
 private const val TICK_MS = 20_000L
 
 private fun LazyListScope.routeCards(
-    ui: ResultsViewModel.Ui, cards: RouteCards, now: Instant, model: ResultsViewModel, onOpen: (String, Leg?) -> Unit,
+    ui: ResultsViewModel.Ui, cards: RouteCards, now: Instant, model: ResultsViewModel, onOpen: (String, Leg?) -> Unit, needsAll: Boolean,
     /** What the best route's card has under it, given what opens all of its departures. */
     departures: (RouteCards.Card, (Leg) -> Unit) -> (@Composable () -> Unit)?,
 ) {
@@ -307,7 +320,7 @@ private fun LazyListScope.routeCards(
             style = MaterialTheme.typography.bodyMedium, color = polaris.inkSoft,
         )
     }
-    ui.nothing?.let { why -> item(key = "empty") { NoRouteNote(why, ui.query, ui.resolved, tryAgain = model::searchAgain) } }
+    ui.nothing?.let { why -> item(key = "empty") { NoRouteNote(why, ui.query, ui.resolved, isTight = needsAll, tryAgain = model::searchAgain) } }
 }
 
 /** What each card's "+3 min" is measured against: the earliest arrival (or, arriving by a time, the latest departure). */
@@ -327,7 +340,7 @@ private fun moreLabel(more: List<RouteOption>): String {
 
 /** The map for this page: every top route framed, the shown one drawn in its colours, the others faint. */
 private fun sceneFor(ui: ResultsViewModel.Ui, cards: RouteCards, night: Boolean): MapScene.Content {
-    val shown = cards.shown(ui.selectedId) ?: return MapScene.Content()
+    val shown = cards.shown(ui.selectedId) ?: return MapScene.Content(frame = if (ui.nothing != null) tripEnds(ui.query, ui.resolved) else null)
     // Current Location's saved coordinate is a placeholder: only a resolved fix is drawn.
     val q = ui.resolved ?: ui.query
     val known = { p: Place -> if (!p.isCurrentLocation || ui.resolved != null) p.coordinate else null }
@@ -338,6 +351,16 @@ private fun sceneFor(ui: ResultsViewModel.Ui, cards: RouteCards, night: Boolean)
     val frame = if (boxes.isEmpty()) null else JourneyMap.Bounds(boxes.minOf { it.south }, boxes.minOf { it.west }, boxes.maxOf { it.north }, boxes.maxOf { it.east })
     return MapScene.Content(main, others, frame)
 }
+
+/** With no route to frame, the trip's two ends, so where you start isn't left under the sheet's edge. */
+internal fun tripEnds(query: JourneyQuery, resolved: JourneyQuery?): JourneyMap.Bounds? {
+    val q = resolved ?: query
+    val ends = listOf(q.origin, q.destination).filter { !it.isCurrentLocation || resolved != null }.map { it.coordinate }
+    return ends.map { JourneyMap.around(it) }.reduceOrNull { a, b -> JourneyMap.Bounds(minOf(a.south, b.south), minOf(a.west, b.west), maxOf(a.north, b.north), maxOf(a.east, b.east)) }
+}
+
+/** Whether a search that found nothing needs the whole window for its words and "Try again": the largest text on a short phone. */
+internal fun noteNeedsAll(layout: WindowLayout, fontScale: Float): Boolean = !layout.wide && !layout.short && fontScale >= STACKED && layout.height < 700.dp
 
 private fun placeName(p: Place) = p.name
 

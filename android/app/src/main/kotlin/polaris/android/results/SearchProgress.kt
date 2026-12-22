@@ -135,11 +135,12 @@ fun StatusLine(ui: ResultsViewModel.Ui, showSources: () -> Unit, searchAgain: ()
 /**
  * Nothing to show, and why: no signal, no planner answering, a trip nobody serves, or only routes
  * through a part of the network that's shut. Short enough that its buttons show with the sheet at
- * half height.
+ * half height; at the largest text on a short phone ([isTight]) they come before the advice.
  */
 @Composable
-fun NoRouteNote(why: NoRoute, query: JourneyQuery, resolved: JourneyQuery?, tryAgain: () -> Unit) {
+fun NoRouteNote(why: NoRoute, query: JourneyQuery, resolved: JourneyQuery?, isTight: Boolean = false, tryAgain: () -> Unit) {
     val c = polaris
+    val advice: @Composable () -> Unit = { Text(why.advice(), style = MaterialTheme.typography.bodyMedium, color = c.inkSoft, textAlign = TextAlign.Center) }
     Column(
         Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(top = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -149,7 +150,7 @@ fun NoRouteNote(why: NoRoute, query: JourneyQuery, resolved: JourneyQuery?, tryA
                 Symbol(why.symbol, null, Modifier.size(22.dp), tint = c.inkSoft)
                 Text(why.title(), Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleMedium, color = c.ink, textAlign = TextAlign.Center)
             }
-            Text(why.advice(), style = MaterialTheme.typography.bodyMedium, color = c.inkSoft, textAlign = TextAlign.Center)
+            if (!isTight) advice()
         }
         // Side by side while they fit; one above the other in large text.
         FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -160,6 +161,7 @@ fun NoRouteNote(why: NoRoute, query: JourneyQuery, resolved: JourneyQuery?, tryA
             // Another app has no more signal than this one.
             if (why != NoRoute.Offline) OtherApp(query, resolved)
         }
+        if (isTight) advice()
     }
 }
 

@@ -95,19 +95,20 @@ class GoWords(private val r: Resources) {
         return if (day != null) r.getString(R.string.go_arrive_day, day, clock(trip.eta)) else r.getString(R.string.go_arrive, clock(trip.eta))
     }
 
-    fun headerDetail(trip: LiveTrip): String {
-        trip.arrivedAt?.let { return r.getString(R.string.go_header, trip.query.destination.name, clock(it)) }
+    /** Under when you'll arrive: where, how long is left and the walking left, a part each. */
+    fun headerDetail(trip: LiveTrip): List<String> {
+        val name = trip.query.destination.name
+        trip.arrivedAt?.let { return listOf(name, clock(it)) }
         if (trip.isUpcoming) {
             // How long till then is no use the day before: how long it takes is.
             val timed = trip.timeline.journey
-            return r.getString(R.string.go_header, trip.query.destination.name, r.getString(R.string.go_journey_long, minuteCount(Strip.shownMinutes(timed.departure, timed.arrival))))
+            return listOf(name, r.getString(R.string.go_journey_long, minuteCount(Strip.shownMinutes(timed.departure, timed.arrival))))
         }
         // Beside "Arrive 12:54": the difference of the two clock times shown, as every count beside a time.
         val left = Strip.shownMinutes(trip.now, trip.eta)
         val time = if (left > 0) r.getString(R.string.go_to_go, minuteCount(left)) else r.getString(R.string.go_due_now)
         val walk = trip.remainingWalk?.takeIf { !trip.leg.mode.isTransit }
-        return if (walk != null) r.getString(R.string.go_header_walk, trip.query.destination.name, time, r.getString(R.string.go_walk_left, distance(walk)))
-        else r.getString(R.string.go_header, trip.query.destination.name, time)
+        return listOfNotNull(name, time, walk?.let { r.getString(R.string.go_walk_left, distance(it)) })
     }
 
     // The banner

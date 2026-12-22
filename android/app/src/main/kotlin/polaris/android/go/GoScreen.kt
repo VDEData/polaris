@@ -67,6 +67,7 @@ import kotlinx.coroutines.delay
 import polaris.android.R
 import polaris.android.app.AppGraph
 import polaris.android.journey.DeparturePicker
+import polaris.android.journey.FilledText
 import polaris.android.journey.PickerPlaceholder
 import polaris.android.journey.STACKED
 import polaris.android.journey.RouteStep
@@ -446,7 +447,7 @@ private fun Header(trip: LiveTrip, words: GoWords, openSettings: () -> Unit, end
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         Column(Modifier.weight(1f)) {
             Text(words.arrive(trip), Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall, color = c.ink, maxLines = 2)
-            Text(words.headerDetail(trip), style = MaterialTheme.typography.bodyMedium, color = c.inkSoft, maxLines = if (large) Int.MAX_VALUE else 3, overflow = TextOverflow.Ellipsis)
+            FilledText(words.headerDetail(trip), MaterialTheme.typography.bodyMedium, c.inkSoft)
         }
         val gear = if (large) 30.dp else 24.dp
         IconButton(onClick = openSettings, modifier = Modifier.size(48.dp)) { Symbol(R.drawable.sym_settings, stringResource(R.string.settings_title), Modifier.size(gear), tint = c.inkSoft) }

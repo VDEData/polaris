@@ -11,7 +11,10 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import polaris.android.app.AppGraph
 import polaris.android.app.MemorySearchArchive
+import androidx.compose.ui.unit.dp
 import polaris.android.results.LeadBoard
+import polaris.android.results.noteNeedsAll
+import polaris.android.results.tripEnds
 import polaris.android.results.LastLeads
 import polaris.android.results.ResultsViewModel
 import polaris.android.results.RouteCards
@@ -21,6 +24,7 @@ import polaris.engine.AppSettings
 import polaris.engine.BuildDefaults
 import polaris.engine.Coordinate
 import polaris.engine.DepartureBoard
+import polaris.engine.JourneyMap
 import polaris.engine.GoogleUsage
 import polaris.engine.HttpRequest
 import polaris.engine.HttpResponse
@@ -42,6 +46,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -231,6 +236,23 @@ class RouteCardsTest {
         assertEquals(LeadBoard.None, LeadBoard.of(planned, plan) { Loadable.Failed(Loadable.Reason.notAnswering) })
         assertEquals(LeadBoard.None, LeadBoard.of(planned, plan) { Loadable.Loaded(DepartureBoard("Stop A", emptyList(), null)) })
         assertIs<LeadBoard.Asking>(LeadBoard.of(planned, plan) { Loadable.Loading })
+    }
+
+    /** A search with nothing to show frames the trip it was for, and at the largest text takes a short phone's whole height. */
+    @Test fun aSearchThatFoundNothingFramesTheTripsEnds() {
+        val from = Place(name = "King's Cross", coordinate = Coordinate(51.5304, -0.1222))
+        val to = Place(name = "Canary Wharf", coordinate = Coordinate(51.5054, -0.0235))
+        val query = JourneyQuery(from, to, TimeMode.LeaveNow)
+        val both = assertNotNull(tripEnds(query, null))
+        for (at in listOf(from.coordinate, to.coordinate)) {
+            assertTrue(at.latitude > both.south && at.latitude < both.north && at.longitude > both.west && at.longitude < both.east)
+        }
+        assertEquals(JourneyMap.around(to.coordinate), tripEnds(query.copy(origin = from.copy(isCurrentLocation = true)), null), "where you are isn't known yet")
+
+        assertTrue(noteNeedsAll(WindowLayout(height = 570.dp), 2f))
+        assertFalse(noteNeedsAll(WindowLayout(height = 914.dp), 2f))
+        assertFalse(noteNeedsAll(WindowLayout(height = 570.dp), 1f))
+        assertFalse(noteNeedsAll(WindowLayout(wide = true, height = 570.dp), 2f))
     }
 
     @Test fun theNextSearchKeepsWhatLedTheLastOne() = runTest(dispatcher) {

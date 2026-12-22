@@ -13,8 +13,6 @@
     <!-- Another day: "Arrive tomorrow 07:20". -->
     <string name="go_arrive_day">Arrive %1$s\u00A0%2$s</string>
     <string name="go_journey_long">%s journey</string>
-    <string name="go_header">%1$s\u00A0· %2$s</string>
-    <string name="go_header_walk">%1$s\u00A0· %2$s\u00A0· %3$s</string>
     <string name="go_to_go">%s\u00A0to go</string>
     <string name="go_due_now">Due now</string>
     <string name="go_walk_left">%s\u00A0walk</string>

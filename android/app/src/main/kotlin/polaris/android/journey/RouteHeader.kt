@@ -17,8 +17,10 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -187,9 +189,7 @@ private fun Facts(heading: RouteHeading) {
     if (LocalDensity.current.fontScale >= STACKED) {
         Column {
             arrive?.let { Text(it, style = style, fontWeight = FontWeight.SemiBold, color = c.ink) }
-            BoxWithConstraints {
-                Text(filled(lines.first()) { width(AnnotatedString(it)) <= constraints.maxWidth }.joinToString("\n"), style = style, color = c.inkSoft)
-            }
+            FilledText(lines.first(), style, c.inkSoft)
         }
         return
     }
@@ -204,6 +204,16 @@ private fun Facts(heading: RouteHeading) {
     }
     BoxWithConstraints {
         Text(whole.firstOrNull { width(it) <= constraints.maxWidth } ?: whole.last(), style = style, color = c.inkSoft)
+    }
+}
+
+/** [parts] with dots between them, broken between parts where they need more than a line. */
+@Composable
+internal fun FilledText(parts: List<String>, style: TextStyle, color: Color, modifier: Modifier = Modifier) {
+    val measurer = rememberTextMeasurer()
+    BoxWithConstraints(modifier) {
+        val lines = filled(parts) { measurer.measure(it, style, maxLines = 1, softWrap = false).size.width <= constraints.maxWidth }
+        Text(lines.joinToString("\n"), style = style, color = color)
     }
 }
 
