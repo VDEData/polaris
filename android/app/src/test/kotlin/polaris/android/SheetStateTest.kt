@@ -1,11 +1,13 @@
 package polaris.android
 
+import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import polaris.android.shell.Rest
 import polaris.android.shell.SheetAnimator
 import polaris.android.shell.SheetState
+import polaris.android.shell.phoneWidth
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
@@ -17,6 +19,12 @@ class SheetStateTest {
 
     private fun kotlinx.coroutines.test.TestScope.sheet(rest: Rest = Rest.Half) =
         SheetState(rest, rest, instant).also { it.updateAnchors(this, anchors) }
+
+    @Test fun theSheetFillsAnyPhoneAndKeepsAPhonesWidthInAWiderWindow() {
+        // 443 is a fold's cover: capped at 440 it left a sliver of map down each side.
+        for (phone in listOf(360.dp, 440.dp, 443.dp, 480.dp)) assertEquals(phone, phoneWidth(phone))
+        assertEquals(440.dp, phoneWidth(673.dp))
+    }
 
     @Test fun aDragMovesTheSheetAtOnceWithinItsRests() = runTest {
         val s = sheet()

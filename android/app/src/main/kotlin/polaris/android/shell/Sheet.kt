@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -44,6 +43,8 @@ import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
@@ -291,6 +292,18 @@ fun DragHandle(state: SheetState, modifier: Modifier = Modifier) {
 }
 
 /**
+ * How wide the sheet, and Go's sign over the map, are: the whole of a phone, however big, so no
+ * sliver of map shows down each side; in a wider window (open tall) a phone's width, centred.
+ */
+internal fun phoneWidth(available: Dp): Dp = if (available < 600.dp) available else 440.dp
+
+internal fun Modifier.phoneWidth(): Modifier = layout { measurable, constraints ->
+    val width = phoneWidth(constraints.maxWidth.toDp()).roundToPx().coerceAtMost(constraints.maxWidth)
+    val placeable = measurable.measure(constraints.copy(minWidth = width, maxWidth = width))
+    layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+}
+
+/**
  * The sheet itself, over the map. [anchorsFor] gives each rest's top edge for the window's
  * height; [bar] is the page's one-row bar shown at the low rest instead of a slice of its list.
  */
@@ -311,9 +324,7 @@ fun BottomSheet(
     Column(
         modifier
             .offset { IntOffset(0, if (state.top.isNaN()) 0 else state.top.roundToInt()) }
-            // A phone's width at most, centred, in a very wide window (open tall).
-            .widthIn(max = 440.dp)
-            .fillMaxWidth()
+            .phoneWidth()
             // Square at full height, where the top edge meets the screen's.
             .background(c.paper, RoundedCornerShape(topStart = corner, topEnd = corner))
             .draggable(drag, Orientation.Vertical, onDragStopped = { v -> state.settle(scope, v) })
