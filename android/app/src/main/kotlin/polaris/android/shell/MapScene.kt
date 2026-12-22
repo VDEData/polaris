@@ -160,6 +160,9 @@ data class WindowLayout(
 ) {
     /** Room for a ride's full departures beside its route, on the map half: not on a short landscape phone. */
     val docks: Boolean get() = wide && !short
+
+    /** An unfolded phone held tall: the phone's layout with more room, its fold running across. */
+    val isOpenTall: Boolean get() = !wide && foldBottomPx != null
 }
 
 val LocalWindowLayout = compositionLocalOf { WindowLayout() }

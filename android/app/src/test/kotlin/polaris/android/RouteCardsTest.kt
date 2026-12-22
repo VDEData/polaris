@@ -11,12 +11,16 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import polaris.android.app.AppGraph
 import polaris.android.app.MemorySearchArchive
+import polaris.android.results.LeadBoard
 import polaris.android.results.LastLeads
 import polaris.android.results.ResultsViewModel
 import polaris.android.results.RouteCards
+import polaris.android.shell.Rest
+import polaris.android.shell.WindowLayout
 import polaris.engine.AppSettings
 import polaris.engine.BuildDefaults
 import polaris.engine.Coordinate
+import polaris.engine.DepartureBoard
 import polaris.engine.GoogleUsage
 import polaris.engine.HttpRequest
 import polaris.engine.HttpResponse
@@ -24,9 +28,11 @@ import polaris.engine.HttpTransport
 import polaris.engine.InMemoryKeyValueStore
 import polaris.engine.Journey
 import polaris.engine.JourneyQuery
+import polaris.engine.Loadable
 import polaris.engine.NetworkStatusCache
 import polaris.engine.Place
 import polaris.engine.PlaceStore
+import polaris.engine.PlannedTrip
 import polaris.engine.SortOrder
 import polaris.engine.TimeMode
 import java.time.Instant
@@ -34,6 +40,8 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -52,8 +60,15 @@ class RouteCardsTest {
     @AfterTest fun tearDown() = Dispatchers.resetMain()
 
     /** TfL with the 244 at 08:06 and the 380 at 08:12, from the same stop to the same stop. */
-    private class TwoBuses : HttpTransport {
+    private class TwoBuses(private val stops: List<Pair<String, String>>) : HttpTransport {
         var sent = 0
+
+        private fun board() = stops.joinToString(",", """{"stopTimes":[""", "]}") { (line, at) ->
+            val there = Instant.parse("2026-12-16T$at:00Z").plusSeconds(12 * 60)
+            """{"tripId":"$line-$at","routeShortName":"$line","mode":"BUS","headsign":"Abbey Wood","realTime":false,
+                "place":{"name":"Stop A","lat":51.491,"lon":0.065,"departure":"2026-12-16T$at:00Z","scheduledDeparture":"2026-12-16T$at:00Z"},
+                "nextStops":[{"name":"Stop B","lat":51.491,"lon":0.085,"arrival":"$there","scheduledArrival":"$there"}]}"""
+        }
 
         private fun bus(line: String, leaves: String, arrives: String) = """
             {"startDateTime":"2026-12-16T$leaves:00","arrivalDateTime":"2026-12-16T$arrives:00","legs":[
@@ -64,18 +79,19 @@ class RouteCardsTest {
 
         override suspend fun send(request: HttpRequest): HttpResponse {
             sent++
+            if (stops.isNotEmpty() && "stoptimes" in request.url) return HttpResponse(200, board().encodeToByteArray())
             if ("/Journey/JourneyResults/" !in request.url) return HttpResponse(404, ByteArray(0))
             return HttpResponse(200, """{"journeys":[${bus("244", "08:06", "08:18")},${bus("380", "08:12", "08:24")}]}""".encodeToByteArray())
         }
     }
 
-    private class Rig {
-        val transport = TwoBuses()
+    private class Rig(clock: () -> Instant = Instant::now, stops: List<Pair<String, String>> = emptyList()) {
+        val transport = TwoBuses(stops)
         val archive = MemorySearchArchive()
         private val kv = InMemoryKeyValueStore()
         val graph = AppGraph(
             AppSettings(build = BuildDefaults(contact = "https://example.org/polaris"), preferences = kv), GoogleUsage(kv), PlaceStore(kv),
-            transport, archive, FakeLocator(), networkCache = NetworkStatusCache(),
+            transport, archive, FakeLocator(), networkCache = NetworkStatusCache(), clock = clock,
         )
     }
 
@@ -169,6 +185,52 @@ class RouteCardsTest {
         assertEquals(0, RouteCards.minutesBehind(late(journey, 0, seconds = 50), journey.arrival, arriveBy = false), "08:18 and 08:18")
         assertEquals(1, RouteCards.minutesBehind(late(journey, 1), journey.arrival.plusSeconds(50), arriveBy = false), "08:19 and 08:18")
         assertEquals(3, RouteCards.minutesBehind(journey, journey.departure.plusSeconds(180), arriveBy = true))
+    }
+
+    /** Only an unfolded phone held tall, with the sheet up, has room for the best route's departures. */
+    @Test fun theDeparturesAreOnTheListOnlyWhereTheresRoom() {
+        val tall = WindowLayout(wide = false, foldBottomPx = 1_076f)
+        assertTrue(LeadBoard.hasRoom(tall, Rest.Full))
+        assertFalse(LeadBoard.hasRoom(tall, Rest.Half))
+        assertFalse(LeadBoard.hasRoom(WindowLayout(), Rest.Full), "a phone, or the same one closed")
+        assertFalse(LeadBoard.hasRoom(WindowLayout(wide = true), null))
+    }
+
+    /** A card with its departures under it asks for them once, says what they say, and goes with the one you take. */
+    @Test fun theCardGoesWithTheDepartureYouTakeOnIt() = runTest(dispatcher) {
+        val rig = Rig(clock = { clock }, stops = listOf("244" to "08:06", "244" to "08:16", "244" to "08:26"))
+        val page = results(rig)
+        val planner = rig.graph.planner
+        val sent = rig.transport.sent
+        val planned = page.ui.value.ranked.top.single().journey
+        fun lead() = LeadBoard.of(planned, planner.plan(planned, TimeMode.LeaveNow, clock, comparing = true)) { rig.graph.departures.board(it) }
+        fun card() = RouteCards.at(clock, page.ui.value.ranked, page.ui.value.journeys) { planner.live(it, TimeMode.LeaveNow, clock) }.top.single()
+        val ride = planned.transitLegs.single()
+        assertEquals(LeadBoard.Asking(ride), lead())
+        assertEquals(sent, rig.transport.sent, "nothing is asked for by looking")
+
+        planner.loadDepartures(planned)
+        planner.loadDepartures(planned)
+        assertEquals(sent + 1, rig.transport.sent, "one board, once")
+        val shown = assertIs<LeadBoard.Departures>(lead()).board
+        assertEquals(listOf("08:06", "08:16", "08:26").map { Instant.parse("2026-12-16T$it:00Z") }, shown.departures.map { it.expected })
+
+        planner.take(shown.departures[1], ride, planned, TimeMode.LeaveNow)
+        val taken = card()
+        assertEquals(Instant.parse("2026-12-16T08:16:00Z"), taken.option.journey.transitLegs.single().departure)
+        assertEquals(planner.plan(planned, TimeMode.LeaveNow, clock).journey.arrival, taken.option.journey.arrival, "the card and the control agree")
+        assertEquals(shown.departures[1].id, assertIs<LeadBoard.Departures>(lead()).board.plannedId)
+        assertEquals(planned, taken.planned)
+        assertEquals(sent + 1, rig.transport.sent)
+    }
+
+    /** A board that failed or came back empty leaves the card as it is on a phone. */
+    @Test fun aCardWithNoDeparturesHasNothingUnderIt() = runTest(dispatcher) {
+        val planned = results(Rig()).ui.value.ranked.top.single().journey
+        val plan = PlannedTrip.make(planned, TimeMode.LeaveNow, now = clock, comparing = true) { null }
+        assertEquals(LeadBoard.None, LeadBoard.of(planned, plan) { Loadable.Failed(Loadable.Reason.notAnswering) })
+        assertEquals(LeadBoard.None, LeadBoard.of(planned, plan) { Loadable.Loaded(DepartureBoard("Stop A", emptyList(), null)) })
+        assertIs<LeadBoard.Asking>(LeadBoard.of(planned, plan) { Loadable.Loading })
     }
 
     @Test fun theNextSearchKeepsWhatLedTheLastOne() = runTest(dispatcher) {

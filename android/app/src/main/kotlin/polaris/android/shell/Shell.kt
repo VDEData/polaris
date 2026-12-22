@@ -931,8 +931,9 @@ private fun SheetPages(
             entry<HomePage> { key -> page { HomeScreen(key, graph, shell, openSearch, openSettings, openAlerts = openAlerts, openLine = { line -> if (pages.lastOrNull() == key) pages.add(LinePage(line.id, line.stopName)) }, openGo = { if (pages.lastOrNull() == key) pages.add(GoPage) }) } }
             entry<ResultsPage> { key ->
                 page {
-                    ResultsScreen(key, graph, shell, openSearch, onBack = { pages.removeLastOrNull() }) { journeyId ->
+                    ResultsScreen(key, graph, shell, openSearch, onBack = { pages.removeLastOrNull() }) { journeyId, ride ->
                         pages.add(JourneyPage(key.id, journeyId))
+                        if (ride != null) pages.add(BoardPage(key.id, journeyId, ride.id))
                     }
                 }
             }

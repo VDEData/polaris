@@ -49,6 +49,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
@@ -72,6 +73,7 @@ import polaris.android.R
 import polaris.android.go.standingText
 import polaris.android.ui.SEPARATOR
 import polaris.android.app.AppGraph
+import polaris.android.journey.DONE_ALPHA
 import polaris.android.shell.LocalSheet
 import polaris.android.shell.Rest
 import androidx.compose.ui.text.withLink
@@ -98,6 +100,7 @@ import polaris.android.ui.SurfaceShape
 import polaris.engine.Time
 import polaris.engine.Journey
 import polaris.engine.JourneyMap
+import polaris.engine.Leg
 import polaris.engine.JourneyQuery
 import polaris.engine.Place
 import polaris.engine.ProviderID
@@ -126,7 +129,8 @@ fun ResultsScreen(
     shell: ShellViewModel,
     openSearch: (SearchFor) -> Unit,
     onBack: () -> Unit,
-    onOpen: (String) -> Unit,
+    /** A route, and its departures over it where a ride of it is given. */
+    onOpen: (String, Leg?) -> Unit,
 ) {
     val initial = remember(key) { key.journeyQuery }
     if (initial == null) {
@@ -231,7 +235,12 @@ fun ResultsScreen(
             // the first screenful: two or more notices below full height, large text, or a short window.
             val summarise = layout.short || (notices.size > 1 && (large || (belowFull && !docks)))
             if (notices.isNotEmpty()) item(key = "notices") { NoticeList(notices, summarised = summarise) }
-            routeCards(ui, cards, now, model, onOpen)
+            val hasRoom = LeadBoard.hasRoom(layout, sheet.state?.rest)
+            routeCards(ui, cards, now, model, onOpen) { card, openAll ->
+                if (hasRoom && !card.planned.isBlocked) ({
+                    LeadDepartures(graph, card.planned, leaving, now, openAll, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 14.dp))
+                }) else null
+            }
             // No signal and no answer have said all there is.
             if ((ui.statuses.isNotEmpty() || ui.locating) && ui.nothing?.speaksForSources != true) item(key = "status") {
                 StatusLine(ui, showSources = { showSources = true }, searchAgain = model::searchAgain)
@@ -253,18 +262,26 @@ fun ResultsScreen(
 /** How often the cards look at the clock. */
 private const val TICK_MS = 20_000L
 
-private fun LazyListScope.routeCards(ui: ResultsViewModel.Ui, cards: RouteCards, now: Instant, model: ResultsViewModel, onOpen: (String) -> Unit) {
+private fun LazyListScope.routeCards(
+    ui: ResultsViewModel.Ui, cards: RouteCards, now: Instant, model: ResultsViewModel, onOpen: (String, Leg?) -> Unit,
+    /** What the best route's card has under it, given what opens all of its departures. */
+    departures: (RouteCards.Card, (Leg) -> Unit) -> (@Composable () -> Unit)?,
+) {
     val ranked = ui.ranked
     val arriveBy = ui.query.time.isArriveBy
     val reference = reference(cards, arriveBy)
     val shown = cards.shown(ui.selectedId)?.id
-    val open: (RouteCards.Card) -> Unit = { card ->
+    val openAll: (RouteCards.Card, Leg?) -> Unit = { card, ride ->
         model.open(card)
-        onOpen(card.planned.id)
+        onOpen(card.planned.id, ride)
     }
+    val open: (RouteCards.Card) -> Unit = { openAll(it, null) }
     items(cards.top, key = { it.id }) { card ->
         val isBest = card.id == cards.best?.id
-        RouteCard(card.option, isBest = isBest, isShown = card.id == shown && !isBest, reference = reference, arriveBy = arriveBy, now = now, onClick = { open(card) })
+        RouteCard(
+            card.option, isBest = isBest, isShown = card.id == shown && !isBest, reference = reference, arriveBy = arriveBy, now = now, onClick = { open(card) },
+            departures = if (isBest) departures(card) { openAll(card, it) } else null,
+        )
     }
     if (ranked.more.isNotEmpty()) {
         item(key = "more") {
@@ -723,17 +740,30 @@ private fun NoticeList(notices: List<ServiceNotice>, summarised: Boolean = false
     }
 }
 
+/** One route, and where there is room its [departures] under it to take one of, which stay buttons of their own. */
+@Composable
+fun RouteCard(
+    option: RouteOption, isBest: Boolean, isShown: Boolean, reference: Instant?, arriveBy: Boolean, now: Instant, onClick: () -> Unit,
+    departures: (@Composable () -> Unit)? = null,
+) {
+    Column(Modifier.fillMaxWidth().surface(polaris, highlighted = isBest, selected = isShown)) {
+        RouteSummary(option, isBest, reference, arriveBy, now, saysOthers = departures == null, onClick)
+        departures?.invoke()
+    }
+}
+
 /**
- * One route: when it leaves and arrives and how long, its lines in their colours, the worst
- * notice on it, the first boarding, changes, walking, fare and who found it, and when else to
- * leave on the same lines. The best route carries the gold star. One TalkBack node, spoken as
- * iOS speaks it.
+ * When it leaves and arrives and how long, its lines in their colours, the worst notice on it,
+ * the first boarding, changes, walking, fare and who found it, and when else to leave on the
+ * same lines. The best route carries the gold star. One TalkBack node, spoken as iOS speaks it.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun RouteCard(option: RouteOption, isBest: Boolean, isShown: Boolean, reference: Instant?, arriveBy: Boolean, now: Instant, onClick: () -> Unit) {
+private fun RouteSummary(option: RouteOption, isBest: Boolean, reference: Instant?, arriveBy: Boolean, now: Instant, saysOthers: Boolean, onClick: () -> Unit) {
     val c = polaris
     val j = option.journey
+    // Too late to set off on it: greyed, and it says when it was due instead of where to board.
+    val gone = if (j.isBlocked || !StaleResults.isGone(j, now)) null else stringResource(R.string.journey_has_gone, Clock.of(j.departure))
     val delta = reference?.let {
         val minutes = RouteCards.minutesBehind(j, it, arriveBy)
         if (minutes > 0) (if (arriveBy) stringResource(R.string.route_leave_earlier, minutes) else stringResource(R.string.route_later, minutes)) else null
@@ -749,12 +779,12 @@ fun RouteCard(option: RouteOption, isBest: Boolean, isShown: Boolean, reference:
     // Another bus that leaves from a different stop: said here, before anyone walks to the wrong one.
     val otherStops = j.transitLegs.flatMap { it.fromOtherStops }.map { stringResource(R.string.route_line_from, it.line, StopName.short(it.fromName.orEmpty())) }
         .joinToString(SEPARATOR).ifEmpty { null }
-    val later = StaleResults.stillToCome(option.otherDepartures, now)
+    val later = if (!saysOthers) emptyList() else StaleResults.stillToCome(option.otherDepartures, now)
     val otherTimes = spokenList(later.take(3).map { Clock.of(it) }, or, separator)
     val spoken = listOfNotNull(
         if (isBest) stringResource(R.string.route_best) else null, j.worstNotice?.title, minutesText(j.duration),
         stringResource(R.string.route_leave_arrive, Clock.of(j.departure), Clock.of(j.arrival)),
-        spokenList(j.transitLegs.map { spokenList(it.allLines, or, separator) }.filter { it.isNotEmpty() }, and, separator), boarding, otherStops, details,
+        spokenList(j.transitLegs.map { spokenList(it.allLines, or, separator) }.filter { it.isNotEmpty() }, and, separator), gone ?: boarding, otherStops, details,
         stringResource(R.string.route_found_by, spokenList(option.providers.map { it.displayName }, and, separator)),
         if (later.isNotEmpty()) stringResource(R.string.route_or_leave_at_spoken, otherTimes) else null,
         if (j.isRealtime) stringResource(R.string.route_live_times) else null,
@@ -763,10 +793,11 @@ fun RouteCard(option: RouteOption, isBest: Boolean, isShown: Boolean, reference:
     Column(
         Modifier
             .fillMaxWidth()
-            .surface(c, highlighted = isBest, selected = isShown)
             .clickable(role = Role.Button, onClickLabel = stringResource(R.string.route_show)) { onClick() }
             .clearAndSetSemantics { contentDescription = spoken }
-            .padding(horizontal = 16.dp, vertical = if (LocalWindowLayout.current.short) 10.dp else 14.dp),
+            .padding(horizontal = 16.dp, vertical = if (LocalWindowLayout.current.short) 10.dp else 14.dp)
+            // Greyed as Go greys a step done, still there to open.
+            .alpha(if (gone != null) DONE_ALPHA else 1f),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         // The times stay whole; at large text the duration moves under them rather than splitting them.
@@ -793,7 +824,8 @@ fun RouteCard(option: RouteOption, isBest: Boolean, isShown: Boolean, reference:
             }
         }
         // Where to stand is the one line here nobody can guess: large text wraps it as far as it needs.
-        boarding?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = c.inkSoft, maxLines = lineLimit(2), overflow = TextOverflow.Ellipsis) }
+        if (gone != null) Text(gone, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, color = c.ink)
+        else boarding?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = c.inkSoft, maxLines = lineLimit(2), overflow = TextOverflow.Ellipsis) }
         otherStops?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = c.inkSoft) }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp), itemVerticalAlignment = Alignment.CenterVertically) {
             Text(details, style = MaterialTheme.typography.bodySmall, color = c.inkSoft)
