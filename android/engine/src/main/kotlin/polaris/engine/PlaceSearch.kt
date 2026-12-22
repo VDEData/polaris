@@ -100,7 +100,10 @@ class PlaceSearch(
     private fun describe(e: Throwable): String = when (e) {
         ProviderError.BadResponse -> "Couldn't read the answer"
         is ProviderError.Http -> e.errorDescription
-        else -> SearchModel.describe(e).takeUnless { it == "No routes" } ?: "Search failed"
+        else -> when (val failure = SourceFailure.of(e)) {
+            SourceFailure.NoRoutes, SourceFailure.Unreachable(SourceFailure.NO_ANSWER) -> "Search failed"
+            else -> failure.words
+        }
     }
 
     companion object {

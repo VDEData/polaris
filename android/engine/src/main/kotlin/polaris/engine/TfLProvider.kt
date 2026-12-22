@@ -13,9 +13,15 @@ class TfLProvider(private val http: HTTP, val appKey: String? = null) : JourneyP
 
     data class Variant(val preference: String, val label: String)
 
-    override suspend fun journeys(query: JourneyQuery, deep: Boolean): List<Journey> =
-        fanOut(if (deep) variants else listOf(variants[0])) { variant ->
-            parse(http.data(request(query, variant.preference)), variant.label)
+    override suspend fun journeys(query: JourneyQuery, deep: Boolean, onAnswer: suspend (List<Journey>) -> Unit): List<Journey> =
+        fanOut(if (deep) variants else listOf(variants[0]), onAnswer) { variant ->
+            val data = try {
+                http.data(request(query, variant.preference))
+            } catch (e: ProviderError.Http) {
+                // TfL answers 404 where it has no journey between the two places: an answer, not a failure.
+                throw if (e.code == 404) ProviderError.NoRoutes else e
+            }
+            parse(data, variant.label)
         }
 
     fun request(query: JourneyQuery, preference: String): HttpRequest {

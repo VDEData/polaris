@@ -129,9 +129,9 @@ class TransportTest {
             initCause(java.net.ConnectException("connect failed: ENETUNREACH (Network is unreachable)"))
         }))
         assertEquals("Offline", SearchModel.describe(java.net.NoRouteToHostException("No route to host")))
-        // A server that refuses the connection is not "offline" on iOS either.
-        assertEquals("No routes", SearchModel.describe(java.net.ConnectException("Connection refused")))
-        assertEquals("No routes", SearchModel.describe(IOException("unexpected end of stream")))
+        // A server that refuses the connection is not "offline" on iOS either, nor an answer of none.
+        assertEquals("Didn't answer", SearchModel.describe(java.net.ConnectException("Connection refused")))
+        assertEquals("Didn't answer", SearchModel.describe(IOException("unexpected end of stream")))
         assertEquals("Key rejected", SearchModel.describe(ProviderError.Http(403)))
         assertEquals("Rate limited", SearchModel.describe(ProviderError.Http(429)))
         assertEquals("No routes", SearchModel.describe(ProviderError.NoRoutes))
