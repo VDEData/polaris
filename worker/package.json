@@ -13,7 +13,7 @@
     "migrate:local": "node scripts/wrangler.mjs d1 migrations apply polaris-alerts --local"
   },
   "dependencies": {
-    "hono": "4.12.30"
+    "hono": "4.13.16"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "4.20260702.1",
