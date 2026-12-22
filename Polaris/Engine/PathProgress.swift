@@ -211,6 +211,11 @@ enum TripProgress {
         return base
     }
 
+    /// Within this of a ride's drawn path you may still be on it: roads are drawn close, rails less so.
+    static func corridor(for mode: LegMode) -> Double {
+        [.bus, .coach, .tram].contains(mode) ? 140 : 220
+    }
+
     /// Speed (m/s) above which a vehicle near its alighting stop is still cruising rather than
     /// letting passengers off.
     static func cruisingSpeed(for mode: LegMode) -> Double {
@@ -260,9 +265,8 @@ enum TripProgress {
                 // short of your alighting stop: do not kick you off by timetable clock.
                 if let speed, speed >= 3.5 { return false }
                 let shortMargin = max(200.0, alightedDistance(for: leg.mode))
-                let corridor: Double = [.bus, .coach, .tram].contains(leg.mode) ? 140 : 220
                 if leg.path.count > 1, let progress = PathProgress.locate(location, on: leg.path) {
-                    if progress.distanceFromPath <= corridor && progress.remaining > shortMargin {
+                    if progress.distanceFromPath <= corridor(for: leg.mode) && progress.remaining > shortMargin {
                         return false
                     }
                 } else if let end = leg.end, location.distance(to: end) > shortMargin {
@@ -519,6 +523,40 @@ struct AlightingDetector: Sendable {
             offRoute.removeAll()
         }
         return nil
+    }
+}
+
+/// Tells a bus on a diversion from someone who really got off it early: crawling round a side street
+/// the two look alike, but only the bus then keeps up a speed nobody walks at.
+struct StillAboardDetector: Sendable {
+    static let duration: TimeInterval = 10
+    /// Fixes further apart than this don't say what happened between them.
+    static let longestGap: TimeInterval = 30
+
+    private var moving: [(at: Date, coordinate: Coordinate)] = []
+
+    mutating func reset() { moving.removeAll() }
+
+    /// True once accurate fixes in a row have shown a vehicle's speed for `duration`.
+    mutating func update(coordinate: Coordinate, at fixAt: Date, speed: Double?, accuracy: Double?) -> Bool {
+        if let accuracy, accuracy > 50 { return false }
+        let last = moving.last
+        if let last, fixAt <= last.at { return false }
+        if let speed, speed < BoardingDetector.ridingSpeed {
+            moving.removeAll()
+            return false
+        }
+        if let last {
+            let seconds = fixAt.timeIntervalSince(last.at)
+            if seconds > Self.longestGap || last.coordinate.distance(to: coordinate) / seconds < BoardingDetector.ridingSpeed {
+                moving.removeAll()
+            }
+        }
+        moving.append((fixAt, coordinate))
+        guard moving.count >= 3, let first = moving.first else { return false }
+        // Start to finish as well, so one stray fix there and back isn't a ride.
+        let seconds = fixAt.timeIntervalSince(first.at)
+        return seconds >= Self.duration && first.coordinate.distance(to: coordinate) / seconds >= BoardingDetector.ridingSpeed
     }
 }
 

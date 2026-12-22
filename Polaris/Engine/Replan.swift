@@ -49,6 +49,8 @@ enum Replan {
         case missed(leg: Int, late: TimeInterval)
         /// The ride the plan had at this change is cancelled on its board.
         case cancelled(leg: Int)
+        /// TfL has shut this ride's line, or a station it needs, since Go started.
+        case shut(leg: Int)
         /// "Find a faster way", tapped.
         case asked
         /// Rider carried on past their alighting stop and asked for a recovery route from live GPS.
@@ -60,7 +62,8 @@ enum Replan {
             case .longWait(let leg, _): "wait.\(leg)"
             case .lostConnection(let leg, _): "late.\(leg)"
             case .missed(let leg, _): "late.\(leg)"
-            case .cancelled(let leg): "cancelled.\(leg)"
+            // The same ride not running, whoever says so first.
+            case .cancelled(let leg), .shut(let leg): "cancelled.\(leg)"
             case .asked: "asked"
             case .overshot(let leg): "overshot.\(leg)"
             }
@@ -69,7 +72,7 @@ enum Replan {
         var isManual: Bool {
             switch self {
             case .asked, .overshot: true
-            case .longWait, .lostConnection, .missed, .cancelled: false
+            case .longWait, .lostConnection, .missed, .cancelled, .shut: false
             }
         }
     }
@@ -87,9 +90,10 @@ enum Replan {
     }
 
     /// The first reason worth a re-plan, if any. `plan` is the journey as found; `board`
-    /// gives the boards Go holds, as loaded (their planned departure is the plan's).
+    /// gives the boards Go holds, as loaded (their planned departure is the plan's); `shut`, the
+    /// rides TfL has shut on the way.
     static func reason(plan: Journey, timeline: TripTimeline, log: TripLog, current: Int, missedRide: Bool,
-                       board: (Leg) -> DepartureBoard?) -> Reason? {
+                       shut: Set<UUID> = [], board: (Leg) -> DepartureBoard?) -> Reason? {
         let late = timeline.arrival.timeIntervalSince(plan.arrival)
         if missedRide, plan.legs.indices.contains(current), plan.legs[current].mode.isTransit, late >= lateBy {
             return .missed(leg: current, late: late)
@@ -97,6 +101,7 @@ enum Replan {
         for index in plan.legs.indices.dropFirst(current) where plan.legs[index].mode.isTransit && log.boardings[index] == nil {
             let leg = plan.legs[index]
             let step = timeline.steps[index]
+            if shut.contains(leg.id) { return .shut(leg: index) }
             // Cancelled, and the next one costs enough to matter (not a tube every three minutes).
             if board(leg)?.planned?.isCancelled == true {
                 let wait = knownWait(plan: plan, timeline: timeline, at: index, board: board(leg)) ?? 0
@@ -238,8 +243,8 @@ enum Replan {
         return Offer(journey: best.0, origin: origin, gain: best.1)
     }
 
-    /// Best viable recovery route after overshooting a stop: picks the earliest arrival from the
-    /// rider's live GPS even when it arrives later than the missed timetable.
+    /// Best viable recovery route after overshooting a stop, or round a line that's shut: picks the
+    /// earliest arrival even when it's later than the timetable the trip can't keep to.
     static func recoveryOffer(_ timeline: TripTimeline, from origin: Origin, candidates: [Journey]) -> Offer? {
         let viable = candidates.filter { candidate in
             candidate.departure >= origin.time.addingTimeInterval(-60)
@@ -409,11 +414,17 @@ extension Replan {
 
     static func ride(_ leg: Leg) -> String { LinePill.shortName(leg.line ?? leg.mode.label) }
 
+    /// The line the timeline has you catching at `index`, which may be another that will do.
+    static func ride(_ index: Int, of timeline: TripTimeline) -> String {
+        guard let line = timeline.steps[safe: index]?.service?.line, !line.isEmpty else { return ride(timeline.journey.legs[index]) }
+        return LinePill.shortName(line)
+    }
+
     /// "the DLR to Crossharbour", "the Jubilee, then the 277 to Crossharbour".
     static func summary(_ journey: Journey) -> String {
         let rides = journey.transitLegs
         guard let last = rides.last else { return "walk" }
-        return rides.map { "the \(ride($0))" }.joined(separator: ", then ") + " to \(last.toName)"
+        return rides.map { "the \(ride($0))" }.joined(separator: ", then ") + " to \(StopName.short(last.toName))"
     }
 
     /// The timeline's own change, said plainly. No search, no action.
@@ -421,22 +432,22 @@ extension Replan {
         let legs = timeline.journey.legs
         switch status {
         case .otherRide(let index, let service, let by):
-            let leg = legs[index]
+            let line = service.line.isEmpty ? ride(legs[index]) : LinePill.shortName(service.line)
             let minutes = Int((abs(by) / 60).rounded())
             let early = by < 0
             return Message(
-                title: early ? "You're early: the \(service.expected.clock) \(ride(leg))" : "Running late: the \(service.expected.clock) \(ride(leg))",
+                title: early ? "You're early: the \(service.expected.clock) \(line)" : "Running late: the \(service.expected.clock) \(line)",
                 detail: "Arrive \(timeline.arrival.clock), \(minutes) min \(early ? "sooner" : "later").",
-                short: "\(early ? "Early" : "Late"): \(service.expected.clock) \(ride(leg)), arrive \(timeline.arrival.clock)",
+                short: "\(early ? "Early" : "Late"): \(service.expected.clock) \(line), arrive \(timeline.arrival.clock)",
                 compact: "\(early ? "Early" : "Late") · arrive \(timeline.arrival.clock)")
         case .longWait(let index, let wait):
-            let leg = legs[index]
+            let leg = legs[index], line = ride(index, of: timeline)
             let minutes = Int((wait / 60).rounded())
             let at = timeline.steps[index].departure.clock
             return Message(
-                title: "You're early: \(minutes) min wait for the \(ride(leg))",
-                detail: "At \(leg.fromName), it leaves \(at)." + (checked ? " Nothing quicker from there." : ""),
-                short: "\(minutes) min wait for the \(at) \(ride(leg))",
+                title: "You're early: \(minutes) min wait for the \(line)",
+                detail: "At \(StopName.short(leg.fromName)), it leaves \(at)." + (checked ? " Nothing quicker from there." : ""),
+                short: "\(minutes) min wait for the \(at) \(line)",
                 compact: "\(minutes) min wait · \(at)")
         }
     }
@@ -448,13 +459,22 @@ extension Replan {
         let than: String
         switch reason {
         case .longWait(let index, let wait):
-            than = " than waiting \(Int((wait / 60).rounded())) min for the \(ride(timeline.journey.legs[index]))"
+            than = " than waiting \(Int((wait / 60).rounded())) min for the \(ride(index, of: timeline))"
         case .lostConnection, .missed:
             than = " than \(timeline.arrival.clock) this way"
         case .cancelled(let index):
             than = ", with the planned \(ride(timeline.journey.legs[index])) cancelled"
         case .asked:
             than = ""
+        case .shut(let index):
+            let leg = timeline.journey.legs[index]
+            let why = timeline.journey.notices.first { $0.leg == leg.id && $0.severity == .closed }?.title ?? "The \(ride(leg)) isn't running"
+            return Message(
+                title: "Another way from \(StopName.short(offer.origin.name))",
+                detail: "\(why). Take \(summary(offer.journey)): arrive \(arrive)."
+                    + (offer.statusChecked ? "" : " TfL's line status couldn't be checked."),
+                short: "New way: arrive \(arrive)",
+                compact: "New way · \(arrive)")
         case .overshot:
             return Message(
                 title: "Way from where you are",
@@ -464,7 +484,7 @@ extension Replan {
                 compact: "New way · \(arrive)")
         }
         return Message(
-            title: "Faster way from \(offer.origin.name)",
+            title: "Faster way from \(StopName.short(offer.origin.name))",
             detail: "Take \(summary(offer.journey)): arrive \(arrive), \(minutes) min sooner\(than)."
                 + (offer.statusChecked ? "" : " TfL's line status couldn't be checked."),
             short: "Faster way: \(minutes) min sooner, arrive \(arrive)",
@@ -473,16 +493,16 @@ extension Replan {
 
     /// While a search you asked for runs (the star fills in as each source answers).
     static func looking(from origin: Origin) -> String {
-        origin.name == "where you are" ? "Looking for a way from where you are" : "Looking for a faster way from \(origin.name)"
+        origin.name == "where you are" ? "Looking for a way from where you are" : "Looking for a faster way from \(StopName.short(origin.name))"
     }
 
     /// Asked by hand with no signal: nothing is sent; Go asks again at the next stop.
-    static func noSignal(at origin: Origin) -> String { "No signal here. Polaris will look again at \(origin.name)." }
+    static func noSignal(at origin: Origin) -> String { "No signal here. Polaris will look again at \(StopName.short(origin.name))." }
 
     /// Asked by hand and nothing beat the trip as it's going.
     static func nothingBetter(_ timeline: TripTimeline, from origin: Origin) -> Message {
         Message(title: "Your route is still the quickest",
-                detail: "Nothing gets there sooner from \(origin.name) than \(timeline.arrival.clock).",
+                detail: "Nothing gets there sooner from \(StopName.short(origin.name)) than \(timeline.arrival.clock).",
                 short: "Still the quickest: arrive \(timeline.arrival.clock)",
                 compact: "Still the quickest")
     }

@@ -54,12 +54,7 @@ struct MapCanvas: View {
             if location.isAuthorized {
                 UserAnnotation { LocationDot().environment(location).environment(scene) }
             }
-            // Underground the phone keeps the platform's fix: where the ride has got to by the
-            // clock, drawn hollow so it reads as an estimate, not a fix.
-            if let estimate = router.trip?.estimatedPosition {
-                Annotation("", coordinate: estimate.clLocation, anchor: .center) { EstimatedDot() }
-                    .annotationTitles(.hidden)
-            }
+            if let trip = router.trip { TripEstimateLayer(trip: trip) }
             if case .home = scene.content, scene.pins.isEmpty { nearbyTransitStops }
             if allowsBusStopLayer { mapBusStops }
             ForEach(scene.pins) { place in
@@ -78,9 +73,9 @@ struct MapCanvas: View {
             }
             if busWatch != nil || busStopWatch != nil {
                 LiveBusRoutesLayer(render: buses.render)
-                LiveBusMarkersLayer(
+                TripBusMarkersLayer(
+                    trip: router.trip,
                     render: buses.render,
-                    yours: router.trip.map { $0.yourBus?.id } ?? scene.yourBus,
                     selected: buses.selectedVehicleID,
                     allowAmbientPulse: router.trip == nil && busStopWatch != nil,
                     onlyComing: router.trip == nil && scene.isJourney,
@@ -218,28 +213,8 @@ struct MapCanvas: View {
         .onChange(of: router.inTablePose) {
             if let trip = router.trip { updateCamera(for: trip) }
         }
-        // Go starts before the first fix more often than not; pick you up when it comes.
-        .onChange(of: router.trip?.position != nil) { _, located in
-            if located, let trip = router.trip { updateCamera(for: trip) }
+        .background { TripCamera(trip: router.trip, scene: scene) }
         }
-        // Step, phase, or tunnel GPS changes during Go keep the camera tuned to what you're doing now:
-        // walking follows heading, riding stays north-up (or frames your underground estimate),
-        // and arriving frames the destination.
-        .onChange(of: tripCameraKey) {
-            if let trip = router.trip { updateCamera(for: trip) }
-        }
-        }
-    }
-
-    private struct TripCameraKey: Equatable {
-        var legIndex: Int?
-        var phase: GoPhase?
-        var underground: Bool
-    }
-
-    private var tripCameraKey: TripCameraKey {
-        TripCameraKey(legIndex: router.trip?.legIndex, phase: router.trip?.phase,
-                      underground: router.trip.map { $0.phase == .riding && $0.trustedPosition == nil } ?? false)
     }
 
     private func updateCamera(for trip: LiveTrip) {
@@ -597,7 +572,8 @@ struct EstimatedDot: View {
 }
 
 /// Brings your bus into view on a route's page and its departures: when the map first knows where
-/// it is, when you pick another, and when the view changes. Draws nothing: the buses move all the time, which the map's own body needn't know.
+/// it is, when you pick another, and when the view changes. Draws nothing: the buses move all the
+/// time, which the map's own body needn't know.
 struct YourBusCamera: View {
     var render: BusRenderState
     var scene: MapScene
@@ -611,6 +587,72 @@ struct YourBusCamera: View {
         let bus = scene.isJourney ? render.buses.first { $0.id == scene.yourBus } : nil
         Color.clear
             .onChange(of: Key(bus: bus?.id, frames: scene.busFrames), initial: true) { if let bus { scene.takeIn(bus: bus.coordinate) } }
+            .accessibilityHidden(true)
+    }
+}
+
+/// Underground the phone keeps the platform's fix: where the ride has got to by the clock, drawn
+/// hollow so it reads as an estimate, not a fix. A layer of its own, as it moves with every tick
+/// of Go, which the route's lines don't need to redraw for.
+struct TripEstimateLayer: MapContent {
+    var trip: LiveTrip
+
+    var body: some MapContent {
+        if let estimate = trip.estimatedPosition {
+            Annotation("", coordinate: estimate.clLocation, anchor: .center) { EstimatedDot() }
+                .annotationTitles(.hidden)
+        }
+    }
+}
+
+/// The live buses with yours picked out: in Go the one you're on or going for, on a route's page the
+/// one it leaves with. Asking which it is depends on every fix, so it's asked here and not in the map's own body.
+struct TripBusMarkersLayer: MapContent {
+    var trip: LiveTrip?
+    var render: BusRenderState
+    var selected: String?
+    var allowAmbientPulse: Bool
+    var onlyComing: Bool
+    var isWholeRoute: Bool
+    var scene: MapScene
+    var onSelectBus: (BusRenderState.Bus) -> Void
+
+    var body: some MapContent {
+        LiveBusMarkersLayer(render: render, yours: trip.map(\.markedBusID) ?? scene.yourBus, selected: selected,
+                            allowAmbientPulse: allowAmbientPulse, onlyComing: onlyComing, isWholeRoute: isWholeRoute,
+                            scene: scene, onSelectBus: onSelectBus)
+    }
+}
+
+/// Keeps the camera with the trip during Go. Draws nothing: it looks at where you are, which
+/// changes with every fix, so that the map's own body doesn't have to.
+struct TripCamera: View {
+    var trip: LiveTrip?
+    var scene: MapScene
+
+    private struct Key: Equatable {
+        var legIndex: Int?
+        var phase: GoPhase?
+        var underground: Bool
+    }
+
+    private var key: Key {
+        Key(legIndex: trip?.legIndex, phase: trip?.phase,
+            underground: trip.map { $0.phase == .riding && $0.trustedPosition == nil } ?? false)
+    }
+
+    var body: some View {
+        Color.clear
+            // Go starts before the first fix more often than not; pick you up when it comes.
+            .onChange(of: trip?.position != nil) { _, located in
+                if located, let trip { scene.follow(trip: trip) }
+            }
+            // Step, phase, or tunnel GPS changes during Go keep the camera tuned to what you're
+            // doing now: walking follows heading, riding stays north-up (or frames your underground
+            // estimate), and arriving frames the destination.
+            .onChange(of: key) {
+                if let trip { scene.follow(trip: trip) }
+            }
             .accessibilityHidden(true)
     }
 }

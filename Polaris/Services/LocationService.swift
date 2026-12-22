@@ -11,6 +11,8 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
     /// watch it aren't redrawn every second while you walk.
     private(set) var last: Coordinate?
     private(set) var authorization: CLAuthorizationStatus
+    /// Precise Location is on for Polaris. Off, every fix is good to a few kilometres at best.
+    private(set) var isPrecise = true
 
     /// Continuous fixes while a trip is live, with speed and accuracy.
     private(set) var live: CLLocation?
@@ -37,10 +39,13 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
 
     var isDenied: Bool { authorization == .denied || authorization == .restricted }
     var isAuthorized: Bool { authorization == .authorizedWhenInUse || authorization == .authorizedAlways }
+    /// Allowed, but only roughly: Go can't follow you by that.
+    var isApproximate: Bool { isAuthorized && !isPrecise }
     var isTracking: Bool { liveTask != nil }
 
     override init() {
         authorization = manager.authorizationStatus
+        isPrecise = manager.accuracyAuthorization == .fullAccuracy
         super.init()
         manager.delegate = self
         manager.desiredAccuracy = kCLLocationAccuracyNearestTenMeters
@@ -210,10 +215,16 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
         }
     }
 
+    /// What Settings allow, as last heard.
+    func changed(to status: CLAuthorizationStatus, isPrecise: Bool) {
+        authorization = status
+        self.isPrecise = isPrecise
+    }
+
     nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
-        let status = manager.authorizationStatus
+        let status = manager.authorizationStatus, isPrecise = manager.accuracyAuthorization == .fullAccuracy
         MainActor.assumeIsolated {
-            authorization = status
+            changed(to: status, isPrecise: isPrecise)
             if isAuthorized {
                 self.manager.requestLocation()
                 if UIApplication.shared.applicationState == .active { startWatching() }

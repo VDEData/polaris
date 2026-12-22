@@ -465,6 +465,172 @@ struct GoFollowsYouTests {
         #expect(!toTheBus.isChange(at: 1))
     }
 
+    // MARK: Go pressed late
+
+    /// The bus journey (walk to B by 10:05, the 25 at 10:07 as it's running, then every eight
+    /// minutes) with Go pressed `seconds` after ten, before there's a fix.
+    static func startedLate(_ seconds: TimeInterval) -> (T.Drive, Journey) {
+        let journey = T.busJourney(startingAt: T.t0)
+        let board = GoBusTests.board([GoBusTests.bus("tfl-X", at: 420), GoBusTests.bus("tfl-Y", at: 900)], planned: "tfl-X")
+        let drive = T.Drive(journey, at: GoBusTests.after(seconds), boards: [journey.legs[1].id: board], fix: nil)
+        GoBusTests.tick(drive, seconds)
+        return (drive, journey)
+    }
+
+    /// Still at home a minute after the walk should have ended: the clock opens Go at the stop, and
+    /// the first fix puts it back on the walk, saying whether you'll make the bus.
+    @Test func pressedLateAtHomeGivesTheWalk() throws {
+        let (drive, _) = Self.startedLate(330)
+        let trip = drive.trip!
+        #expect(trip.legIndex == 1, "by the clock alone, until there's a fix")
+        GoBusTests.tick(drive, 334, at: T.a)
+        #expect(trip.legIndex == 0 && trip.phase == .walking)
+        #expect(Self.headline(trip) == "Walk to B")
+        #expect(trip.card?.title.hasPrefix("At this pace you'll miss the \(GoBusTests.after(420).clock) 25") == true)
+        #expect(trip.gone == nil)
+        // It goes, and the next is the one to walk for: no question about a bus you were never at.
+        GoBusTests.tick(drive, 485, at: T.a)
+        #expect(trip.legIndex == 0 && trip.gone == nil)
+        #expect(trip.nextRideDeparture == GoBusTests.after(900))
+    }
+
+    /// Later still, the clock is on the last walk: from home, it's the first one.
+    @Test func pressedVeryLateAtHomeGivesTheFirstWalk() {
+        let (drive, _) = Self.startedLate(950)
+        #expect(drive.trip.legIndex == 2)
+        GoBusTests.tick(drive, 954, at: T.a)
+        #expect(drive.trip.legIndex == 0)
+    }
+
+    /// Only from home: at the stop, along the bus's road, somewhere else altogether, or with a fix
+    /// too rough to say, Go stays where the clock put it.
+    @Test func pressedLateElsewhereStaysPut() {
+        let elsewhere = Coordinate(latitude: T.a.latitude + 0.01, longitude: T.a.longitude)
+        for place in [T.b, T.alongRide(600), elsewhere] {
+            let (drive, _) = Self.startedLate(330)
+            GoBusTests.tick(drive, 334, at: place)
+            #expect(drive.trip.legIndex == 1)
+            // The first good fix has had its say.
+            GoBusTests.tick(drive, 340, at: T.a)
+            #expect(drive.trip.legIndex == 1)
+        }
+        let (rough, _) = Self.startedLate(330)
+        rough.clock = GoBusTests.after(334)
+        rough.fix = LiveTrip.Fix(coordinate: T.a, at: rough.clock, accuracy: 90)
+        rough.trip.refresh()
+        #expect(rough.trip.legIndex == 1)
+        GoBusTests.tick(rough, 338, at: T.a)
+        #expect(rough.trip.legIndex == 0, "the first good one decides")
+    }
+
+    /// Nor once you've said where you are, or minutes later.
+    @Test func whatYouSaidOutlastsTheFirstFix() {
+        let (tapped, journey) = Self.startedLate(330)
+        tapped.trip.take(.boarded(journey.legs[1]))
+        GoBusTests.tick(tapped, 334, at: T.a)
+        #expect(tapped.trip.legIndex == 1 && tapped.trip.boarded)
+        let (chosen, _) = Self.startedLate(950)
+        chosen.trip.select(1)
+        GoBusTests.tick(chosen, 954, at: T.a)
+        #expect(chosen.trip.legIndex == 1)
+        let (later, _) = Self.startedLate(330)
+        GoBusTests.tick(later, 460, at: T.a)
+        #expect(later.trip.legIndex == 1)
+    }
+
+    // MARK: Walking directions
+
+    /// The walk asked for with no signal (Go ended a Tube ride by the clock, still underground):
+    /// the source's own line stands in, with no turns, and Go asks again every half minute until
+    /// there are some, while there's a way to ask.
+    @Test func directionsThatFailComeBack() async {
+        let journey = T.busJourney(startingAt: T.t0)
+        let query = JourneyQuery(origin: Place(name: "Start", coordinate: T.a), destination: Place(name: "D", coordinate: T.d), time: .leaveNow)
+        var clock = T.t0, online = false, asked = 0
+        let turns = WalkRoute(path: [T.a, T.b], steps: [.init(instruction: "", distance: 40), .init(instruction: "Turn left onto Euston Road", distance: 237)],
+                              distance: 277, expectedTime: 200)
+        let trip = LiveTrip(journey: journey, query: query, location: LocationService(), departures: DepartureStore(),
+                            clock: { clock }, fix: { LiveTrip.Fix(coordinate: T.a, at: clock, accuracy: 10) }, boards: { _ in nil }, loadBoard: { _ in },
+                            routeWalk: { _, _ in
+                                asked += 1
+                                return online ? turns : nil
+                            }, alerts: T.RecordedAlerts(), isOnline: { online })
+        func tick(_ seconds: TimeInterval) async {
+            clock = GoBusTests.after(seconds)
+            trip.refresh()
+            for _ in 0..<20 { await Task.yield() }
+        }
+        await tick(0)
+        #expect(asked == 1 && trip.guidance?.instruction == nil)
+        // No signal: nothing to ask with.
+        await tick(40)
+        #expect(asked == 1)
+        online = true
+        await tick(42)
+        #expect(asked == 2)
+        #expect(trip.guidance?.instruction == "Turn left onto Euston Road")
+        // Got them: not asked for again while you're on the way.
+        await tick(80)
+        await tick(120)
+        #expect(asked == 2)
+    }
+
+    /// Where the walk can't be routed at all, it's asked for each half minute, not each look; and a
+    /// change inside a station, which shows no directions, isn't asked about again.
+    @Test func directionsAreNotAskedForTooOften() async {
+        let query = JourneyQuery(origin: Place(name: "Start", coordinate: T.a), destination: Place(name: "D", coordinate: T.d), time: .leaveNow)
+        var clock = T.t0, asked = 0
+        func trip(_ journey: Journey, at place: Coordinate) -> LiveTrip {
+            LiveTrip(journey: journey, query: query, location: LocationService(), departures: DepartureStore(),
+                     clock: { clock }, fix: { LiveTrip.Fix(coordinate: place, at: clock, accuracy: 10) }, boards: { _ in nil }, loadBoard: { _ in },
+                     routeWalk: { _, _ in
+                         asked += 1
+                         return nil
+                     }, alerts: T.RecordedAlerts(), isOnline: { true })
+        }
+        func run(_ trip: LiveTrip, from start: Date) async {
+            for second in stride(from: 0.0, through: 100, by: 2) {
+                clock = start.addingTimeInterval(second)
+                trip.refresh()
+                for _ in 0..<10 { await Task.yield() }
+            }
+        }
+        let street = trip(T.busJourney(startingAt: T.t0), at: T.a)
+        await run(street, from: T.t0)
+        #expect(asked == 4, "at 0, 32, 64 and 96 seconds")
+
+        var change = Self.bakerloo
+        change.sources = [SourceTag(provider: .transitous, variant: "Fastest")]
+        clock = Self.at("06:49:10")
+        asked = 0
+        let platform = trip(change, at: T.bakerStreet)
+        #expect(platform.isChange(at: platform.legIndex))
+        await run(platform, from: Self.at("06:49:10"))
+        #expect(asked <= 1)
+    }
+
+    // MARK: Station names
+
+    /// The banner and the Lock Screen leave off what kind of station it is, which is there to match
+    /// names by, not to read across the street.
+    @Test func stationsGoByTheirShortNames() {
+        var journey = Self.bakerloo
+        journey.legs[1].fromName = "Paddington Underground Station"
+        journey.legs[1].toName = "Baker Street Underground Station"
+        let drive = T.Drive(journey, at: Self.at("06:30:00"), boards: T.bakerlooBoards(journey), fix: T.start)
+        let trip = drive.trip!
+        drive.tick("06:30:00", at: T.start)
+        #expect(Self.headline(trip) == "Walk to Paddington")
+        #expect(trip.activityState().title == "Walk to Paddington")
+        drive.tick("06:38:00", at: T.paddington)
+        #expect(trip.activityState().title == "Bakerloo from Paddington")
+        drive.clock = Self.at("06:41:00")
+        trip.take(.boarded(journey.legs[1]))
+        #expect(Self.headline(trip) == "Get off at Baker Street")
+        #expect(trip.activityState().title == "Bakerloo to Baker Street")
+        #expect(trip.activityState().detail == "On the 06:41, get off at Baker Street")
+    }
+
     // MARK: Arrived
 
     /// At One Canada Square: arrived, said once, with Done. Nothing more is alerted, and the Lock

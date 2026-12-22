@@ -26,6 +26,8 @@ struct SavedTrip: Codable, Equatable, Sendable {
     var gone: LiveTrip.Waited? = nil
     var missedSaid: LiveTrip.Waited? = nil
     var missedSeenFor: LiveTrip.Waited? = nil
+    /// Rides TfL shut on the way.
+    var shut: Set<UUID>? = nil
 
     /// Past the arrival by more than this, the trip is over: closed and never ended.
     static let staleAfter: TimeInterval = 30 * 60
@@ -42,6 +44,7 @@ struct SavedTrip: Codable, Equatable, Sendable {
         journey == other.journey && query == other.query && legIndex == other.legIndex && log == other.log
             && replanWatch == other.replanWatch && checkedWaits == other.checkedWaits && offerKey == other.offerKey
             && gone == other.gone && missedSaid == other.missedSaid && missedSeenFor == other.missedSeenFor
+            && shut == other.shut
             && abs(arrival.timeIntervalSince(other.arrival)) < 5 * 60
     }
 }
