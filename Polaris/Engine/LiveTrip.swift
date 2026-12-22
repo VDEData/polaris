@@ -155,6 +155,8 @@ final class LiveTrip {
         var speed: Double? = nil
         var course: Double? = nil
         var accuracy: Double? = nil
+        /// The phone hasn't moved since: where you are now, though nothing newer has come in.
+        var isStill = false
     }
 
     private let location: LocationService
@@ -292,7 +294,8 @@ final class LiveTrip {
                     at: loc.timestamp,
                     speed: loc.speed >= 0 && (loc.speedAccuracy < 0 || loc.speedAccuracy <= 4) ? loc.speed : nil,
                     course: loc.course >= 0 && (loc.courseAccuracy < 0 || loc.courseAccuracy <= 45) ? loc.course : nil,
-                    accuracy: loc.horizontalAccuracy >= 0 ? loc.horizontalAccuracy : nil)
+                    accuracy: loc.horizontalAccuracy >= 0 ? loc.horizontalAccuracy : nil,
+                    isStill: location.isStill)
             }
         }
         self.timetable = boards ?? { [departures] in departures.board($0)?.value }

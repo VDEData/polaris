@@ -399,6 +399,37 @@ struct GoBusTests {
         #expect(early.trip.card?.detail?.hasPrefix("You could make the \(Self.after(290).clock) 205:") == true)
     }
 
+    /// One you'd have to run for is offered as that, taken it's yours, and one gone before you could
+    /// run there isn't mentioned.
+    @Test func anEarlierBusYoudRunForIsOfferedAsARun() throws {
+        let board = Self.board([Self.bus("tfl-W", at: 60), Self.bus("tfl-Z", at: 200), Self.bus("tfl-X", at: 450)], planned: "tfl-X")
+        let (drive, journey) = Self.drive(from: 0, at: T.a, board)
+        let ride = journey.legs[1]
+        #expect(drive.trip.card?.detail?.hasPrefix("Run and you could make the \(Self.after(200).clock):") == true, "\(drive.trip.card?.detail ?? "nothing")")
+        #expect(drive.trip.differences(for: ride)["tfl-Z"].map { Int($0 / 60) } == -4, "\(drive.trip.differences(for: ride))")
+        #expect(drive.trip.differences(for: ride)["tfl-W"] == nil)
+        drive.trip.pick(try #require(board.departures.first { $0.id == "tfl-Z" }), for: ride)
+        #expect(drive.trip.nextRideDeparture == Self.after(200))
+        #expect(drive.trip.card?.detail?.contains("Run and") != true)
+    }
+
+    /// Stood at the stop as it went by without stopping: iOS sends nothing while the phone is still,
+    /// so the last fix is from before. It's a miss, not a question. With no word on whether you've
+    /// moved, Go asks.
+    @Test func stoodStillAtTheStopItIsMissed() {
+        for isStill in [true, false] {
+            let (drive, _) = Self.drive(Self.board([Self.bus("tfl-X", at: 300), Self.bus("tfl-Y", at: 960)], planned: "tfl-X"))
+            drive.fix = LiveTrip.Fix(coordinate: T.b, at: Self.after(240), isStill: isStill)
+            Self.tick(drive, 290)
+            #expect(!drive.trip.missedRide)
+            drive.boards = drive.boards.mapValues { _ in Self.board([Self.bus("tfl-Y", at: 960)], planned: "tfl-Y") }
+            Self.tick(drive, 400)
+            Self.tick(drive, 420)
+            #expect(drive.trip.missedRide == isStill)
+            #expect(drive.trip.card?.title.hasPrefix(isStill ? "Missed the" : "Did you get on the") == true, "\(drive.trip.card?.title ?? "nothing")")
+        }
+    }
+
     /// A later ride the same: running late onto another line, its number is the one with that time.
     @Test func aLaterRideIsNamedByTheOneYoullCatch() {
         let journey = T.bakerloo

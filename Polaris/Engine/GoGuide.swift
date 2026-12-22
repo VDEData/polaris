@@ -206,10 +206,11 @@ extension LiveTrip {
     /// You've been seen standing at the stop since the one you were at left, past the minute it
     /// could still be caught in (doors held, a board a little behind): you missed it. Uses a tight
     /// radius for buses so a bus waiting at traffic lights down the road doesn't count as missed,
-    /// and ignores moving riders.
+    /// and ignores moving riders. Standing still, iOS sends nothing newer, and at a bus stop the last
+    /// fix is as good as one now; on a platform there may simply be no signal, so that isn't taken.
     var missedSeen: Bool {
         guard let gone, gone.leg == legIndex, !boarded, let fix = latestFix,
-              fix.at > gone.departure.addingTimeInterval(TripTimeline.catchGrace),
+              (fix.isStill && leg.mode == .bus ? now : fix.at) > gone.departure.addingTimeInterval(TripTimeline.catchGrace),
               let start = leg.start else { return false }
         if let speed = fix.speed, speed >= 3.0 { return false }
         return fix.coordinate.distance(to: start) < TripProgress.atStartDistance(for: leg)
