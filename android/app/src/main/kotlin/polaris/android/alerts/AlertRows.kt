@@ -1,5 +1,6 @@
 package polaris.android.alerts
 
+import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -38,19 +39,30 @@ fun AlertRow(alert: RouteAlert, status: AlertStatus.Entry?, configured: Boolean,
         }
         Text(alert.displayName, style = MaterialTheme.typography.titleSmall, color = c.ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
         if (!compact) Text(alert.whenText, style = MaterialTheme.typography.bodySmall, color = c.inkSoft)
-        // The last check didn't come back and nothing is known: the page's own line says so, not "Checking".
         // One beyond what the server keeps for a phone is never asked about: said, not "Checking" for ever.
         if (notWatched) Text(stringResource(R.string.alerts_row_not_watched), style = MaterialTheme.typography.bodySmall, color = c.inkSoft)
-        else if (status != null || !failed) AlertSummary(status, configured)
+        else AlertSummary(status, unknownStatus(configured, failed, compact))
     }
 }
 
-/** "Good service", the worst of what's wrong, or what's planned on your days (iOS's `AlertSummary`). */
+/**
+ * What a row says with no status: that TfL is being asked only while it is. In the Alerts list
+ * (not [compact]) why a check failed is under the list; on Home the row says it.
+ */
+@StringRes
+fun unknownStatus(configured: Boolean, failed: Boolean, compact: Boolean): Int = when {
+    !configured -> R.string.alerts_not_checked
+    !failed -> R.string.alerts_checking
+    compact -> R.string.alerts_status_failed
+    else -> R.string.alerts_row_not_checked
+}
+
+/** "Good service", the worst of what's wrong, or what's planned on your days (iOS's `AlertSummary`); with no status, [unknown]. */
 @Composable
-fun AlertSummary(status: AlertStatus.Entry?, configured: Boolean) {
+fun AlertSummary(status: AlertStatus.Entry?, @StringRes unknown: Int) {
     val c = polaris
     if (status == null) {
-        Text(stringResource(if (configured) R.string.alerts_checking else R.string.alerts_not_checked), style = MaterialTheme.typography.bodySmall, color = c.inkFaint)
+        Text(stringResource(unknown), style = MaterialTheme.typography.bodySmall, color = c.inkFaint)
         return
     }
     val worst = status.issues.maxByOrNull { it.level }

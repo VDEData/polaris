@@ -513,6 +513,9 @@ class AlertStore(
         val server = readServer() ?: return
         val now = _state.value
         if (!force && now.checkedAt != null && Duration.between(now.checkedAt, clock()).seconds < 60 && now.status.keys == alerts.take(RouteAlert.MAX_ALERTS).map { it.id }.toSet()) return
+        // Too old to stand for now: better "Checking TfL…", or that it couldn't be, than last
+        // night's "Good service".
+        if (now.checkedAt != null && Duration.between(now.checkedAt, clock()).seconds > STATUS_HOLDS_SECONDS) _state.update { it.copy(status = emptyMap()) }
         statusJob?.cancel()
         val job = scope.launch {
             try {
@@ -675,6 +678,8 @@ class AlertStore(
         const val MAX_RESPONSE = 512 * 1024
         /** The least time between two retries of what the server is owed. */
         const val RETRY_SECONDS = 30L
+        /** How long an answer is worth showing while a newer one is on its way, or can't be had. */
+        const val STATUS_HOLDS_SECONDS = 30 * 60L
         /** The server's code, and its words before it had one, for a phone another install registered (`worker/src/index.ts`). */
         const val NOT_OWNER = "not_owner"
         /** The server's code for "not set up to send to Android phones, so yours isn't kept". */
