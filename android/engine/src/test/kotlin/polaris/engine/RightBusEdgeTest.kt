@@ -207,6 +207,29 @@ class RightBusEdgeTest {
         assertEquals(41.0, minutes(moved.eta))
         val none = again(board(listOf(departure("a", at = 12, cancelled = true)), planned = "a"))
         assertTrue(none.timeline.steps[1].isEstimate)
+        assertEquals(emptyList(), alerts(none.timeline, none.log))
+    }
+
+    @Test fun theAlertToLeaveNamesTheStopYourBusLeavesFrom() = runTest {
+        val journey = bus(leaves = 20.0).let { plan -> plan.copy(legs = plan.legs.map { if (it.id == "bus") it.copy(platform = "A") else it }) }
+        fun leave(service: Departure): Pair<TripAlert.Kind.Leave, LiveTrip> {
+            val trip = trip(journey, picks = mapOf("bus" to DeparturePick(service))) { if (it.id == "bus") board(listOf(service), planned = service.id) else null }
+            return alerts(trip.timeline, trip.log).first { it.id == "leave" }.kind as TripAlert.Kind.Leave to trip
+        }
+        val (other, trip) = leave(departure("tfl-A", "380", at = 20).copy(stopName = "Stop B", stopCoordinate = Coordinate(51.4928, 0.0650), platform = "B"))
+        assertEquals("Stop B" to "B", other.from to other.platform, "its letter too: two stops can go by one name")
+        assertEquals("380", other.line)
+        assertEquals("Stop B", trip.activeLeg(1).fromName, "as the walk there says")
+        // From the ride's own stop, the stop's name is enough.
+        assertEquals("Stop A" to null, leave(departure("tfl-A", at = 20)).first.let { it.from to it.platform })
+    }
+
+    /** Set for later, the word to open Polaris names the same bus and stop as the word to leave does. */
+    @Test fun theWordToOpenPolarisNamesTheSameBusAsTheOneToLeave() = runTest {
+        val service = departure("a", "380", at = 90).copy(stopName = "Stop B", stopCoordinate = Coordinate(51.4928, 0.0650), platform = "B")
+        val trip = trip(bus(leaves = 90.0), picks = mapOf("bus" to DeparturePick(service))) { if (it.id == "bus") board(listOf(service), planned = "a") else null }
+        val follow = alerts(trip.timeline, trip.log).first { it.id == "follow" }.kind as TripAlert.Kind.Follow
+        assertEquals("380" to "Stop B", follow.line to follow.from)
     }
 
     /** Cancelled while you're on the way, it's written down then, not only at the next step you take. */

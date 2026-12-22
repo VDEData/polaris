@@ -21,8 +21,8 @@ data class TripAlert(val id: String, val date: Instant, val kind: Kind, val repl
         data class Passed(val stop: String) : Kind
         /** A trip set for later is coming up: open Polaris for Go to follow it, the [departure] [line] first. */
         data class Follow(val departure: Instant, val line: String, val from: String) : Kind
-        /** "Time to leave": walk [walkSeconds] to [from] for the [departure] [line]. */
-        data class Leave(val walkSeconds: Double, val from: String, val departure: Instant, val line: String) : Kind
+        /** "Time to leave": walk [walkSeconds] to [from] for the [departure] [line]. [platform] is the stop's letter where it isn't the ride's own stop. */
+        data class Leave(val walkSeconds: Double, val from: String, val departure: Instant, val line: String, val platform: String? = null) : Kind
     }
 
     sealed interface Then {
@@ -81,23 +81,32 @@ object TripAlerts {
         // Set for later: Go follows you from an hour before the first ride. A sleeping phone can't start
         // following by itself, so it says it's time to open Polaris.
         val first = journey.legs.indexOfFirst { it.mode.isTransit }
+        val service = timeline.steps.getOrNull(first)?.service
+        // Its own stop's name and line: another of your lines may leave from the next stop along.
+        val elsewhere = first >= 0 && service?.otherStop(journey.legs[first]) != null
+        val from = service?.stopName?.takeIf { elsewhere && it.isNotEmpty() } ?: journey.legs.getOrNull(first)?.fromName.orEmpty()
         if (first >= 0 && index <= first && log.boardings.isEmpty() && log.ended.isEmpty()) {
             val leaves = timeline.steps[first].departure
             val follow = leaves.plusSeconds(-FOLLOW_LEAD)
-            if (due("follow", follow, 0.0)) alerts += TripAlert("follow", follow, TripAlert.Kind.Follow(leaves, Replan.ride(journey.legs[first]), journey.legs[first].fromName))
+            if (due("follow", follow, 0.0)) alerts += TripAlert("follow", follow, TripAlert.Kind.Follow(leaves, line(timeline, first), from))
         }
-        // Started early: say when to set off for the first ride.
+        // Started early: say when to set off for the first ride. Not for a guess at one, past what its
+        // departures cover: there's nothing at that time to leave for.
         val walk = journey.legs.firstOrNull()
-        val ride = journey.legs.firstOrNull { it.mode.isTransit }
+        val ride = journey.legs.getOrNull(first)?.takeUnless { timeline.steps[first].isEstimate }
         // A minute's notice before you must set off: the walk and the platform time before the train,
         // or the plan's own start if that's sooner.
         val mustLeave = ride?.let { r -> walk?.let { w -> r.departure.plusSeconds(-(w.duration + Connection.platformTime(r.mode))) } }
         val leaveAt = minOf(journey.departure, mustLeave ?: journey.departure).plusSeconds(-60.0)
         if (index == 0 && log.ended[0] == null && walk != null && walk.mode == LegMode.walk && ride != null && due("leave", leaveAt, 2 * 60.0)) {
-            alerts += TripAlert("leave", leaveAt, TripAlert.Kind.Leave(walk.duration, ride.fromName, ride.departure, Replan.ride(ride)))
+            alerts += TripAlert("leave", leaveAt, TripAlert.Kind.Leave(walk.duration, from, ride.departure, line(timeline, first), service?.platform?.takeIf { elsewhere }))
         }
         return alerts
     }
+
+    /** The line of the ride at [index], by the one you'll really catch. */
+    private fun line(timeline: TripTimeline, index: Int): String =
+        timeline.steps[index].service?.line?.ifEmpty { null } ?: Replan.ride(timeline.journey.legs[index])
 
     /** How long before a ride gets in to say so: long enough to get up and to the doors, and less on a ride of a stop or two. */
     fun lead(ride: Double): Double = min(90.0, max(45.0, ride * 0.4))
@@ -108,7 +117,7 @@ object TripAlerts {
         val next = legs.indices.drop(index + 1).firstOrNull { legs[it].mode.isTransit }
         if (next != null) {
             val step = timeline.steps[next]
-            return TripAlert.Then.Ride(step.service?.line?.ifEmpty { null } ?: Replan.ride(legs[next]), if (step.isEstimate) null else step.departure, legs[next].fromName)
+            return TripAlert.Then.Ride(line(timeline, next), if (step.isEstimate) null else step.departure, legs[next].fromName)
         }
         val walk = legs.getOrNull(index + 1) ?: return TripAlert.Then.There(destination)
         return TripAlert.Then.Walk(destination, walk.duration.takeIf { it >= LONG_WALK })
