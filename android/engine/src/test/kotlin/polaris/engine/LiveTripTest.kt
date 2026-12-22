@@ -38,6 +38,21 @@ internal object Go {
             sources = listOf(SourceTag(ProviderID.tfl, "Fastest")))
     }
 
+    /** Walk A→B, the 25 bus B→C (about 1.8 km east), walk C→D. */
+    fun busJourney(t0: Instant = this.t0): Journey {
+        val journey = journey(t0)
+        return journey.copy(legs = journey.legs.mapIndexed { i, leg -> if (i == 1) leg.copy(mode = LegMode.bus, line = "25", platform = null) else leg })
+    }
+
+    /** [metres] east of B, on the bus's road. */
+    fun alongRide(metres: Double) = east(b, metres)
+
+    /** [metres] east of [from]. */
+    fun east(from: Coordinate, metres: Double) = Coordinate(from.latitude, from.longitude + metres / (111_320 * cos(from.latitude * Math.PI / 180)))
+
+    /** [metres] south of [from]. */
+    fun south(from: Coordinate, metres: Double) = Coordinate(from.latitude - metres / 110_540, from.longitude)
+
     // DepartureTests.swift's recorded Northern line from King's Cross.
     val kingsCross = Coordinate(51.5306, -0.1240)
     val bank = Coordinate(51.5133, -0.0886)
@@ -181,6 +196,20 @@ internal class Drive(
     fun start() {
         trip.start()
         lastLook = clock
+    }
+
+    /** The clock moves on to [at], with a fix taken then at [place]. */
+    fun see(at: Instant, place: Coordinate, speed: Double? = null, course: Double? = null, accuracy: Double? = 10.0) {
+        clock = at
+        fix = LiveTrip.Fix(place, at, speed, accuracy, course)
+        refresh()
+    }
+
+    /** The clock moves on to [at] with no fix at all: underground. */
+    fun lose(at: Instant) {
+        clock = at
+        fix = null
+        refresh()
     }
 
     /**
@@ -395,14 +424,8 @@ class LiveTripTest {
 
     // Already aboard
 
-    /** Walk A→B, the 25 bus B→C (about 1.8 km east), walk C→D. */
-    private fun busJourney(t0: Instant): Journey {
-        val journey = Go.journey(t0)
-        return journey.copy(legs = journey.legs.mapIndexed { i, leg -> if (i == 1) leg.copy(mode = LegMode.bus, line = "25", platform = null) else leg })
-    }
-
-    /** [metres] east of B, on the bus's road. */
-    private fun alongRide(metres: Double) = Coordinate(b.latitude, b.longitude + metres / (111_320 * cos(b.latitude * Math.PI / 180)))
+    private fun busJourney(t0: Instant) = Go.busJourney(t0)
+    private fun alongRide(metres: Double) = Go.alongRide(metres)
 
     @Test fun noticesYoureAlreadyOnTheBus() {
         val journey = busJourney(t0)

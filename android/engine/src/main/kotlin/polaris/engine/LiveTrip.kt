@@ -44,8 +44,8 @@ class LiveTrip(
     private val store: TripStore? = null,
     saved: SavedTrip? = null,
 ) {
-    /** A location fix, when it was taken (on the trip's own clock), the speed then in m/s and its accuracy in metres where known. */
-    data class Fix(val coordinate: Coordinate, val at: Instant, val speed: Double? = null, val accuracy: Double? = null)
+    /** A location fix, when it was taken (on the trip's own clock), and where known the speed then in m/s, its accuracy in metres and the way you were heading in degrees from north. */
+    data class Fix(val coordinate: Coordinate, val at: Instant, val speed: Double? = null, val accuracy: Double? = null, val course: Double? = null)
 
     /** Re-planning, as a satnav does: looking for a faster way, offering one, or saying why not. */
     sealed interface ReplanState {
@@ -153,19 +153,26 @@ class LiveTrip(
             return here.distance(end) < TripProgress.arrivedDistance
         }
 
-    /** Where you are as far as the leg you're on goes: a fix from before you got on or off says where you were. */
-    val trustedPosition: Coordinate?
+    /** Where you are as far as the leg you're on goes ([trustedFix]). */
+    val trustedPosition: Coordinate? get() = trustedFix?.coordinate
+
+    /**
+     * Your latest fix, while it still says where you are on this leg: not one from before you got on
+     * or off, and not an old one. A ride leaves its last fix behind sooner than a walk does, so the
+     * one from the platform never holds a train underground at the station.
+     */
+    val trustedFix: Fix?
         get() {
             val fix = fixSource() ?: return null
+            val age = now since fix.at
             if (leg.mode.isTransit) {
-                val since = log.boardings[legIndex]?.at ?: (if (isWaiting) null else rideDeparture) ?: return fix.coordinate
-                return if (fix.at >= since) fix.coordinate else null
+                if (age > RIDE_FIX_SECONDS) return null
+                val since = log.boardings[legIndex]?.at ?: (if (isWaiting) null else rideDeparture) ?: return fix
+                return fix.takeIf { it.at >= since }
             }
-            if (legIndex > 0) {
-                val since = log.ended[legIndex - 1]
-                if (since != null && fix.at < since.plusSeconds(-30.0)) return null
-            }
-            return fix.coordinate
+            if (age > WALK_FIX_SECONDS) return null
+            val since = if (legIndex > 0) log.ended[legIndex - 1] else null
+            return fix.takeIf { since == null || it.at >= since.plusSeconds(-30.0) }
         }
 
     /** On a ride with no fix to go on (underground): where it has got to by the clock, drawn as an estimate. */
@@ -300,7 +307,7 @@ class LiveTrip(
             if (boarded) return false
             val fix = fixSource() ?: return false
             if (fix.at <= plannedRideDeparture) return false
-            return TripProgress.missed(leg, now, fix.coordinate, plannedRideDeparture)
+            return TripProgress.missed(leg, now, fix.coordinate, plannedRideDeparture, fix.speed)
         }
 
     val manualStep: Step?
@@ -387,13 +394,30 @@ class LiveTrip(
         lookedForFix = true
     }
 
+    /** A fix good enough to place a trip picked up again: fresh for the leg it was left on, and not a vague one. */
+    private val placingFix: Fix?
+        get() {
+            val oldest = if (leg.mode.isTransit && boarded) RIDE_FIX_SECONDS else WALK_FIX_SECONDS
+            return fixSource()?.takeIf { (now since it.at) <= oldest && (it.accuracy ?: 0.0) <= TripProgress.usableAccuracy }
+        }
+
+    /**
+     * A fix at the end of a leg further on says you got that far while the app was stopped: walks end
+     * only where you're seen, and no tick saw you. Not at the end of a ride you're running through at
+     * speed, not a leg the plan doesn't reach for ten minutes yet, and not a later stop that happens
+     * to be back by where this leg began.
+     */
     private fun jumpToFix(): Boolean {
-        val fix = fixSource() ?: return false
-        if ((now since fix.at) >= 120) return false
+        val fix = placingFix ?: return false
+        val from = leg.start
         val reached = journey.legs.indices.drop(legIndex).lastOrNull { index ->
-            val leg = journey.legs[index]
-            val near = if (leg.mode.isTransit) TripProgress.alightedDistance else TripProgress.arrivedDistance
-            leg.end?.let { fix.coordinate.distance(it) < near } ?: false
+            val later = journey.legs[index]
+            if (later.mode.isTransit && fix.speed != null && fix.speed > TripProgress.cruisingSpeed(later.mode)) return@lastOrNull false
+            val near = if (later.mode.isTransit) TripProgress.alightedDistance(later.mode) else TripProgress.arrivedDistance
+            val end = later.end ?: return@lastOrNull false
+            if (fix.coordinate.distance(end) >= near) return@lastOrNull false
+            if (minOf(later.departure, timeline.steps[index].departure).plusSeconds(-EARLY_SECONDS) > now) return@lastOrNull false
+            !(index > legIndex && from != null && from.distance(end) < CIRCULAR_METRES && now < later.arrival)
         }
         if (reached != null && min(reached + 1, journey.legs.size - 1) > legIndex) {
             walkProgress = null
@@ -440,8 +464,7 @@ class LiveTrip(
             if ((now since since) > 120) {
                 awaitingFix = null
             } else {
-                val fix = fixSource()
-                if (fix != null && (now since fix.at) < 120) {
+                if (placingFix != null) {
                     awaitingFix = null
                     catchUp()
                     publish()
@@ -449,16 +472,21 @@ class LiveTrip(
                 }
             }
         }
-        // Already aboard (an earlier bus, or Go started on it): catch up to that ride.
-        detector.ride(journey, if (boarded) legIndex + 1 else legIndex, position, now)?.let { ride ->
-            if (ride != legIndex) moveTo(ride)
-            recordBoarding(ride, boardedBefore(ride))
+        // Already aboard (an earlier bus, one crawling in traffic, or Go started on it): catch up to that ride.
+        val latest = fixSource()?.takeIf { (now since it.at) <= RIDE_FIX_SECONDS }
+        if (latest != null && mayBeOnALaterRide) {
+            detector.ride(journey, if (boarded) legIndex + 1 else legIndex, null, latest)?.let { ride ->
+                if (ride != legIndex) moveTo(ride)
+                recordBoarding(ride, boardedBefore(ride))
+            }
         }
         retime()
+        val fix = trustedFix
         var advanced = TripProgress.advance(
-            journey, legIndex, now, trustedPosition,
+            journey, legIndex, now, fix?.coordinate,
             rideArrival = if (leg.mode.isTransit) rideArrival else null,
             arrivals = timeline.steps.map { it.arrival },
+            speed = fix?.speed, accuracy = fix?.accuracy,
         )
         // Picked up on a ride you weren't seen getting on, before its board is in: the timetable
         // can't say it's over, as it may be running late. It waits for the board, for the quiet minute at most.
@@ -500,6 +528,20 @@ class LiveTrip(
         retime()
         publish()
     }
+
+    /**
+     * Whether to look for you on a later ride. On one already, only near its stop off, well off its
+     * line, or, with no good fix, when it's nearly due: a late bus still on its road must never be
+     * taken for the later bus that shares it.
+     */
+    private val mayBeOnALaterRide: Boolean
+        get() {
+            if (!boarded) return true
+            val here = trustedFix?.takeIf { (it.accuracy ?: 0.0) <= TripProgress.usableAccuracy }?.coordinate
+                ?: return now >= rideArrival.plusSeconds(-60.0)
+            if (leg.end?.let { here.distance(it) < 250 } == true) return true
+            return leg.path.size > 1 && (PathProgress.locate(here, leg.path)?.distanceFromPath ?: 0.0) > 150
+        }
 
     /** When each ride's board was last asked for from aboard (the first look only notes the time: the trip's start has just asked). */
     private val aboardAsked = HashMap<String, Instant>()
@@ -862,6 +904,14 @@ class LiveTrip(
         const val GAP_SECONDS = 60.0
         /** Aboard with no board for the ride: how often it is asked for again. */
         const val ABOARD_SECONDS = 30.0
+        /** On a ride, a fix older than this no longer says where you are: a train is two stations on by then. */
+        const val RIDE_FIX_SECONDS = 45.0
+        /** On foot, a fix older than this no longer does. */
+        const val WALK_FIX_SECONDS = 90.0
+        /** How long before a leg's time you may already be at its end. */
+        const val EARLY_SECONDS = 600.0
+        /** A later stop this near where a leg began could be a route coming back round, not you having got there. */
+        const val CIRCULAR_METRES = 250.0
         /** Further than this from a walk's path, a fix isn't placed on the walk. */
         const val OFF_WALK_METRES = 150.0
     }

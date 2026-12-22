@@ -3,6 +3,7 @@ package polaris.engine
 import java.time.Instant
 import kotlin.math.abs
 import kotlin.math.asin
+import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
@@ -88,6 +89,30 @@ data class PathProgress(val distanceFromPath: Double, val distanceAlong: Double,
             return total
         }
 
+        /** Which way a path heads [metres] along it, in degrees from north (0 to 360). */
+        fun bearing(metres: Double, path: List<Coordinate>): Double? {
+            val first = path.firstOrNull() ?: return null
+            var travelled = 0.0
+            var last: Double? = null
+            for (i in 1 until path.size) {
+                val (ax, ay) = metres(first, path[i - 1])
+                val (bx, by) = metres(first, path[i])
+                val piece = sqrt((bx - ax) * (bx - ax) + (by - ay) * (by - ay))
+                if (piece <= 0.5) continue
+                val heading = (Math.toDegrees(atan2(bx - ax, by - ay)) + 360) % 360
+                last = heading
+                if (travelled + piece >= max(0.0, metres)) return heading
+                travelled += piece
+            }
+            return last
+        }
+
+        /** The smaller angle between two headings, in degrees (0 to 180). */
+        fun angleDifference(a: Double, b: Double): Double {
+            val apart = abs(a - b) % 360
+            return if (apart > 180) 360 - apart else apart
+        }
+
         /** Equirectangular metres around an origin. */
         private fun metres(origin: Coordinate, c: Coordinate): Pair<Double, Double> {
             val k = cos(origin.latitude * Math.PI / 180)
@@ -162,19 +187,52 @@ data class Connection(
 
 /** Which leg of a journey you're on, worked out from the clock and where you are. */
 object TripProgress {
-    /** Within this of a walk's end, you've arrived. */
-    const val arrivedDistance = 35.0
-    /** Within this of where a ride gets off, you're there, whatever the clock says. */
-    const val alightedDistance = 60.0
+    /** Within this of the destination, you've arrived. */
+    const val arrivedDistance = 40.0
+    /** A fix vaguer than this (a station's Wi-Fi, say) can't say which end of a leg you're at. */
+    const val usableAccuracy = 65.0
+
+    /**
+     * Within this of a walk's end, you're there: the way into a large station is far from its pin,
+     * where a bus stop is a pole on the pavement. Never more than a third of a walk to a ride, so
+     * a short change isn't over the moment you step off the train.
+     */
+    fun walkArrivedDistance(leg: Leg, next: LegMode?): Double {
+        val base = when {
+            next == null -> return arrivedDistance
+            next.isOnRoad -> 55.0
+            next.isTrain -> 75.0
+            else -> 45.0
+        }
+        val start = leg.start ?: return base
+        val end = leg.end ?: return base
+        val span = start.distance(end)
+        return if (span > 1) min(base, span * 0.35) else base
+    }
+
+    /** Within this of where a ride gets off, you're there, whatever the clock says: a station is a building, and its pin can be far from the platform. */
+    fun alightedDistance(mode: LegMode): Double = if (mode.isOnRoad) 60.0 else 150.0
+
+    /**
+     * Within this of where a ride starts, you're still there. Tight for a bus, so one held at the
+     * lights just past the stop isn't taken for waiting, and never half of a very short ride.
+     */
+    fun atStartDistance(leg: Leg): Double {
+        val base = if (leg.mode.isOnRoad) 65.0 else 150.0
+        val span = leg.start?.let { start -> leg.end?.let { start.distance(it) } } ?: return base
+        return if (span > 10) min(base, span * 0.45) else base
+    }
+
+    /** Faster than this (m/s) near its stop off, a ride is still going, not letting you off. */
+    fun cruisingSpeed(mode: LegMode): Double = if (mode.isOnRoad) 5.0 else 8.0
 
     /** Where to start when a trip begins: the first leg not yet over. */
     fun initialLeg(journey: Journey, now: Instant): Int =
         journey.legs.indexOfFirst { it.arrival > now }.takeIf { it >= 0 } ?: max(0, journey.legs.size - 1)
 
     /**
-     * Moves on past legs that are done. A walk is done when you reach its end; a ride when you're
-     * at its stop off, or when it's due in unless you're still standing where it left from
-     * (underground there's no fix, so time decides).
+     * Moves on past legs that are done ([finished]). A ride you haven't got on ([boarded] false: no
+     * tap, not seen riding) never ends by the clock.
      */
     fun advance(
         journey: Journey,
@@ -183,72 +241,63 @@ object TripProgress {
         location: Coordinate?,
         rideArrival: Instant? = null,
         arrivals: List<Instant>? = null,
+        boarded: Boolean = true,
+        speed: Double? = null,
+        accuracy: Double? = null,
     ): Int {
         var index = start
         while (index < journey.legs.size - 1) {
-            val leg = journey.legs[index]
-            if (leg.mode.isTransit) {
-                val atStart = location?.let { here -> leg.start?.let { here.distance(it) < 150 } } ?: false
-                val end = leg.end
-                if (!atStart && location != null && end != null && location.distance(end) < alightedDistance) {
-                    index += 1
-                    continue
-                }
-                val due = (if (index == start) rideArrival else null) ?: arrivals?.getOrNull(index) ?: leg.arrival
-                if (now < due.plusSeconds(-30.0) || atStart) break
-            } else {
-                val end = leg.end
-                if (location == null || end == null || location.distance(end) >= arrivedDistance) break
-            }
+            val due = (if (index == start) rideArrival else null) ?: arrivals?.getOrNull(index)
+            if (!finished(journey.legs[index], now, location, due, index == start && boarded, journey.legs[index + 1].mode, speed, accuracy)) break
             index += 1
         }
         return index
     }
 
-    /** Still at the stop after the ride should have left ([departure], where it's known live): you missed it. */
-    fun missed(leg: Leg, now: Instant, location: Coordinate?, departure: Instant? = null): Boolean {
+    /**
+     * Whether a leg is over: a walk at its end; a ride at its stop off and not running through it, or,
+     * once you're on it, when it's due in. A good fix that shows you still on the way outranks the
+     * clock, so a late bus never puts you off mid-journey; one that shows you away from the route
+     * waits two minutes past the time. A vague fix is no fix.
+     */
+    fun finished(
+        leg: Leg,
+        now: Instant,
+        location: Coordinate?,
+        due: Instant? = null,
+        boarded: Boolean,
+        next: LegMode? = null,
+        speed: Double? = null,
+        accuracy: Double? = null,
+    ): Boolean {
+        val here = location?.takeIf { accuracy == null || accuracy <= usableAccuracy }
+        val end = leg.end
+        if (!leg.mode.isTransit) return here != null && end != null && here.distance(end) < walkArrivedDistance(leg, next)
+        val deadline = due ?: leg.arrival
+        // Underground, or as good as: the clock decides.
+        here ?: return boarded && now >= deadline.plusSeconds(-30.0)
+        val atStart = leg.start?.let { here.distance(it) < atStartDistance(leg) } ?: false
+        if (!atStart && end != null && here.distance(end) < alightedDistance(leg.mode)) return speed == null || speed <= cruisingSpeed(leg.mode)
+        if (speed != null && speed >= 3.5) return false
+        if (stillOnTheWay(leg, here)) return false
+        return boarded && now >= deadline.plusSeconds(120.0)
+    }
+
+    /** On the ride's own line with more of it left than the stop's own reach. */
+    fun stillOnTheWay(leg: Leg, here: Coordinate, path: List<Coordinate> = leg.path): Boolean {
+        val margin = max(200.0, alightedDistance(leg.mode))
+        val progress = if (path.size > 1) PathProgress.locate(here, path) else null
+        if (progress != null) return progress.distanceFromPath <= (if (leg.mode.isOnRoad) 140 else 220) && progress.remaining > margin
+        return leg.end?.let { here.distance(it) > margin } ?: false
+    }
+
+    /** Still at the stop, and not moving off, after the ride should have left ([departure], where it's known live): you missed it. */
+    fun missed(leg: Leg, now: Instant, location: Coordinate?, departure: Instant? = null, speed: Double? = null): Boolean {
         if (!leg.mode.isTransit || now <= (departure ?: leg.departure).plusSeconds(60.0)) return false
+        if (speed != null && speed >= 3) return false
         val start = leg.start ?: return false
         location ?: return false
-        return location.distance(start) < 150
-    }
-}
-
-/**
- * Notices you're already on a ride, say an earlier bus than planned, or Go started once aboard:
- * on its line, past where you'd get on, and moving along it faster than anyone walks.
- */
-class BoardingDetector {
-    private data class Sample(val at: Instant, val leg: Int, val along: Double)
-    private val samples = mutableListOf<Sample>()
-
-    fun ride(journey: Journey, first: Int, location: Coordinate?, now: Instant): Int? {
-        samples.removeAll { now since it.at > 120 }
-        if (location == null || first >= journey.legs.size) return null
-        for (index in first until journey.legs.size) {
-            val leg = journey.legs[index]
-            if (!leg.mode.isTransit || leg.path.size < 2) continue
-            val progress = PathProgress.locate(location, leg.path) ?: continue
-            if (progress.distanceFromPath > onLineDistance || progress.distanceAlong < pastStart || progress.remaining <= 30) continue
-            // Going its way, at a ride's pace, over the last little while.
-            val riding = samples.any { sample ->
-                val seconds = now since sample.at
-                val gained = progress.distanceAlong - sample.along
-                sample.leg == index && seconds >= 6 && gained >= minimumProgress && gained / seconds >= ridingSpeed
-            }
-            samples += Sample(now, index, progress.distanceAlong)
-            if (riding) return index
-        }
-        return null
-    }
-
-    fun reset() = samples.clear()
-
-    companion object {
-        const val onLineDistance = 50.0
-        const val pastStart = 100.0
-        const val ridingSpeed = 3.5
-        const val minimumProgress = 50.0
+        return location.distance(start) < atStartDistance(leg)
     }
 }
 
