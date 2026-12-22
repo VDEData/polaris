@@ -748,8 +748,9 @@ struct TripTimeline: Equatable, Sendable {
     ///   - current: the leg you're on.
     ///   - liveArrival: when the vehicle you're on gets in, where the operator says (TfL's buses).
     ///   - walkLeft: on the walk you're on, seconds of walking left, from a fix.
+    ///   - insisted: rides whose board has the departure you chose yourself, kept while you can make it.
     static func make(_ plan: Journey, log: TripLog, current: Int, now: Date,
-                     liveArrival: Date? = nil, walkLeft: TimeInterval? = nil,
+                     liveArrival: Date? = nil, walkLeft: TimeInterval? = nil, insisted: Set<UUID> = [],
                      board: (Leg) -> DepartureBoard?) -> TripTimeline {
         var steps: [Step] = []
         // When you're free to start the next leg.
@@ -758,7 +759,7 @@ struct TripTimeline: Equatable, Sendable {
             let step: Step
             if leg.mode.isTransit {
                 step = ride(plan, index, log: log, current: current, now: now, ready: ready,
-                            liveArrival: index == current ? liveArrival : nil, board: board)
+                            liveArrival: index == current ? liveArrival : nil, insisted: insisted.contains(leg.id), board: board)
                 // Still aboard after it was due: the rest waits on it.
                 ready = index == current && log.boardings[index] != nil && log.ended[index] == nil
                     ? max(step.arrival, now) : step.arrival
@@ -795,7 +796,7 @@ struct TripTimeline: Equatable, Sendable {
     }
 
     private static func ride(_ plan: Journey, _ index: Int, log: TripLog, current: Int, now: Date, ready: Date?,
-                             liveArrival: Date?, board: (Leg) -> DepartureBoard?) -> Step {
+                             liveArrival: Date?, insisted: Bool, board: (Leg) -> DepartureBoard?) -> Step {
         let leg = plan.legs[index]
         let ended = log.ended[index]
         // On it: from the departure you got on, or the moment you did.
@@ -865,6 +866,8 @@ struct TripTimeline: Equatable, Sendable {
             let from = at.addingTimeInterval(margin)
             let shift = at.timeIntervalSince(plannedAt)
             if abs(shift) < onPlan, !plannedCancelled {
+                step = asPlanned
+            } else if insisted, !plannedCancelled, asPlanned.departure >= from {
                 step = asPlanned
             } else if shift < 0 {
                 // Early: whatever you can now make that gets there first (never falling back to a cancelled train).

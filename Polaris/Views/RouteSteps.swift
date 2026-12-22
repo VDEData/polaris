@@ -1,0 +1,604 @@
+import SwiftUI
+
+/// The route as one line down the page: each place a stop on it, and between them the walks and
+/// the rides, each ride with the departures around yours. Before Go it follows the plan as it
+/// stands (`PlannedTrip`); during Go, the trip.
+struct RouteSteps: View {
+    let query: JourneyQuery
+    /// Its legs, as planned or, during Go after a switch, the new way.
+    let journey: Journey
+    var plan: PlannedTrip?
+    var trip: LiveTrip?
+    var now: Date
+    /// Wide open on a Duo: the ride whose departures are on the map half.
+    @Binding var boardLeg: Leg?
+    /// The header above says why a ride isn't running.
+    var notRunningShown = false
+
+    @Environment(MapScene.self) private var scene
+    @Environment(Router.self) private var router
+    @Environment(TripPlanner.self) private var planner
+    @State private var confirmJump: (index: Int, leg: Leg)?
+
+    private var timed: Journey { trip?.timeline.journey ?? plan?.journey ?? journey }
+    private var inTrip: Bool { trip.map { !$0.arrived && !$0.abandoned } ?? false }
+
+    var body: some View {
+        let timed = timed
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(journey.legs.enumerated()), id: \.element.id) { index, leg in
+                RouteStep(step: step(index, leg, timed: timed), now: now, inTrip: inTrip, notRunningShown: notRunningShown,
+                          onSelect: { select(index, leg) },
+                          onPick: { pick($0, for: leg) },
+                          onAll: { showAll(leg) })
+            }
+            RouteEnd(name: query.destination.name, arrival: timed.arrival, previous: journey.legs.last, arrived: trip?.arrived == true)
+        }
+        .confirmationDialog(
+            confirmJump.map { item in
+                item.leg.mode.isTransit ? "Jump to \(GoWords.service(item.leg))?" : "Jump to walk to \(item.leg.toName)?"
+            } ?? "",
+            isPresented: Binding(get: { confirmJump != nil }, set: { if !$0 { confirmJump = nil } }),
+            titleVisibility: .visible,
+            presenting: confirmJump
+        ) { item in
+            if let trip {
+                Button("I'm at this step") { trip.select(item.index) }
+                Button("Show on map") {
+                    scene.focus(item.leg)
+                    router.settle(.medium)
+                }
+                Button("Cancel", role: .cancel) {}
+            }
+        } message: { item in
+            if let trip, item.index < trip.legIndex {
+                Text("Moving back forgets boarding times recorded after this step. You can undo straight after.")
+            } else {
+                Text("Go will continue guiding you from this step.")
+            }
+        }
+    }
+
+    // MARK: What each step says
+
+    private func step(_ index: Int, _ leg: Leg, timed: Journey) -> RouteStep.Step {
+        let previous = index > 0 ? journey.legs[index - 1] : nil
+        var step = RouteStep.Step(leg: leg, previous: previous, place: Self.place(index, of: journey, origin: query.origin.name),
+                                  departure: timed.legs[index].departure, arrival: timed.legs[index].arrival,
+                                  state: state(index), notices: journey.notices.filter { $0.leg == leg.id })
+        step.freeAt = index > 0 ? timed.legs[index - 1].arrival : timed.legs[index].departure
+        step.isChange = Self.isInside(leg) && previous != nil && index + 1 < journey.legs.count
+        guard leg.mode.isTransit else { return step }
+        if let trip {
+            step.board = trip.board(for: leg)
+            step.platform = trip.platform(for: leg) ?? leg.platform
+            step.ready = Reach.forRide(index, of: timed, leaving: query.time, underWay: true).earliest(at: now)
+            step.isAboard = trip.legIndex == index && !trip.isWaiting && !trip.missedRide
+        } else if let plan {
+            step.board = plan.board(leg)
+            step.ready = plan.ready[leg.id] ?? now
+            step.differences = plan.differences[leg.id] ?? [:]
+            step.lost = planner.lost[leg.id]
+        }
+        step.service = step.board?.planned
+        if trip == nil { step.platform = step.service?.platform ?? leg.platform }
+        step.bus = planner.bus(step.service, for: leg, at: now)
+        step.liveState = trip == nil ? planner.liveState(leg, at: now) : nil
+        return step
+    }
+
+    /// The name over a step, each place once: a change inside one station has it over the walk
+    /// between platforms, not again over the train.
+    static func place(_ index: Int, of journey: Journey, origin: String) -> String? {
+        let leg = journey.legs[index]
+        if index == 0, !leg.mode.isTransit { return origin }
+        if index > 0, leg.mode.isTransit, isInside(journey.legs[index - 1]),
+           NetworkStatus.stationKey(journey.legs[index - 1].fromName) == NetworkStatus.stationKey(leg.fromName) { return nil }
+        return leg.fromName.isEmpty ? "Start" : StopName.short(leg.fromName)
+    }
+
+    /// A walk that ends at the station it starts from: a change of platforms.
+    static func isInside(_ leg: Leg) -> Bool {
+        !leg.mode.isTransit && !leg.fromName.isEmpty && NetworkStatus.stationKey(leg.fromName) == NetworkStatus.stationKey(leg.toName)
+    }
+
+    private func state(_ index: Int) -> StepState {
+        guard let trip else { return .planned }
+        return Self.state(index, legIndex: trip.legIndex, upcoming: trip.isUpcoming, arrived: trip.arrived)
+    }
+
+    /// A step's place on the timeline during Go. Set for later (tomorrow's trip) nothing is under
+    /// way yet, and once you've arrived every step is done: neither has a "Now".
+    static func state(_ index: Int, legIndex: Int, upcoming: Bool, arrived: Bool) -> StepState {
+        if upcoming { return .planned }
+        if arrived { return .done }
+        return index < legIndex ? .done : index == legIndex ? .current : .planned
+    }
+
+    // MARK: Taps
+
+    private func select(_ index: Int, _ leg: Leg) {
+        if let trip {
+            if index == trip.legIndex {
+                scene.focus(leg)
+            } else if !trip.arrived, !trip.abandoned {
+                confirmJump = (index, leg)
+            }
+        } else {
+            scene.focus(leg)
+            router.settle(.medium)
+        }
+    }
+
+    private func pick(_ departure: Departure, for leg: Leg) {
+        if let trip {
+            trip.pick(departure, for: leg)
+        } else {
+            planner.take(departure, for: leg, of: journey, leaving: query.time)
+        }
+    }
+
+    /// Every departure: a page on a phone, a panel on the map half wide open.
+    private func showAll(_ leg: Leg) {
+        if router.isPane { boardLeg = leg } else { router.path.append(.board(leg, of: journey, leaving: query.time)) }
+    }
+}
+
+/// Where a step stands during Go: still to come, the one you're on ("Now"), or done.
+enum StepState { case planned, current, done }
+
+/// One leg: the place it starts from, then the walk or the ride.
+private struct RouteStep: View {
+    struct Step {
+        var leg: Leg
+        var previous: Leg?
+        /// The name of the place it starts from; nil where the step before has said it.
+        var place: String?
+        var departure: Date
+        var arrival: Date
+        var state: StepState
+        /// A walk from one ride to the next inside a station.
+        var isChange = false
+        var notices: [ServiceNotice]
+        /// When you're at its start, so waiting counts against a bus.
+        var freeAt = Date.distantPast
+        var board: DepartureBoard?
+        /// The departure it's going for.
+        var service: Departure?
+        var ready = Date.distantPast
+        /// What each other departure would do to when you get there.
+        var differences: [String: TimeInterval] = [:]
+        var platform: String?
+        /// During Go, on this ride now: its departures would only say your own has gone.
+        var isAboard = false
+        var lost: DeparturePick?
+        var bus: BusSnapshot.Approach?
+        var liveState: RideTimes.State?
+    }
+
+    var step: Step
+    var now: Date
+    var inTrip: Bool
+    var notRunningShown: Bool
+    var onSelect: () -> Void
+    var onPick: (Departure) -> Void
+    var onAll: () -> Void
+
+    @Environment(DepartureStore.self) private var departures
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var showDirections = false
+    @State private var showStops = false
+    @State private var directions: Loadable<WalkRoute>?
+    /// Walking the same stretch as a bus, for buses that crawl.
+    @State private var walkInstead: TimeInterval?
+
+    private var leg: Leg { step.leg }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 14) {
+            RouteRail(above: step.previous, below: leg, isOrigin: step.previous == nil, isCurrent: step.state == .current,
+                      hasStop: step.place != nil || leg.mode.isTransit)
+            VStack(alignment: .leading, spacing: 10) {
+                if leg.mode.isTransit { ride } else { walk }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.bottom, 22)
+        }
+        .opacity(step.state == .done ? 0.45 : 1)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    // MARK: The place
+
+    @ViewBuilder private func heading(_ name: String) -> some View {
+        let time = Text(step.departure.clock)
+            .font(.headline)
+            .monospacedDigit()
+            .foregroundStyle(isLate ? Theme.warning : Theme.ink)
+            .contentTransition(.numericText())
+        let title = Text(name).font(.headline).fixedSize(horizontal: false, vertical: true)
+        if typeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 2) { title; time }
+        } else {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                title
+                Spacer(minLength: 0)
+                now(shown: step.state == .current)
+                time
+            }
+        }
+    }
+
+    @ViewBuilder private func now(shown: Bool) -> some View {
+        if shown { Text("Now").font(.subheadline.weight(.bold)).foregroundStyle(Theme.tint) }
+    }
+
+    private var isLate: Bool { step.service.map { $0.isLate && !$0.isTracked } ?? false }
+
+    // MARK: Walks
+
+    private var canGuide: Bool { leg.start != nil && leg.end != nil && leg.duration >= 60 }
+
+    @ViewBuilder private var walk: some View {
+        if let place = step.place {
+            Button(action: onSelect) { heading(place).contentShape(.rect) }
+                .buttonStyle(.plain)
+                .accessibilityHint(inTrip ? "Moves Go to this step" : "Shows this walk on the map")
+        }
+        let text = [step.isChange ? "Change, \(leg.duration.minutesText)" : "Walk \(leg.duration.minutesText)",
+                    leg.distanceMeters.flatMap { $0 > 0 ? LiveTrip.distanceText($0) : nil }].compactMap { $0 }.joined(separator: " · ")
+        if canGuide {
+            Button {
+                withAnimation(.snappy) { showDirections.toggle() }
+            } label: {
+                disclosure(Label(text, systemImage: "figure.walk"), open: showDirections)
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint(showDirections ? "Hides the directions" : "Shows the directions")
+            .task(id: showDirections) { await loadDirections() }
+            if showDirections { WalkSteps(state: directions) }
+        } else {
+            Label(text, systemImage: "figure.walk").font(.subheadline).foregroundStyle(.secondary)
+        }
+    }
+
+    private func loadDirections() async {
+        guard showDirections, directions?.value == nil, let start = leg.start, let end = leg.end else { return }
+        directions = .loading
+        do { directions = .loaded(try await WalkRouter.route(from: start, to: end)) } catch {
+            directions = .failed("No walking directions here")
+        }
+    }
+
+    /// A row that opens in place: what it says, and a chevron that turns.
+    private func disclosure(_ content: some View, open: Bool) -> some View {
+        HStack(spacing: 6) {
+            content
+            Image(systemName: "chevron.down")
+                .font(.caption.weight(.semibold))
+                .rotationEffect(.degrees(open ? 180 : 0))
+                .accessibilityHidden(true)
+            Spacer(minLength: 0)
+        }
+        .font(.subheadline)
+        .foregroundStyle(.secondary)
+        .frame(minHeight: 28)
+        .contentShape(.rect)
+    }
+
+    // MARK: Rides
+
+    @ViewBuilder private var ride: some View {
+        Button(action: onSelect) {
+            VStack(alignment: .leading, spacing: 5) {
+                if let place = step.place {
+                    heading(place)
+                    service
+                } else {
+                    // The change before it has named the station: its line stands at the stop itself.
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        service
+                        Spacer(minLength: 0)
+                        now(shown: step.state == .current)
+                        Text(step.departure.clock).font(.headline).monospacedDigit()
+                            .foregroundStyle(isLate ? Theme.warning : Theme.ink)
+                    }
+                }
+            }
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint(inTrip ? "Moves Go to this step" : "Shows this ride on the map")
+
+        LegNotices(notices: step.notices)
+        if step.state != .done, !step.isAboard { times }
+        stops
+        walkAlternative
+    }
+
+    /// The lines you can take, the one you're going for first.
+    private var lines: [(name: String, color: RGB?)] {
+        var seen = Set<String>()
+        let extra = step.board?.alternativeBusLines(for: leg) ?? []
+        let all = [step.service.map { ($0.line, $0.lineColor ?? leg.lineColor) }, leg.line.map { ($0, leg.lineColor) }].compactMap { $0 }
+            + ((leg.alternativeLines ?? []) + extra).map { ($0.line, $0.lineColor ?? leg.lineColor) }
+        return all.filter { !$0.0.isEmpty && seen.insert(Journey.normalise($0.0)).inserted }.prefix(4).map { (name: $0.0, color: $0.1) }
+    }
+
+    private var direction: String? {
+        let headsign = step.service.flatMap { $0.headsign.isEmpty ? nil : $0.headsign } ?? leg.headsign
+        return headsign.map { $0.lowercased().hasPrefix("via") ? $0 : "to \(StopName.short($0))" }
+    }
+
+    /// Where to stand: the platform, or the stop's letter, and that it's the next stop along when it is.
+    private var standing: String? {
+        guard step.state != .done else { return nil }
+        let flag = step.platform.map { leg.standing(at: $0) }.map { $0.prefix(1).uppercased() + $0.dropFirst() }
+        guard let service = step.service, let metres = service.otherStop(from: leg) else { return flag }
+        let name = StopName.short(service.stopName)
+        let other = flag ?? (NetworkStatus.stationKey(name) == NetworkStatus.stationKey(leg.fromName) ? "Another stop" : name)
+        return "\(other), \(LiveTrip.distanceText(metres)) further on"
+    }
+
+    private var service: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 7) { pills; Text(direction ?? "").lineLimit(1).fixedSize() }
+                VStack(alignment: .leading, spacing: 4) {
+                    pills
+                    if let direction { Text(direction).fixedSize(horizontal: false, vertical: true) }
+                }
+            }
+            if let standing { Text(standing).fontWeight(.medium).foregroundStyle(Theme.ink) }
+        }
+        .font(.subheadline)
+        .foregroundStyle(.secondary)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var pills: some View {
+        let lines = lines
+        return HStack(spacing: 4) {
+            if let first = lines.first {
+                LinePill(mode: leg.mode, line: first.name, color: first.color).fixedSize()
+                ForEach(lines.dropFirst(), id: \.name) { line in
+                    AltLinePill(line: line.name, color: line.color).fixedSize().opacity(0.55)
+                }
+            } else {
+                LinePill(leg: leg).fixedSize()
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(lines.isEmpty ? leg.mode.label : lines.map(\.name).formatted(.list(type: .or)))
+    }
+
+    /// Earlier and later ones, and a line about yours.
+    @ViewBuilder private var times: some View {
+        if let board = step.board, !board.departures.isEmpty {
+            DeparturePicker(board: board, ride: leg, ready: step.ready, now: now, differences: step.differences, onPick: onPick, onAll: onAll)
+        } else {
+            switch departures.board(leg) {
+            case .loading, nil:
+                // The room the control will take, so nothing below jumps when it's in.
+                RoundedRectangle(cornerRadius: 13).fill(.fill.quaternary).frame(height: 52)
+                    .overlay { ProgressView().controlSize(.small) }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("Checking departures")
+            case .failed(let reason): quiet(reason)
+            case .loaded: quiet("No departure times for this stop")
+            }
+        }
+        if let status = RideStatus.make(step.service, bus: step.bus, lost: step.lost, state: step.liveState, ready: step.ready, now: now,
+                                        notRunningShown: notRunningShown) {
+            line(status)
+        }
+        // The line's status, unless TfL's notice above already says it.
+        if step.notices.isEmpty, let alert = step.board?.alerts.first { AlertLine(alert: alert) }
+    }
+
+    private func quiet(_ text: String) -> some View {
+        Text(text).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder private func line(_ status: RideStatus) -> some View {
+        Group {
+            switch status {
+            case .live(let text):
+                HStack(alignment: .firstTextBaseline, spacing: 5) { LiveDot(); Text(text) }
+            case .late(let text), .warning(let text):
+                Text(text).fontWeight(.medium).foregroundStyle(Theme.warning)
+            case .quiet(let text):
+                Text(text).foregroundStyle(.secondary)
+            case .looking:
+                Text("Finding live buses").foregroundStyle(.secondary)
+            }
+        }
+        .font(.footnote)
+        .fixedSize(horizontal: false, vertical: true)
+        .contentTransition(.opacity)
+        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder private var stops: some View {
+        let time = step.arrival.timeIntervalSince(step.departure).minutesText
+        let text = [leg.stopCount.map { "\($0) stop\($0 == 1 ? "" : "s")" }, time].compactMap { $0 }.joined(separator: " · ")
+        if leg.intermediateStops.isEmpty {
+            Text(text).font(.subheadline).foregroundStyle(.secondary)
+                .task(id: leg.id) { await loadWalkInstead() }
+        } else {
+            Button {
+                withAnimation(.snappy) { showStops.toggle() }
+            } label: {
+                disclosure(Text(text), open: showStops)
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint(showStops ? "Hides the stops" : "Shows the stops")
+            .task(id: leg.id) { await loadWalkInstead() }
+            if showStops {
+                VStack(alignment: .leading, spacing: 7) {
+                    ForEach(Array(leg.intermediateStops.enumerated()), id: \.offset) { _, stop in
+                        Text(StopName.short(stop)).font(.subheadline).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+        }
+    }
+
+    /// A bus can take about as long as walking, once you've waited for it. Apple's walking time,
+    /// along streets, between the stops; said only when it's close enough to choose it.
+    @ViewBuilder private var walkAlternative: some View {
+        if let walk = walkInstead, step.state != .done, !step.isAboard {
+            let bus = step.arrival.timeIntervalSince(min(step.freeAt, step.departure))
+            if walk <= bus + 5 * 60, walk <= 25 * 60 {
+                Label(walk < bus - 60 ? "Quicker on foot: \(walk.minutesText)" : "Or \(walk.minutesText) on foot", systemImage: "figure.walk")
+                    .font(.subheadline.weight(walk < bus - 60 ? .semibold : .regular))
+                    .foregroundStyle(walk < bus - 60 ? AnyShapeStyle(Theme.ink) : AnyShapeStyle(.secondary))
+            }
+        }
+    }
+
+    private func loadWalkInstead() async {
+        guard [.bus, .coach].contains(leg.mode), walkInstead == nil, let start = leg.start, let end = leg.end,
+              start.distance(to: end) < 3_000 else { return }
+        walkInstead = try? await WalkRouter.walkingTime(from: start, to: end)
+    }
+}
+
+/// Where the line ends: the destination and when you're there.
+private struct RouteEnd: View {
+    var name: String
+    var arrival: Date
+    var previous: Leg?
+    var arrived: Bool
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 10))
+        HStack(alignment: .top, spacing: 14) {
+            RouteRail(above: previous, below: nil, isOrigin: false, isCurrent: false, hasStop: true)
+            layout {
+                Text(name).font(.headline).fixedSize(horizontal: false, vertical: true)
+                if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
+                Text(arrival.clock).font(.headline).monospacedDigit().contentTransition(.numericText())
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(arrived ? "Arrived at \(name)" : "\(name), arrive \(arrival.clock)")
+    }
+}
+
+/// A step's length of the line: the stop it starts at, the end of the step before running into it,
+/// and its own colour running down to the next. A walk is dotted, a ride solid in its line's colour.
+private struct RouteRail: View {
+    var above: Leg?
+    /// Nil at the destination, which is a star.
+    var below: Leg?
+    var isOrigin: Bool
+    var isCurrent: Bool
+    var hasStop: Bool
+    /// The middle of the first line of text beside it.
+    @ScaledMetric(relativeTo: .headline) private var middle = 11
+
+    private static let width: CGFloat = 22
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            VStack(spacing: 0) {
+                piece(above).frame(height: middle)
+                piece(below).frame(maxHeight: .infinity)
+            }
+            stop
+                .frame(width: Self.width, height: Self.width)
+                .offset(y: middle - Self.width / 2)
+        }
+        .frame(width: Self.width)
+        .accessibilityHidden(true)
+    }
+
+    @ViewBuilder private func piece(_ leg: Leg?) -> some View {
+        if let leg, leg.mode.isTransit {
+            Rectangle().fill(Theme.line(leg.lineColor)).frame(width: 5)
+        } else if leg != nil {
+            DottedLine().stroke(Theme.ink.opacity(0.4), style: StrokeStyle(lineWidth: 3, lineCap: .round, dash: [0.5, 6.5])).frame(width: 5)
+        } else {
+            Color.clear.frame(width: 5)
+        }
+    }
+
+    /// The colour of the ride that starts or ends here.
+    private var color: Color {
+        [below, above].compactMap { $0 }.first(where: \.mode.isTransit).map { Theme.line($0.lineColor) } ?? .gray
+    }
+
+    @ViewBuilder private var stop: some View {
+        if below == nil {
+            FractalStar(size: 24).background(Circle().fill(Theme.stopFill).frame(width: 18, height: 18))
+        } else if isOrigin, below?.mode.isTransit == false {
+            Circle().fill(Theme.here).strokeBorder(.white, lineWidth: 3).frame(width: 17, height: 17)
+                .shadow(color: .black.opacity(0.25), radius: 1.5)
+        } else if hasStop {
+            Circle().fill(Theme.stopFill).strokeBorder(color, lineWidth: 4).frame(width: 17, height: 17)
+                .overlay { if isCurrent { Circle().strokeBorder(Theme.tint, lineWidth: 2.5).padding(-5) } }
+        }
+    }
+}
+
+private struct DottedLine: Shape {
+    func path(in rect: CGRect) -> Path {
+        var p = Path()
+        p.move(to: CGPoint(x: rect.midX, y: rect.minY + 2))
+        p.addLine(to: CGPoint(x: rect.midX, y: rect.maxY))
+        return p
+    }
+}
+
+/// MapKit's turn-by-turn for a walk.
+struct WalkSteps: View {
+    var state: Loadable<WalkRoute>?
+
+    var body: some View {
+        switch state {
+        case .loaded(let route):
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(Array(route.steps.enumerated()).filter { !$0.element.instruction.isEmpty }, id: \.offset) { _, step in
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: Maneuver.symbol(step.instruction))
+                            .frame(width: 18)
+                            .foregroundStyle(Theme.tint)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(step.instruction).font(.footnote)
+                            if step.distance > 0 {
+                                Text(LiveTrip.distanceText(step.distance)).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(.vertical, 4)
+        case .failed(let reason):
+            Text(reason).font(.caption).foregroundStyle(.secondary)
+        case .loading, nil:
+            ProgressView().controlSize(.small)
+        }
+    }
+}
+
+/// Maps an instruction to an arrow.
+enum Maneuver {
+    static func symbol(_ instruction: String?) -> String {
+        let text = instruction?.lowercased() ?? ""
+        if text.contains("destination") || text.contains("arrive") { return "mappin.and.ellipse" }
+        if text.contains("u-turn") || text.contains("turn around") { return "arrow.uturn.down" }
+        if text.contains("roundabout") { return "arrow.triangle.turn.up.right.circle" }
+        if text.contains("slight left") || text.contains("bear left") || text.contains("keep left") { return "arrow.up.left" }
+        if text.contains("slight right") || text.contains("bear right") || text.contains("keep right") { return "arrow.up.right" }
+        if text.contains("left") { return "arrow.turn.up.left" }
+        if text.contains("right") { return "arrow.turn.up.right" }
+        if text.contains("stairs") || text.contains("steps") { return "figure.stairs" }
+        return "arrow.up"
+    }
+}

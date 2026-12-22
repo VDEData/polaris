@@ -29,23 +29,8 @@ struct MapCanvas: View {
     /// The map's own buttons live outside it, in the lane under the clock.
     @Namespace private var mapScope
 
-    /// Go's ride wins over whatever the page asked to show. When inspecting a journey bus leg,
-    /// enriches the watched line with any other verified bus lines from that stop's departure board
-    /// so all acceptable buses appear live on the map even if the planner only returned one.
-    private var busWatch: BusWatch? {
-        if let tripWatch = router.trip?.busWatch { return tripWatch }
-        if case .journey(let journey, _) = scene.content,
-           let focusedID = scene.focusedLeg,
-           let leg = journey.legs.first(where: { $0.id == focusedID }),
-           leg.mode == .bus,
-           let base = scene.busWatch,
-           let legWatch = BusWatch(leg: leg),
-           base.samePrimary(as: legWatch) {
-            let extras = departures.board(leg)?.value?.alternativeBusLines(for: leg) ?? []
-            return BusWatch(leg: leg, extraLines: extras)
-        }
-        return scene.busWatch
-    }
+    /// Go's ride wins over whatever the page asked to show.
+    private var busWatch: BusWatch? { router.trip?.busWatch ?? scene.busWatch }
     /// A pressed bus stop's multi-route watch, active whenever Go isn't overriding the map.
     private var busStopWatch: BusStopWatch? { router.trip == nil ? scene.busStopWatch : nil }
     /// Pages where viewport bus stops can show (kept clear while watching live buses on a pressed
@@ -95,9 +80,11 @@ struct MapCanvas: View {
                 LiveBusRoutesLayer(render: buses.render)
                 LiveBusMarkersLayer(
                     render: buses.render,
-                    yours: router.trip?.yourBus?.id,
+                    yours: router.trip.map { $0.yourBus?.id } ?? scene.yourBus,
                     selected: buses.selectedVehicleID,
                     allowAmbientPulse: router.trip == nil && busStopWatch != nil,
+                    onlyComing: router.trip == nil && scene.isJourney,
+                    isWholeRoute: router.trip == nil && scene.isJourney && !scene.isAtStop,
                     scene: scene,
                     onSelectBus: selectBus
                 )
@@ -226,6 +213,7 @@ struct MapCanvas: View {
                 await buses.runStop(busStopWatch, appKey: settings.tflKey)
             }
         }
+        .background { YourBusCamera(render: buses.render, scene: scene) }
         // Stood half-open on a table, the map has only the upright half: centre you in it again.
         .onChange(of: router.inTablePose) {
             if let trip = router.trip { updateCamera(for: trip) }
@@ -495,7 +483,7 @@ struct MapCanvas: View {
         let lines = (departures.nearby?.value ?? []).filter { $0.mode != .bus && $0.mode != .coach }
         let stops = Dictionary(grouping: lines, by: \.stopName).compactMap { $0.value.first }
         ForEach(stops) { line in
-            Annotation(line.stopName, coordinate: line.stopCoordinate.clLocation) {
+            Annotation(StopName.short(line.stopName), coordinate: line.stopCoordinate.clLocation) {
                 Button { router.path.append(.line(line)) } label: {
                     Image(systemName: line.mode.symbol)
                         .font(.system(size: 9, weight: .bold))
@@ -608,6 +596,25 @@ struct EstimatedDot: View {
     }
 }
 
+/// Brings your bus into view on a route's page and its departures: when the map first knows where
+/// it is, when you pick another, and when the view changes. Draws nothing: the buses move all the time, which the map's own body needn't know.
+struct YourBusCamera: View {
+    var render: BusRenderState
+    var scene: MapScene
+
+    private struct Key: Equatable {
+        var bus: String?
+        var frames: Int
+    }
+
+    var body: some View {
+        let bus = scene.isJourney ? render.buses.first { $0.id == scene.yourBus } : nil
+        Color.clear
+            .onChange(of: Key(bus: bus?.id, frames: scene.busFrames), initial: true) { if let bus { scene.takeIn(bus: bus.coordinate) } }
+            .accessibilityHidden(true)
+    }
+}
+
 /// A wedge from the centre, pointing up, `spread` degrees wide.
 struct HeadingBeam: Shape {
     var spread: Double
@@ -690,7 +697,7 @@ struct JourneyStops: MapContent {
             if let start = leg.start {
                 if leg.mode == .bus, !inTrip {
                     let isResolving = resolvingKey == Self.stopKey(leg: leg, isBoarding: true)
-                    Annotation(leg.fromName, coordinate: start.clLocation) {
+                    Annotation(StopName.short(leg.fromName), coordinate: start.clLocation) {
                         Button { onTapBusStop(leg, start, leg.fromName, true) } label: {
                             Image(systemName: "bus.fill")
                                 .font(.system(size: 10, weight: .bold))
@@ -708,13 +715,13 @@ struct JourneyStops: MapContent {
                         .accessibilityHint("Shows live buses moving towards this stop")
                     }
                 } else {
-                    Annotation(leg.fromName, coordinate: start.clLocation) { StopDot(color: leg.lineColor) }
+                    Annotation(StopName.short(leg.fromName), coordinate: start.clLocation) { StopDot(color: leg.lineColor) }
                 }
             }
             if let end = leg.end {
                 if leg.mode == .bus, !inTrip {
                     let isResolving = resolvingKey == Self.stopKey(leg: leg, isBoarding: false)
-                    Annotation(leg.toName, coordinate: end.clLocation) {
+                    Annotation(StopName.short(leg.toName), coordinate: end.clLocation) {
                         Button { onTapBusStop(leg, end, leg.toName, false) } label: {
                             StopDot(color: leg.lineColor)
                                 .overlay {
@@ -730,7 +737,7 @@ struct JourneyStops: MapContent {
                         .accessibilityHint("Shows live buses at this stop")
                     }
                 } else {
-                    Annotation(leg.toName, coordinate: end.clLocation) { StopDot(color: leg.lineColor) }
+                    Annotation(StopName.short(leg.toName), coordinate: end.clLocation) { StopDot(color: leg.lineColor) }
                 }
             }
         }

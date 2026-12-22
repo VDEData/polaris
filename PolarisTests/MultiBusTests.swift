@@ -231,7 +231,7 @@ struct MultiBusTests {
 
         // Combined Go board includes both 380 (3 min) and 244 (6 min), while keeping 244 as planned
         // for the 5-min walk unless the rider runs and catches the 380!
-        let liveBoard = try #require(store.board(for: journey.legs[1], timetable: nil, preferred: nil, at: Self.t0))
+        let liveBoard = try #require(store.board(for: journey.legs[1], timetable: nil, at: Self.t0))
         #expect(liveBoard.departures.map(\.line) == ["380", "244"])
         #expect(liveBoard.planned?.line == "244")
 
@@ -782,7 +782,7 @@ struct MultiBusTests {
         let watch = try #require(BusWatch(leg: leg244))
         await store.refreshForGo(watch, appKey: nil)
 
-        let board = try #require(store.board(for: leg244, timetable: nil, preferred: nil, at: Self.t0))
+        let board = try #require(store.board(for: leg244, timetable: nil, at: Self.t0))
         #expect(board.departures.map(\.line) == ["380", "244"])
         // Keeps the catchable 244 (+9 min) as `planned`, never switching to the 380 (+3 min) you'd miss!
         #expect(board.planned?.line == "244")

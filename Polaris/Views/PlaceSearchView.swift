@@ -176,7 +176,7 @@ struct PlaceSearchView: View {
                     }
                     .buttonStyle(.borderless)
                     Button { details = venue.item } label: {
-                        Image(systemName: "info.circle").font(.title3)
+                        Image(systemName: "info.circle").font(.title3).tapRoom(horizontal: 10, vertical: 10)
                     }
                     .buttonStyle(.borderless)
                     .tint(Theme.tint)
@@ -466,10 +466,12 @@ private struct SearchField: ViewModifier {
                         .autocorrectionDisabled()
                         .onSubmit(onSubmit)
                     if !text.isEmpty {
-                        Button("Clear text", systemImage: "xmark.circle.fill") { text = "" }
-                            .labelStyle(.iconOnly)
-                            .foregroundStyle(.secondary)
-                            .buttonStyle(.plain)
+                        Button { text = "" } label: {
+                            Image(systemName: "xmark.circle.fill").tapRoom(horizontal: 12, vertical: 12)
+                        }
+                        .foregroundStyle(.secondary)
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Clear text")
                     }
                 }
                 .padding(.horizontal, 14)

@@ -351,11 +351,17 @@ final class AlertStore {
 
     // MARK: Status
 
+    /// How long an answer is worth showing while a newer one is on its way, or can't be had.
+    static let statusHoldsFor: TimeInterval = 30 * 60
+
     /// What TfL says now, at most once a minute unless `force`. It also says whether the server
     /// answers, and when it does, what it missed goes to it.
     func refreshStatus(force: Bool = false) async {
         guard !alerts.isEmpty, let server = currentServer() else { return }
         if !force, let checkedAt, Date.now.timeIntervalSince(checkedAt) < 60, Set(status.keys) == Set(alerts.map(\.id)) { return }
+        // Too old to stand for now: better "Checking TfL…", or that it couldn't be, than last
+        // night's "Good service".
+        if let checkedAt, Date.now.timeIntervalSince(checkedAt) > Self.statusHoldsFor { status = [:] }
         statusTask?.cancel()
         let task = Task {
             do {

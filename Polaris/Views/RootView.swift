@@ -5,11 +5,26 @@ import SwiftUI
 struct RootView: View {
     @State private var router = Router()
     @State private var scene = MapScene()
-    @State private var departures = DepartureStore()
-    @State private var buses = LiveBusStore()
+    @State private var departures: DepartureStore
+    @State private var buses: LiveBusStore
+    @State private var planner: TripPlanner
     @State private var busStops = BusStopStore()
     @Environment(LocationService.self) private var location
     @Environment(AppSettings.self) private var settings
+
+    init() {
+        #if DEBUG
+        let isBusDemo = BusDemo.scenario != nil
+        let departures = isBusDemo ? DepartureStore(fetchBoard: { BusDemo.board(for: $0) }) : DepartureStore()
+        let buses = isBusDemo ? LiveBusStore(transport: BusDemo.answer) : LiveBusStore()
+        #else
+        let departures = DepartureStore()
+        let buses = LiveBusStore()
+        #endif
+        _departures = State(initialValue: departures)
+        _buses = State(initialValue: buses)
+        _planner = State(initialValue: TripPlanner(departures: departures, buses: buses))
+    }
 
     var body: some View {
         MapCanvas()
@@ -37,7 +52,7 @@ struct RootView: View {
                             switch page {
                             case .results(let query): ResultsSheet(query: query)
                             case .journey(let journey, let query): JourneySheet(journey: journey, query: query)
-                            case .board(let leg): BoardSheet(leg: leg)
+                            case .board(let leg, let journey, let time): BoardSheet(leg: leg, journey: journey, time: time)
                             case .line(let line): LineSheet(line: line)
                             case .busStop(let stop, let initialLine): StopSheet(stop: stop, initialLine: initialLine)
                             }
@@ -59,13 +74,16 @@ struct RootView: View {
                 .environment(scene)
                 .environment(departures)
                 .environment(buses)
+                .environment(planner)
                 .environment(busStops)
             }
             .environment(router)
             .environment(scene)
             .environment(departures)
             .environment(buses)
+            .environment(planner)
             .environment(busStops)
+            .onAppear { planner.whereYouAre = { [location] in location.last } }
             .task { await resumeTrip() }
     }
 

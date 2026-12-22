@@ -166,10 +166,29 @@ final class BusRenderState {
     var polylines: [RouteOverlay] = []
     /// Updated on the 2-second UI cadence for minute countdown labels on markers.
     var labelNow: Date = .now
+    /// TfL hasn't answered for a while: these are where the buses last were, not where they are.
+    var isStale = false
+
+    /// While a route is being planned, the buses that matter: the next few coming to your stop, the
+    /// one you're going for, and one you've tapped. Not the ones already past it.
+    static func coming(_ buses: [Bus], yours: String?, selected: String?) -> [Bus] {
+        let next = Set(buses.lazy.filter { $0.dueAtStop != nil && !$0.waiting }.prefix(3).map(\.id))
+        return buses.filter { next.contains($0.id) || $0.id == yours || $0.id == selected }
+    }
 
     func clear() {
         buses = []
         polylines = []
+        isStale = false
+    }
+
+    /// Too long without an answer to go on moving: they stop where they were, without their
+    /// minutes, and after a few minutes more they go.
+    func hold(for age: TimeInterval) {
+        guard age < 5 * 60 else { return buses = [] }
+        guard !isStale else { return }
+        isStale = true
+        buses = buses.map { var bus = $0; bus.dueAtStop = nil; bus.stopsAway = nil; return bus }
     }
 }
 
@@ -185,12 +204,8 @@ final class LiveBusStore {
     let render = BusRenderState()
 
     // MARK: Journey / line watch state (Journey / Go / LineSheet — supports primary + alternative bus lines)
-    private struct ResolvedLine {
-        var line: BusWatch.WatchedLine
-        var route: TfLBuses.Route
-        var stopIndex: Int
-        var endIndex: Int?
-    }
+    private typealias ResolvedLine = BusSnapshot.Line
+    typealias Approach = BusSnapshot.Approach
 
     private(set) var watch: BusWatch?
     private(set) var route: TfLBuses.Route?
@@ -223,8 +238,10 @@ final class LiveBusStore {
         var targets: [Coordinate]
     }
 
-    /// Cached TfL routes by `"\(lineID)|\(direction)"` for the lifetime of the app.
-    private var routesByKey: [String: [TfLBuses.Route]] = [:]
+    /// Live times for the rides on a route's page and in the results, apart from what the map follows.
+    let rides: RideTimes
+    /// TfL's answers, shared by both.
+    private let feed: TfLBusFeed
     /// Resolved active routes for the current `stopWatch`, keyed by `"\(lineID)|\(direction)"`.
     private var activeStopRoutes: [String: (route: TfLBuses.Route, stopIndex: Int, lineName: String)] = [:]
     /// Latest predictions for vehicles in `stopWatch` mode.
@@ -240,8 +257,6 @@ final class LiveBusStore {
     /// so the rider's selection isn't wiped while the line loads.
     private var pendingSelection: (stopID: String, lineID: String, vehicleID: String)?
     private var motion = BusMotionTracker()
-    private let transport: Transport
-    private let budget: TfLRequestBudget
     private let clock: @Sendable () -> Date
     private let sleeper: @Sendable (TimeInterval) async -> Void
 
@@ -252,7 +267,7 @@ final class LiveBusStore {
     static let retryAfterFailure: TimeInterval = 30
     /// Predictions older than this are treated as stale so Go falls back to the timetable instead
     /// of trusting frozen pre-lock estimates.
-    static let maxFreshness: TimeInterval = 120
+    static let maxFreshness = BusSnapshot.maxFreshness
     /// Linear-animated motion tick while browsing stops/lines (smooth & light on CPU/battery).
     static let browseTickSeconds: TimeInterval = 0.8
     /// Calmer motion tick during Go trips to conserve battery over long journeys.
@@ -285,8 +300,9 @@ final class LiveBusStore {
         clock: @escaping @Sendable () -> Date = { .now },
         sleeper: @escaping @Sendable (TimeInterval) async -> Void = { try? await Task.sleep(for: .seconds($0)) }
     ) {
-        self.transport = transport
-        self.budget = budget
+        let feed = TfLBusFeed(transport: transport, budget: budget, clock: clock)
+        self.feed = feed
+        self.rides = RideTimes(feed: feed, clock: clock, sleeper: sleeper)
         self.clock = clock
         self.sleeper = sleeper
         self.now = clock()
@@ -317,23 +333,18 @@ final class LiveBusStore {
         return queryNow.timeIntervalSince(updatedAt) <= Self.maxFreshness
     }
 
-    struct Approach: Identifiable, Hashable {
-        var bus: TfLBuses.Bus
-        var due: Date
-        /// 0 when your stop is its next.
-        var stopsAway: Int
-        /// The stop it's coming up to.
-        var near: String
-        /// TfL lowercase line id ("380") and display name ("380") for multi-bus summaries.
-        var lineID: String = ""
-        var lineName: String = ""
-        /// Boarding stop details for this line so multi-bus summaries can note when an alternative
-        /// leaves from a nearby stop or different stop flag.
-        var stopName: String = ""
-        var stopLetter: String? = nil
-        var stopCoordinate: Coordinate? = nil
+    /// What the map's own watch knows, as the plain values every answer is worked out from.
+    private var snapshot: BusSnapshot? {
+        watch.map { BusSnapshot(watch: $0, lines: resolvedLines, predictions: predictions, updatedAt: lastObservedAt ?? updatedAt) }
+    }
 
-        var id: String { bus.id }
+    /// What TfL last said about a ride's buses, from the map's watch or the page's, whichever is newer.
+    func snapshot(for ride: Leg, at queryNow: Date) -> BusSnapshot? {
+        guard let watch = BusWatch(leg: ride) else { return nil }
+        let own = snapshot.flatMap { $0.watch.samePrimary(as: watch) ? $0 : nil }
+        return [own, rides.snapshot(watch)].compactMap { $0 }
+            .filter { $0.isFresh(at: queryNow) && !$0.lines.isEmpty }
+            .max { ($0.updatedAt ?? .distantPast, $0.lines.count) < ($1.updatedAt ?? .distantPast, $1.lines.count) }
     }
 
     struct StopApproach: Identifiable, Hashable, Sendable {
@@ -346,29 +357,7 @@ final class LiveBusStore {
         var id: String { arrival.id }
     }
 
-    /// The buses to draw in journey/line mode: every one on the road, and of those still to start,
-    /// only the one about to (the rest would pile up at the first stop). On multi-bus watches,
-    /// matches `publishSingleLineRender` by excluding buses already well past your alighting stop.
-    var drawn: [TfLBuses.Bus] {
-        guard let watch else { return [] }
-        let multi = watch.isMultiLine
-        var all: [TfLBuses.Bus] = []
-        for watched in watch.allLines {
-            guard let resolved = resolvedLines[watched.lineID] else { continue }
-            let rawAll = TfLBuses.buses(on: resolved.route, from: predictions, at: now, observedAt: lastObservedAt)
-            let candidate = multi
-                ? rawAll.filter { $0.nextStop <= (resolved.endIndex ?? resolved.stopIndex) + 1 || $0.id == selectedVehicleID }
-                : rawAll
-            all.append(contentsOf: Self.filterDrawn(candidate, on: resolved.route, at: now, selectedID: selectedVehicleID).map {
-                var copy = $0
-                copy.lineID = watched.lineID
-                copy.lineName = watched.lineName
-                return copy
-            })
-        }
-        return all
-    }
-
+    /// Of the buses still to start, only the one about to: the rest would pile up at the first stop.
     private static func filterDrawn(_ all: [TfLBuses.Bus], on route: TfLBuses.Route?, at now: Date, selectedID: String? = nil) -> [TfLBuses.Bus] {
         guard let route, !route.stops.isEmpty else { return [] }
         let startTime: (TfLBuses.Bus) -> Date = { bus in
@@ -388,117 +377,16 @@ final class LiveBusStore {
     /// Buses still to reach your stop across all acceptable lines, soonest first.
     var approaching: [Approach] { approaching(at: now) }
 
-    func approaching(at queryNow: Date) -> [Approach] {
-        guard let watch else { return [] }
-        var seen = Set<String>()
-        var result: [Approach] = []
-        for watched in watch.allLines {
-            guard let resolved = resolvedLines[watched.lineID] else { continue }
-            let boardingStop = resolved.route.stops[resolved.stopIndex]
-            let stopID = boardingStop.id
-            for var bus in TfLBuses.buses(on: resolved.route, from: predictions, at: queryNow, observedAt: lastObservedAt) {
-                guard bus.nextStop <= resolved.stopIndex,
-                      let due = bus.due[stopID], due > queryNow.addingTimeInterval(-20),
-                      seen.insert(bus.id).inserted else { continue }
-                bus.lineID = watched.lineID
-                bus.lineName = watched.lineName
-                result.append(Approach(
-                    bus: bus, due: due, stopsAway: resolved.stopIndex - bus.nextStop,
-                    near: resolved.route.stops[bus.nextStop].name,
-                    lineID: watched.lineID, lineName: watched.lineName,
-                    stopName: boardingStop.name, stopLetter: boardingStop.letter,
-                    stopCoordinate: boardingStop.coordinate
-                ))
-            }
-        }
-        return result.sorted { $0.due < $1.due }
-    }
+    func approaching(at queryNow: Date) -> [Approach] { snapshot?.approaching(at: queryNow) ?? [] }
 
-    /// A ride's departure board from TfL's live times, across the primary bus line and any acceptable
-    /// alternatives on show: the buses still to reach your stop, with each bus's real line and when
-    /// it gets you off. Nil when this isn't the watched leg, data is stale, or TfL has no matching bus.
-    func board(for ride: Leg, timetable: DepartureBoard?, preferred: String? = nil, at queryNow: Date? = nil) -> DepartureBoard? {
+    /// A ride's departures from TfL's live times, with the timetable's after them (`merging`),
+    /// across the planned bus line and any others you could take. The planned one is `pick` while
+    /// it's still coming, else the one the plan means. Nil when nobody is following this ride's buses, what they
+    /// know is old, or TfL has no bus coming: the timetable stands.
+    func board(for ride: Leg, timetable: DepartureBoard?, pick: DeparturePick? = nil, at queryNow: Date? = nil) -> DepartureBoard? {
         let moment = queryNow ?? now
-        guard let watch, let rideWatch = BusWatch(leg: ride), watch.samePrimary(as: rideWatch),
-              isFresh(at: moment), !resolvedLines.isEmpty else { return nil }
-        let approaches = approaching(at: moment)
-        guard !approaches.isEmpty else { return nil }
-        if !watch.isMultiLine, let route, let stopIndex {
-            return Self.board(for: ride, approaching: approaches, route: route, stop: stopIndex, end: endIndex,
-                              timetable: timetable, preferred: preferred)
-        }
-        // Multi-bus live board: each approaching bus uses its own resolved route, stop, and alighting ETA.
-        let primaryStopName = route.flatMap { r in stopIndex.map { r.stops[$0].name } } ?? ride.fromName
-        var rideTimeByLine: [String: TimeInterval] = [:]
-        for approach in approaches {
-            guard rideTimeByLine[approach.lineID] == nil,
-                  let resolved = resolvedLines[approach.lineID],
-                  let endIdx = resolved.endIndex else { continue }
-            let offID = resolved.route.stops[endIdx].id
-            if let offDue = approach.bus.due[offID] {
-                rideTimeByLine[approach.lineID] = offDue.timeIntervalSince(approach.due)
-            }
-        }
-        let departures = approaches.compactMap { approach -> Departure? in
-            guard let resolved = resolvedLines[approach.lineID] else { return nil }
-            let stop = resolved.route.stops[resolved.stopIndex]
-            let offDue = resolved.endIndex.flatMap { approach.bus.due[resolved.route.stops[$0].id] }
-            let duration = rideTimeByLine[approach.lineID] ?? ride.duration
-            let lineName = approach.lineName.isEmpty ? (ride.line ?? "") : approach.lineName
-            return Departure(
-                id: "tfl-\(approach.bus.id)", line: lineName, mode: .bus,
-                lineColor: resolved.line.color ?? ride.lineColor,
-                headsign: approach.bus.destination, stopName: stop.name, stopCoordinate: stop.coordinate,
-                scheduled: approach.due, expected: approach.due, isRealtime: true, isCancelled: false,
-                platform: stop.letter, arrivalThere: offDue ?? approach.due.addingTimeInterval(duration)
-            )
-        }
-        let target = timetable?.planned?.expected ?? ride.departure
-        let primaryKey = ride.line.map(Journey.normalise)
-        // Prefer the previously chosen bus, then a primary-line bus near the planned departure
-        // (so an earlier alternative bus the rider can't reach on foot never overrides the catchable
-        // planned bus as "yours"), falling back to the soonest catchable bus at or after `target`.
-        let yours: Departure? = preferred.flatMap { id in departures.first { $0.id == "tfl-\(id)" } }
-            ?? departures.filter {
-                primaryKey != nil && Journey.normalise($0.line) == primaryKey
-                    && $0.expected >= target.addingTimeInterval(-4 * 60)
-                    && $0.expected <= target.addingTimeInterval(6 * 60)
-            }.min { abs($0.expected.timeIntervalSince(target)) < abs($1.expected.timeIntervalSince(target)) }
-            ?? departures.filter { $0.expected >= target }
-                .min { $0.expected < $1.expected }
-            ?? departures.filter { $0.expected >= target.addingTimeInterval(-4 * 60) }
-                .min { abs($0.expected.timeIntervalSince(target)) < abs($1.expected.timeIntervalSince(target)) }
-        guard let yours else { return nil }
-        return DepartureBoard(stopName: primaryStopName, departures: departures, plannedID: yours.id,
-                              alerts: timetable?.alerts ?? [])
-    }
-
-    /// The board from buses on the way. "Yours" is the bus you've been told about if
-    /// it's still coming, else the one nearest the timetable's time (or the first
-    /// after it, when the timetabled one has gone or never ran).
-    static func board(for ride: Leg, approaching: [Approach], route: TfLBuses.Route, stop: Int, end: Int?,
-                      timetable: DepartureBoard?, preferred: String?) -> DepartureBoard? {
-        let stopOff = end.map { route.stops[$0].id }
-        // TfL only looks about half an hour ahead, so a later bus may have no time at
-        // your stop off yet: give it as long as the ride takes on one that has.
-        let rideTime = stopOff.flatMap { off in
-            approaching.lazy.compactMap { a in a.bus.due[off].map { $0.timeIntervalSince(a.due) } }.first
-        } ?? ride.duration
-        let departures = approaching.map { approach in
-            let lineName = approach.lineName.isEmpty ? (ride.line ?? "") : approach.lineName
-            return Departure(id: "tfl-\(approach.bus.id)", line: lineName, mode: .bus, lineColor: ride.lineColor,
-                             headsign: approach.bus.destination, stopName: route.stops[stop].name,
-                             stopCoordinate: route.stops[stop].coordinate, scheduled: approach.due, expected: approach.due,
-                             isRealtime: true, isCancelled: false, platform: route.stops[stop].letter,
-                             arrivalThere: stopOff.flatMap { approach.bus.due[$0] } ?? approach.due.addingTimeInterval(rideTime))
-        }
-        let target = timetable?.planned?.expected ?? ride.departure
-        let yours = preferred.flatMap { id in departures.first { $0.id == "tfl-\(id)" } }
-            ?? departures.filter { $0.expected >= target.addingTimeInterval(-4 * 60) }
-                .min { abs($0.expected.timeIntervalSince(target)) < abs($1.expected.timeIntervalSince(target)) }
-        guard let yours else { return nil }
-        return DepartureBoard(stopName: route.stops[stop].name, departures: departures, plannedID: yours.id,
-                              alerts: timetable?.alerts ?? [])
+        guard let live = snapshot(for: ride, at: moment)?.departures(for: ride, at: moment), !live.isEmpty else { return nil }
+        return DepartureBoard.merging(live, for: ride, with: timetable, at: moment).going(for: pick)
     }
 
     private func resolved(for bus: TfLBuses.Bus) -> ResolvedLine? {
@@ -931,74 +819,59 @@ final class LiveBusStore {
 
     // MARK: Fetching & resolving
 
-    private func budgetedData(for request: URLRequest, appKey: String?) async throws -> Data {
-        guard budget.take(appKey: appKey, now: clock()) else {
-            throw BudgetExhausted()
-        }
-        return try await transport(request)
-    }
-
-    private struct BudgetExhausted: Error {}
-
-    /// Resolves any watched lines not yet in `resolvedLines`, throttling retries per line to
-    /// `refreshEvery` (30 s) so transient failures recover on later polling cycles without bursting TfL.
+    /// Resolves any watched lines not yet in `resolvedLines`, up to four at a time, each joining the
+    /// others as it's found. A line whose routes TfL couldn't give waits `refreshEvery` (30 s) before
+    /// it's asked for again; one cut short (the watch grew, the app was left) is asked for at once,
+    /// as the request itself carries on in the feed.
     private func resolve(_ watch: BusWatch, appKey: String?) async -> Bool {
-        let all = watch.allLines
         let moment = clock()
-        var anyFound = false
-        for (index, item) in all.enumerated() {
-            if resolvedLines[item.lineID] != nil {
-                anyFound = true
-                continue
+        var waiting = watch.allLines.enumerated().filter { _, item in
+            guard resolvedLines[item.lineID] == nil, !permanentlyUnmatchedLines.contains(item.lineID) else { return false }
+            guard !feed.knowsRoute(item.lineID), let lastAttempt = lastResolveAttemptByLine[item.lineID] else { return true }
+            return moment.timeIntervalSince(lastAttempt) >= Self.refreshEvery
+        }[...]
+        await withTaskGroup(of: Void.self) { group in
+            func next() {
+                guard let (index, item) = waiting.popFirst() else { return }
+                group.addTask { await self.resolve(item, isPrimary: index == 0, of: watch, at: moment, appKey: appKey) }
             }
-            if permanentlyUnmatchedLines.contains(item.lineID) {
-                anyFound = true
-                continue
-            }
-            if let lastAttempt = lastResolveAttemptByLine[item.lineID],
-               moment.timeIntervalSince(lastAttempt) < Self.refreshEvery {
-                continue
-            }
-            lastResolveAttemptByLine[item.lineID] = moment
-            let found = await routesForBothDirections(lineID: item.lineID, appKey: appKey)
-            guard !Task.isCancelled, self.watch == watch else { return false }
-            if !found.isEmpty { anyFound = true }
-            let limit: Double = index == 0 ? 120 : 220
-            if let match = BusWatch.resolve(item, in: found, stopLimit: limit) {
-                resolvedLines[item.lineID] = ResolvedLine(line: item, route: match.route, stopIndex: match.stop, endIndex: match.end)
-            } else if !found.isEmpty {
-                permanentlyUnmatchedLines.insert(item.lineID)
-            }
+            for _ in 0..<4 { next() }
+            while await group.next() != nil { next() }
         }
-        if let primary = resolvedLines[watch.lineID] {
+        guard !Task.isCancelled, self.watch == watch else { return false }
+        if let primary = resolvedLines[watch.lineID] ?? watch.allLines.lazy.compactMap({ self.resolvedLines[$0.lineID] }).first {
             route = primary.route
             stopIndex = primary.stopIndex
             endIndex = primary.endIndex
-        } else if let fallback = resolvedLines.values.first {
-            route = fallback.route
-            stopIndex = fallback.stopIndex
-            endIndex = fallback.endIndex
         }
         guard !resolvedLines.isEmpty else {
-            problem = anyFound ? "Couldn't find this stop on TfL's route for the line." : "TfL has no live times for this line."
+            problem = !permanentlyUnmatchedLines.isEmpty ? "Couldn't find this stop on TfL's route for the line."
+                : feed.remaining(appKey: appKey) == 0 ? "Live buses will show in a moment." : "TfL has no live times for this line."
             return false
         }
         return true
     }
 
+    private func resolve(_ item: BusWatch.WatchedLine, isPrimary: Bool, of watch: BusWatch, at moment: Date, appKey: String?) async {
+        let found = await feed.bothWays(item.lineID, appKey: appKey)
+        guard !Task.isCancelled, self.watch == watch else { return }
+        // With one way missing, a stop that isn't found (or is across the road, for a line opened
+        // from a stop with nowhere to get off) may be on the other: it's looked up again.
+        if let match = BusWatch.resolve(item, in: found.routes, stopLimit: isPrimary ? 120 : 220), found.complete || match.end != nil {
+            resolvedLines[item.lineID] = ResolvedLine(line: item, route: match.route, stopIndex: match.stop, endIndex: match.end)
+        } else if found.complete, !found.routes.isEmpty {
+            permanentlyUnmatchedLines.insert(item.lineID)
+        } else {
+            lastResolveAttemptByLine[item.lineID] = moment
+        }
+    }
+
     private func routesForBothDirections(lineID: String, appKey: String?) async -> [TfLBuses.Route] {
-        async let outbound = fetchRoutes(lineID: lineID, direction: "outbound", appKey: appKey)
-        async let inbound = fetchRoutes(lineID: lineID, direction: "inbound", appKey: appKey)
-        return (await outbound) + (await inbound)
+        await feed.bothWays(lineID, appKey: appKey).routes
     }
 
     private func fetchRoutes(lineID: String, direction: String, appKey: String?) async -> [TfLBuses.Route] {
-        let key = "\(lineID)|\(direction)"
-        if let cached = routesByKey[key] { return cached }
-        guard let data = try? await budgetedData(for: TfLBuses.routeRequest(lineID, direction: direction, appKey: appKey), appKey: appKey),
-              let parsed = try? TfLBuses.parseRoutes(data) else { return [] }
-        if !parsed.isEmpty { routesByKey[key] = parsed }
-        return parsed
+        await feed.route(lineID, direction, appKey: appKey) ?? []
     }
 
     /// Returns the delay before the next poll (30 s on success, 30 s on failure).
@@ -1010,6 +883,13 @@ final class LiveBusStore {
         if let last = lastArrivalsAttempt {
             let elapsed = attemptAt.timeIntervalSince(last)
             if elapsed < Self.refreshEvery {
+                // Not asked again yet, but an answer may be in since: a page following the same ride
+                // asked, or this did and was cut short before it could use it.
+                let known = watch.allLines.map(\.lineID).filter { resolvedLines[$0] != nil }
+                if let answer = await feed.settled(known), !Task.isCancelled, self.watch == watch,
+                   updatedAt.map({ answer.at > $0 }) ?? true {
+                    take(answer, for: watch, tickSeconds: tickSeconds)
+                }
                 return max(1, Self.refreshEvery - elapsed)
             }
         }
@@ -1033,36 +913,36 @@ final class LiveBusStore {
         lastArrivalsAttempt = clock()
         defer { arrivalsInFlight = false }
         do {
-            let fresh = try TfLBuses.parseArrivals(
-                try await budgetedData(for: TfLBuses.arrivalsRequest(lineIDs: lineIDs, appKey: appKey), appKey: appKey)
-            )
+            let answer = try await feed.arrivals(lineIDs, appKey: appKey)
             guard !Task.isCancelled, self.watch == watch else { return Self.refreshEvery }
-            let now = clock()
-            // Keep times already passed from the last answer, so a bus moves on from the
-            // stop it just left rather than jumping back to guessing.
-            let current = Set(fresh.map { "\($0.lineID)|\($0.vehicleID)|\($0.stopID)" })
-            let passed = predictions.filter { $0.expected <= now && $0.expected > now.addingTimeInterval(-300)
-                && !current.contains("\($0.lineID)|\($0.vehicleID)|\($0.stopID)") }
-            predictions = fresh + passed
-            updatedAt = now
-            lastObservedAt = now
-            problem = nil
-            self.now = now
-            render.labelNow = now
-            if render.buses.isEmpty {
-                publishSingleLineRender(watch: watch, at: now)
-            } else {
-                withAnimation(.linear(duration: tickSeconds)) {
-                    publishSingleLineRender(watch: watch, at: now)
-                }
-            }
-            return Self.refreshEvery
+            take(answer, for: watch, tickSeconds: tickSeconds)
+            // Someone else's answer may be a few seconds old already: ask again when it's due.
+            return max(1, Self.refreshEvery - clock().timeIntervalSince(answer.at))
         } catch {
             guard !Task.isCancelled, self.watch == watch else { return Self.refreshEvery }
             // Always record the error so once existing ETAs expire during an outage, the UI shows
             // the outage message rather than claiming "No buses on the way".
-            problem = error is BudgetExhausted ? "Live buses will show in a moment." : "Couldn't reach TfL for live buses."
+            problem = error is TfLBusFeed.BudgetExhausted ? "Live buses will show in a moment." : "Couldn't reach TfL for live buses."
             return Self.retryAfterFailure
+        }
+    }
+
+    /// New times from TfL: keeps the ones just passed, and moves the markers on to them.
+    private func take(_ answer: TfLBusFeed.Arrivals, for watch: BusWatch, tickSeconds: TimeInterval) {
+        let now = clock()
+        predictions = BusSnapshot.merged(answer.predictions, over: predictions, at: now)
+        updatedAt = answer.at
+        lastObservedAt = answer.at
+        lastArrivalsAttempt = answer.at
+        problem = nil
+        self.now = now
+        render.labelNow = now
+        if render.buses.isEmpty {
+            publishSingleLineRender(watch: watch, at: now)
+        } else {
+            withAnimation(.linear(duration: tickSeconds)) {
+                publishSingleLineRender(watch: watch, at: now)
+            }
         }
     }
 
@@ -1078,7 +958,7 @@ final class LiveBusStore {
             freshArrivals = stopArrivals
         } else {
             do {
-                let arrivalData = try await budgetedData(for: TfLBusStops.stopArrivalsRequest(stop.id, appKey: appKey), appKey: appKey)
+                let arrivalData = try await feed.data(for: TfLBusStops.stopArrivalsRequest(stop.id, appKey: appKey), appKey: appKey)
                 let parsed = try TfLBusStops.parseStopArrivals(arrivalData)
                 guard !Task.isCancelled, self.stopWatch == stopWatch else { return Self.refreshEvery }
                 freshArrivals = parsed
@@ -1093,7 +973,7 @@ final class LiveBusStore {
                 guard !Task.isCancelled, self.stopWatch == stopWatch else { return Self.refreshEvery }
                 // Always record the outage even while older arrivals remain in memory; the sheet
                 // displays valid rows first and transitions to this message once they expire.
-                problem = error is BudgetExhausted ? "Live buses will show in a moment." : "Couldn't reach TfL for live buses."
+                problem = error is TfLBusFeed.BudgetExhausted ? "Live buses will show in a moment." : "Couldn't reach TfL for live buses."
                 return Self.retryAfterFailure
             }
         }
@@ -1223,8 +1103,8 @@ final class LiveBusStore {
 
     private func fetchPredictions(_ request: URLRequest, appKey: String?) async -> [TfLBuses.Prediction]? {
         do {
-            let data = try await budgetedData(for: request, appKey: appKey)
-            return try TfLBuses.parseArrivals(data)
+            let data = try await feed.data(for: request, appKey: appKey)
+            return try await TfLBusFeed.parseArrivals(data)
         } catch {
             return nil
         }
@@ -1298,13 +1178,23 @@ final class LiveBusStore {
             if self.watch == watch { render.buses = [] }
             return
         }
+        let age = lastObservedAt.map { tick.timeIntervalSince($0) } ?? 0
+        guard age <= Self.maxFreshness else { return render.hold(for: age) }
+        render.isStale = false
+        // Due since TfL's last answer, by our clock alone: at the stop until TfL says it has left.
+        let placedAt = max(lastObservedAt ?? tick, tick.addingTimeInterval(-TripTimeline.catchGrace))
         var rendered: [BusRenderState.Bus] = []
         var seen = Set<String>()
         let multi = watch.isMultiLine
 
         for item in watch.allLines {
             guard let entry = resolvedLines[item.lineID] else { continue }
-            let rawAll = TfLBuses.buses(on: entry.route, from: predictions, at: tick, observedAt: lastObservedAt)
+            let boardingID = entry.route.stops[entry.stopIndex].id
+            let held = placedAt >= tick ? [:] : Dictionary(
+                TfLBuses.buses(on: entry.route, from: predictions, at: placedAt, observedAt: lastObservedAt)
+                    .filter { $0.nextStop <= entry.stopIndex && $0.due[boardingID].map { $0 <= tick } ?? false }
+                    .map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+            let rawAll = TfLBuses.buses(on: entry.route, from: predictions, at: tick, observedAt: lastObservedAt).map { held[$0.id] ?? $0 }
             // On multi-bus journey watches, show buses approaching your stop (or currently on your leg
             // / selected) so distant buses miles past your destination don't clutter the map.
             let candidate = multi
@@ -1312,12 +1202,11 @@ final class LiveBusStore {
                 : rawAll
             let raw = Self.filterDrawn(candidate, on: entry.route, at: tick, selectedID: selectedVehicleID)
             let routeKey = "\(item.lineID)|\(entry.route.direction)"
-            let stopID = entry.route.stops[entry.stopIndex].id
             let color = item.color ?? LineColors.color(line: item.lineName, mode: .bus)
 
             for rawBus in raw where seen.insert(rawBus.id).inserted {
                 let bus = motion.smooth(rawBus, on: entry.route, routeKey: routeKey, at: tick)
-                let due: Date? = if bus.nextStop <= entry.stopIndex, let d = bus.due[stopID], d > tick.addingTimeInterval(-20) {
+                let due: Date? = if bus.nextStop <= entry.stopIndex, let d = bus.due[boardingID], d > tick.addingTimeInterval(-TripTimeline.catchGrace) {
                     d
                 } else {
                     nil
@@ -1342,6 +1231,9 @@ final class LiveBusStore {
             render.buses = []
             return
         }
+        let age = lastObservedAt.map { tick.timeIntervalSince($0) } ?? 0
+        guard age <= Self.maxFreshness else { return render.hold(for: age) }
+        render.isStale = false
         let busRed = LineColors.color(line: nil, mode: .bus)
         let arrivalsByVehicle = Dictionary(grouping: stopArrivals, by: \.vehicleID)
         var rendered: [BusRenderState.Bus] = []

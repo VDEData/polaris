@@ -10,6 +10,10 @@ enum Theme {
     static let paper = Color(uiColor: .systemGroupedBackground)
     /// An opaque step up from the paper, for the few marks drawn on the map.
     static let surface = Color(uiColor: .secondarySystemGroupedBackground)
+    /// The raised part of a control on the sheet: the chosen segment, as the system draws its own.
+    static let raised = adaptive(light: .white, dark: UIColor(white: 0.42, alpha: 1))
+    /// Inside a stop on a route's line, over the sheet's material.
+    static let stopFill = adaptive(light: .white, dark: UIColor(white: 0.11, alpha: 1))
     /// Body text.
     static let ink = Color(uiColor: .label)
     /// Tint for controls and links.

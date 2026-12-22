@@ -24,6 +24,7 @@ enum JourneyMerger {
                 merged[i].fare = merged[i].fare ?? journey.fare
                 merged[i].hasDisruption = merged[i].hasDisruption || journey.hasDisruption
                 mergeAlternatives(into: &merged[i], from: journey)
+                mergeReports(into: &merged[i], from: journey)
             } else {
                 merged.append(journey)
             }
@@ -45,6 +46,14 @@ enum JourneyMerger {
             }
             if !existing.isEmpty { target.legs[idx].alternativeLines = existing }
         }
+    }
+
+    /// What was said about a ride goes with it, as `hasDisruption` does: a ride whose own copy
+    /// said nothing takes the other's words.
+    private static func mergeReports(into target: inout Journey, from donor: Journey) {
+        let rides = target.legs.indices.filter { target.legs[$0].mode.isTransit }
+        guard rides.count == donor.transitLegs.count else { return }
+        for (i, leg) in zip(rides, donor.transitLegs) where target.legs[i].reports == nil { target.legs[i].reports = leg.reports }
     }
 
     /// Rides with no calling points (Google gives none) take them from another copy of the same

@@ -272,102 +272,159 @@ private struct Tick: View {
     }
 }
 
-/// The full board for one boarding stop: everything that also stops where the
-/// journey gets off, earlier and later, with yours marked.
+/// Every departure for one ride: everything that also stops where the journey gets off, yours
+/// marked. A tap takes another, and the route goes with it.
 struct BoardSheet: View {
     let leg: Leg
+    let journey: Journey
+    let time: TimeMode
 
     @Environment(DepartureStore.self) private var departures
+    @Environment(TripPlanner.self) private var planner
     @Environment(MapScene.self) private var scene
     @Environment(Router.self) private var router
-    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(AppSettings.self) private var settings
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.paneClose) private var paneClose
 
-    private var boardState: Loadable<DepartureBoard>? {
-        if let live = router.trip?.board(for: leg) { return .loaded(live) }
-        return departures.board(leg)
+    private var trip: LiveTrip? { router.trip?.journey.legs.contains { $0.id == leg.id } == true ? router.trip : nil }
+
+    private struct Shown {
+        var board: DepartureBoard?
+        /// When you can be at the stop at the soonest.
+        var ready: Date?
+        /// What each would do to when you get there.
+        var differences: [String: TimeInterval] = [:]
     }
 
-    private var extraBusLines: [Leg.AlternativeLine] {
-        guard leg.mode == .bus else { return [] }
-        return boardState?.value?.alternativeBusLines(for: leg) ?? []
+    private func shown(at now: Date) -> Shown {
+        if let trip { return Shown(board: trip.board(for: leg)?.asOf(now)) }
+        let plan = planner.plan(journey, leaving: time, at: now, comparing: true)
+        return Shown(board: plan.board(leg), ready: plan.ready[leg.id], differences: plan.differences[leg.id] ?? [:])
     }
 
     var body: some View {
-        ScrollViewReader { reader in
+        TimelineView(.periodic(from: .now, by: 10)) { context in
+            let shown = shown(at: context.date)
+            list(shown, now: context.date)
+                // The stop's own name is the title, so the list starts at the top of the page.
+                .navigationTitle(StopName.short(shown.board?.stopName ?? leg.fromName))
+                .navigationSubtitle(shared(by: shown, now: context.date).heading ?? "Calling at \(StopName.short(leg.toName))")
+                .onChange(of: watching(shown.board), initial: true) { _, watching in
+                    if trip == nil { scene.watch(watching.watch, yours: watching.yours) }
+                }
+        }
+        .lowRestBar()
+        .navigationBarTitleDisplayMode(.inline)
+        .task(id: scenePhase == .active && trip == nil) {
+            guard scenePhase == .active else { return }
+            guard trip == nil else { return await departures.load(leg) }
+            await planner.follow(journey, leaving: time, showing: leg) { [settings] in settings.tflKey }
+        }
+        .refreshable {
+            if trip == nil { await planner.refresh(journey, appKey: settings.tflKey) } else { await departures.load(leg, force: true) }
+        }
+        .onAppear { scene.showBoarding(leg) }
+    }
+
+    /// What every departure listed has in common is said once, over the list, and left off its rows.
+    struct Shared: Equatable {
+        /// "73 or 476 to Stoke Newington", where they all go to the same place.
+        var heading: String?
+        var isOneLine: Bool
+        var isOnePlatform: Bool
+
+        init(_ departures: [Departure]) {
+            let lines = departures.map(\.line).uniqued()
+            let ends = Set(departures.map(\.headsign))
+            isOneLine = lines.count == 1
+            isOnePlatform = Set(departures.map(\.platform)).count == 1
+            // Named only when each says when it gets there: a row with nothing but a time is no use.
+            if departures.count > 1, ends.count == 1, let end = ends.first, !end.isEmpty, lines.count <= 3, departures.allSatisfy({ $0.arrivalThere != nil }) {
+                heading = "\(lines.formatted(.list(type: .or))) to \(StopName.short(end))"
+            }
+        }
+    }
+
+    private func shared(by shown: Shown, now: Date) -> Shared {
+        Shared(shown.board.map { Self.listed($0, now: now) } ?? [])
+    }
+
+    private struct Watching: Equatable {
+        var watch: BusWatch?
+        var yours: String?
+    }
+
+    private func watching(_ board: DepartureBoard?) -> Watching {
+        Watching(watch: TripPlanner.isSoon(leg, at: .now) ? planner.watch(leg) : nil,
+                 yours: board?.planned.flatMap { BusSnapshot.vehicle($0.id) })
+    }
+
+    private func list(_ shown: Shown, now: Date) -> some View {
+        let board = shown.board
+        let open = board.map { Self.listed($0, now: now) } ?? []
+        return ScrollViewReader { reader in
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    header
-                    switch boardState {
-                    case .loaded(let board):
+                    if let board, !open.isEmpty {
                         ForEach(board.alerts) { AlertLine(alert: $0).padding(.horizontal, 4) }
-                        if board.departures.isEmpty {
-                            note("Nothing in the timetable stops at \(leg.toName) from here around \(leg.departure.clock).")
-                        } else {
-                            TimelineView(.periodic(from: .now, by: 20)) { context in
-                                rows(board.asOf(context.date), now: context.date)
-                            }
-                            .onAppear {
-                                if let id = board.plannedID { reader.scrollTo(id, anchor: .center) }
-                            }
+                        rows(open, of: board, shown: shown, now: now)
+                    } else {
+                        switch departures.board(leg) {
+                        case .loading, nil: ProgressView().frame(maxWidth: .infinity, minHeight: 120)
+                        case .failed(let reason): note(reason)
+                        case .loaded: note("Nothing stops at \(leg.toName) from here around \(leg.departure.clock).")
                         }
-                    case .failed(let reason):
-                        note(reason)
-                    case .loading, nil:
-                        ProgressView().frame(maxWidth: .infinity, minHeight: 120)
                     }
                 }
                 .padding(.horizontal, 16)
+                .padding(.top, 4)
                 .padding(.bottom, 30)
+            }
+            .onChange(of: open.isEmpty, initial: true) { _, isEmpty in
+                if !isEmpty, let id = board?.plannedID { reader.scrollTo(id, anchor: .center) }
             }
         }
         .scrollIndicators(.hidden)
-        .navigationTitle("Departures")
-        .lowRestBar()
-        .navigationBarTitleDisplayMode(.inline)
-        .task { await departures.load(leg) }
-        .refreshable { await departures.load(leg, force: true) }
-        .onAppear { scene.showBoarding(leg, extraBusLines: extraBusLines) }
-        .onChange(of: extraBusLines) { _, extras in
-            scene.showBoarding(leg, extraBusLines: extras)
-        }
     }
 
-    private var header: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(departures.board(leg)?.value?.stopName ?? leg.fromName)
-                .font(.title2.weight(.bold))
-            if typeSize.isAccessibilitySize {
-                // At the largest sizes the line's name and the sentence each get the whole width.
-                LinePill(leg: leg, compact: true)
-                also.fixedSize(horizontal: false, vertical: true)
-            } else {
-                HStack(spacing: 6) {
-                    LinePill(leg: leg, compact: true)
-                    also
+    /// The last couple that have gone, to see what you missed, then everything to come.
+    static func listed(_ board: DepartureBoard, now: Date) -> [Departure] {
+        let gone = board.departures.prefix { $0.hasGone(at: now) }.count
+        return Array(board.departures.dropFirst(max(0, gone - 2)))
+    }
+
+    private func rows(_ open: [Departure], of board: DepartureBoard, shown: Shown, now: Date) -> some View {
+        let common = Shared(open)
+        return VStack(spacing: 0) {
+            ForEach(Array(open.enumerated()), id: \.element.id) { index, departure in
+                let isYours = departure.id == board.plannedID && departure.notRunning == nil
+                if index > 0 { RowDivider() }
+                Button { take(departure, isYours: isYours) } label: {
+                    BoardRow(departure: departure, isPlanned: isYours, now: now,
+                             difference: isYours ? nil : shown.differences[departure.id] ?? board.arrivalDifference(departure),
+                             isTooSoon: shown.ready.map { departure.expected < $0.addingTimeInterval(-PlannedTrip.hurry) } ?? false,
+                             destination: StopName.short(leg.toName), shared: common,
+                             platform: common.isOnePlatform ? nil : departure.platform.map { leg.standing(at: $0) })
                 }
-            }
-        }
-        .padding(.horizontal, 4)
-        .padding(.top, 4)
-    }
-
-    private var also: some View {
-        Text("and anything else stopping at \(leg.toName)")
-            .font(.subheadline)
-            .foregroundStyle(.secondary)
-    }
-
-    private func rows(_ board: DepartureBoard, now: Date) -> some View {
-        VStack(spacing: 0) {
-            ForEach(Array(board.departures.enumerated()), id: \.element.id) { index, departure in
-                if index > 0 { Divider().padding(.leading, 74) }
-                BoardRow(departure: departure, isPlanned: departure.id == board.plannedID && departure.notRunning == nil, now: now,
-                         difference: departure.id == board.plannedID ? nil : board.arrivalDifference(departure),
-                         destination: leg.toName)
-                    .id(departure.id)
+                .buttonStyle(.plain)
+                .disabled(departure.isCancelled || departure.notRunning != nil || departure.hasGone(at: now))
+                .accessibilityAddTraits(isYours ? .isSelected : [])
+                .accessibilityHint(isYours || departure.hasGone(at: now) ? "" : "Takes this one")
+                .id(departure.id)
             }
         }
         .surface()
+    }
+
+    /// Takes it, then back to the route, where the times have moved to suit. In a panel beside the
+    /// route both are on show, so it stays.
+    private func take(_ departure: Departure, isYours: Bool) {
+        if !isYours {
+            if let trip { trip.pick(departure, for: leg) } else { planner.take(departure, for: leg, of: journey, leaving: time) }
+        }
+        if paneClose == nil { dismiss() }
     }
 
     private func note(_ text: String) -> some View {
@@ -380,14 +437,23 @@ struct BoardSheet: View {
     }
 }
 
+/// Lines up with a row's words, past its time.
+private struct RowDivider: View {
+    @ScaledMetric(relativeTo: .body) private var time = 50
+    @Environment(\.dynamicTypeSize) private var typeSize
+    var body: some View { Divider().padding(.leading, typeSize.isAccessibilitySize ? 12 : time + 24) }
+}
+
 /// The board as a panel on the map half, wide open on a Duo.
 struct BoardPanel: View {
     let leg: Leg
+    let journey: Journey
+    let time: TimeMode
     @Environment(\.paneClose) private var paneClose
 
     var body: some View {
         NavigationStack {
-            BoardSheet(leg: leg)
+            BoardSheet(leg: leg, journey: journey, time: time)
                 .environment(\.boardIsNarrow, true)
                 // In a panel this small rows showed through a soft-edged title bar: make it solid.
                 .toolbarBackground(Theme.paper, for: .navigationBar)
@@ -411,10 +477,16 @@ private struct BoardRow: View {
     var isPlanned: Bool
     var now: Date
     var difference: TimeInterval?
+    /// It leaves before you can be at the stop.
+    var isTooSoon = false
     var destination: String
+    var shared: BoardSheet.Shared
+    /// Where to stand, when that differs between them.
+    var platform: String?
     @Environment(Router.self) private var router
     @Environment(\.boardIsNarrow) private var boardIsNarrow
     @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .body) private var timeWidth = 50
 
     /// Under 400 pt for its row: the window is narrow, or the board is in a panel.
     private var isNarrow: Bool { router.isNarrow || boardIsNarrow }
@@ -426,11 +498,12 @@ private struct BoardRow: View {
             if typeSize.isAccessibilitySize { stacked } else { row }
         }
         .padding(.horizontal, 12)
-        .frame(minHeight: 60)
+        .frame(minHeight: shared.heading == nil ? 60 : 52)
         .background {
             if isPlanned { RoundedRectangle(cornerRadius: 12).fill(Theme.tint.opacity(0.12)).padding(3) }
         }
-        .opacity(isGone && !isPlanned ? 0.7 : 1)
+        .opacity((isGone || isTooSoon) && !isPlanned ? 0.5 : 1)
+        .contentShape(.rect)
         .accessibilityElement(children: .combine)
     }
 
@@ -449,8 +522,8 @@ private struct BoardRow: View {
                     wait(alignment: .leading)
                 }
             }
-            pill
-            headsign.fixedSize(horizontal: false, vertical: true)
+            if !(shared.heading != nil && shared.isOneLine) { pill }
+            if shared.heading == nil { headsign.fixedSize(horizontal: false, vertical: true) }
             Text(detail(naming: false))
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -485,8 +558,10 @@ private struct BoardRow: View {
             }
             if isPlanned {
                 Text("Yours").font(.caption.weight(.semibold)).foregroundStyle(Theme.tint)
+            } else if isTooSoon, !isGone, departure.notRunning == nil, !departure.isCancelled {
+                Text("Too soon").font(.caption).foregroundStyle(.secondary)
             } else if let difference, !departure.isCancelled {
-                Text(difference.signedMinutesText).font(.caption).foregroundStyle(.secondary)
+                Text(DepartureChoices.change(difference)).font(.caption).foregroundStyle(.secondary)
             }
         }
     }
@@ -494,9 +569,14 @@ private struct BoardRow: View {
     private var row: some View {
         HStack(alignment: .center, spacing: 12) {
             clock
-                .frame(width: 50, alignment: .leading)
+                .frame(width: timeWidth, alignment: .leading)
             VStack(alignment: .leading, spacing: 3) {
-                if isNarrow {
+                if shared.heading != nil {
+                    HStack(spacing: 8) {
+                        if !shared.isOneLine { pill.fixedSize() }
+                        Text(detail(naming: false)).font(.subheadline).foregroundStyle(.secondary)
+                    }
+                } else if isNarrow {
                     // Narrow, the line's name and the headsign stay whole: side by side when they
                     // fit, the headsign under the line when they don't.
                     ViewThatFits(in: .horizontal) {
@@ -518,12 +598,14 @@ private struct BoardRow: View {
                 // The stop off by name where it fits on the line, otherwise just when it gets there,
                 // on a second line if need be: the page's heading names the stop, and a cut-off
                 // platform helps nobody.
-                ViewThatFits(in: .horizontal) {
-                    if !isNarrow { Text(detail(naming: true)).lineLimit(1) }
-                    Text(detail(naming: false)).fixedSize(horizontal: false, vertical: true)
+                if shared.heading == nil {
+                    ViewThatFits(in: .horizontal) {
+                        if !isNarrow { Text(detail(naming: true)).lineLimit(1) }
+                        Text(detail(naming: false)).fixedSize(horizontal: false, vertical: true)
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                 }
-                .font(.caption)
-                .foregroundStyle(.secondary)
             }
             Spacer(minLength: 6)
             wait(alignment: .trailing)
@@ -538,14 +620,14 @@ private struct BoardRow: View {
     }
 
     private var headsign: some View {
-        Text(departure.headsign.isEmpty ? departure.line : departure.headsign)
+        Text(departure.headsign.isEmpty ? departure.line : StopName.short(departure.headsign))
             .font(.subheadline.weight(.medium))
     }
 
     private func detail(naming: Bool) -> String {
         var parts: [String] = []
         if let there = departure.arrivalThere { parts.append(naming ? "\(destination) \(there.clock)" : "Arrives \(there.clock)") }
-        if let platform = departure.platform { parts.append("platform \(platform)") }
+        if let platform { parts.append(platform) }
         return parts.joined(separator: " · ")
     }
 
