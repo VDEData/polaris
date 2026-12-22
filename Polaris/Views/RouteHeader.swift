@@ -13,9 +13,18 @@ struct RouteHeader: View {
 
     var body: some View {
         if typeSize.isAccessibilitySize {
+            // Go before the detail, so it's on the first screenful of a short screen too.
             VStack(alignment: .leading, spacing: 12) {
                 words
                 if notRunning == nil { go(fills: true) }
+                if notRunning == nil, !plan.needsAnother {
+                    // No figure left on a line without its unit.
+                    Text(rest(with: [changes, walking]).replacing(" min", with: "\u{A0}min").replacing(" change", with: "\u{A0}change").replacing(" walk", with: "\u{A0}walk"))
+                        .font(.subheadline)
+                        .monospacedDigit()
+                        .foregroundStyle(Theme.quiet)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
         } else {
             HStack(spacing: 12) {
@@ -63,11 +72,7 @@ struct RouteHeader: View {
         if plan.needsAnother {
             Text("Go finds another way")
         } else if typeSize.isAccessibilitySize {
-            // Each on its own line, so none ends on a dot.
-            VStack(alignment: .leading, spacing: 2) {
-                Text(arrive)
-                Text(rest(with: [changes, walking]))
-            }
+            Text(arrive)
         } else {
             ViewThatFits(in: .horizontal) {
                 Text(line(with: [changes, walking])).lineLimit(1)

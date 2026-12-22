@@ -479,6 +479,19 @@ struct HonestTimesTests {
         #expect(text.contains("Arriving about \(clock(route.arrival))"))
     }
 
+    // MARK: The walk to the first ride
+
+    /// Its times are for what's left of it, so its words are too: no "Walk 3 min" between 11:46 and 11:46.
+    @Test func aWalkSaysWhatsLeftOfIt() {
+        let walk = Leg(mode: .walk, fromName: "King's Cross", toName: "Stop E", departure: now, arrival: now.addingTimeInterval(180), distanceMeters: 210)
+        #expect(RouteSteps.walkText(walk) == "Walk 3 min · 210 m")
+        #expect(RouteSteps.walkText(walk, left: 180, to: .bus) == "Walk 3 min · 210 m")
+        #expect(RouteSteps.walkText(walk, left: 60, to: .bus) == "Walk 1 min · 70 m")
+        #expect(RouteSteps.walkText(walk, left: 0, to: .bus) == "You're at the stop")
+        #expect(RouteSteps.walkText(walk, left: 0, to: .tube) == "You're at the station")
+        #expect(RouteSteps.walkText(walk, isChange: true) == "Change, 3 min · 210 m")
+    }
+
     // MARK: The timeline's "Now"
 
     @Test func nowOnlyWhileTheTripIsUnderWay() {

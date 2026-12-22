@@ -74,6 +74,11 @@ struct RouteSteps: View {
            ride.departure < step.arrival {
             step.departure = min(step.departure, ride.departure.addingTimeInterval(-leg.duration))
         }
+        // Part of the way there already: the times are for what's left of it.
+        if trip == nil, let ride = journey.legs.firstIndex(where: \.mode.isTransit), index < ride {
+            step.walkLeft = step.arrival.timeIntervalSince(step.departure)
+            step.walkTo = journey.legs[ride].mode
+        }
         guard leg.mode.isTransit else { return step }
         if let trip {
             step.board = trip.board(for: leg)
@@ -109,6 +114,18 @@ struct RouteSteps: View {
     /// A walk that ends at the station it starts from: a change of platforms.
     static func isInside(_ leg: Leg) -> Bool {
         !leg.mode.isTransit && !leg.fromName.isEmpty && NetworkStatus.stationKey(leg.fromName) == NetworkStatus.stationKey(leg.toName)
+    }
+
+    /// What a walk says it takes: before you go, only what's left of it, like the times either side.
+    static func walkText(_ leg: Leg, isChange: Bool = false, left: TimeInterval? = nil, to ride: LegMode? = nil) -> String {
+        var (duration, metres) = (leg.duration, leg.distanceMeters)
+        if let left, left < leg.duration - 45 {
+            guard left >= 30 else { return [.bus, .coach, .tram].contains(ride) ? "You're at the stop" : "You're at the station" }
+            metres = metres.map { $0 * left / leg.duration }
+            duration = left
+        }
+        return [isChange ? "Change, \(duration.minutesText)" : "Walk \(duration.minutesText)",
+                metres.flatMap { $0 > 0 ? LiveTrip.distanceText($0) : nil }].compactMap { $0 }.joined(separator: " · ")
     }
 
     private func state(_ index: Int) -> StepState {
@@ -169,6 +186,9 @@ private struct RouteStep: View {
         var state: StepState
         /// A walk from one ride to the next inside a station.
         var isChange = false
+        /// Before you go, what's left of the walk to the first ride from where you are now.
+        var walkLeft: TimeInterval?
+        var walkTo: LegMode?
         var notices: [ServiceNotice]
         /// When you're at its start, so waiting counts against a bus.
         var freeAt = Date.distantPast
@@ -263,8 +283,7 @@ private struct RouteStep: View {
                 .buttonStyle(.plain)
                 .accessibilityHint(inTrip ? "Moves Go to this step" : "Shows this walk on the map")
         }
-        let text = [step.isChange ? "Change, \(leg.duration.minutesText)" : "Walk \(leg.duration.minutesText)",
-                    leg.distanceMeters.flatMap { $0 > 0 ? LiveTrip.distanceText($0) : nil }].compactMap { $0 }.joined(separator: " · ")
+        let text = RouteSteps.walkText(leg, isChange: step.isChange, left: step.walkLeft, to: step.walkTo)
         if canGuide {
             Button {
                 withAnimation(.snappy) { showDirections.toggle() }

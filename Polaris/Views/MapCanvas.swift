@@ -180,8 +180,9 @@ struct MapCanvas: View {
             if let raw = rawMapRegion { visibleRegion = uncoveredRegion(using: proxy, fallback: raw) }
         }
         .onChange(of: (mapSize.height - bottomInset).rounded(), initial: true) { _, height in
-            // MapKit's logo and Legal link, along the bottom of what's showing.
-            scene.setCreditLane(height > 120 ? 24 / height : 0)
+            // MapKit's logo and Legal link, along the bottom of what's showing, and a bus's minutes,
+            // which hang under it.
+            scene.setCreditLane(height > 120 ? 44 / height : 0)
         }
         .onChange(of: ButtonLane(width: mapWidth, isPane: router.isPane), initial: true) { _, lane in
             // On a phone, and on the cover, the map's buttons run down the trailing side, about
