@@ -931,20 +931,25 @@ fun LiveBusesCard(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        // Beside the words, or above them where large text needs the width.
-                        val pill: @Composable () -> Unit = { if (lines.size > 1) LinePill(LegMode.bus, item.lineName, item.lineColor ?: TFL_BUS_RED) }
+                        // Beside the words, or above them where large text needs the width. The card's
+                        // heading says they are buses, so the pill keeps to the line.
+                        val pill: @Composable () -> Unit = {
+                            if (lines.size > 1) LinePill(LegMode.bus, item.lineName, item.lineColor ?: TFL_BUS_RED, showsMode = false)
+                        }
                         if (!largeText) pill()
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             if (largeText) pill()
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            // "Yours" goes under a destination that needs the whole line, so neither is cut.
+                            androidx.compose.foundation.layout.FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(2.dp),
+                                itemVerticalAlignment = Alignment.CenterVertically,
+                            ) {
                                 Text(
                                     item.destination.ifEmpty { item.lineName },
-                                    // Gives way to "Yours", never the other way round.
-                                    Modifier.weight(1f, fill = false),
                                     style = MaterialTheme.typography.bodyMedium,
                                     fontWeight = if (item.isYours) FontWeight.SemiBold else FontWeight.Normal,
                                     color = c.ink,
-                                    maxLines = if (largeText) 2 else 1,
+                                    maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 if (item.isYours) {

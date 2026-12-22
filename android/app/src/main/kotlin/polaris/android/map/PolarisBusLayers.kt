@@ -9,6 +9,8 @@ import android.graphics.Path
 import android.graphics.PointF
 import android.graphics.RectF
 import android.graphics.Typeface
+import androidx.compose.ui.graphics.Color as ComposeColor
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.toArgb
 import androidx.core.content.ContextCompat
 import kotlinx.serialization.json.JsonArray
@@ -105,7 +107,8 @@ internal object PolarisBusLayers {
 
     private const val BUS_RED_DAY = 0xFFDC241F.toInt()
     private const val BUS_RED_NIGHT = 0xFFEF4444.toInt()
-    private const val STALE_OPACITY = 0.45f
+    /** How far a bus's colour fades to the map's paper once TfL has gone quiet. */
+    private const val STALE_FADE = 0.45f
     private const val GROUP_STOPS = "stops"
     private const val GROUP_BUSES = "buses"
     private const val GROUP_SHARED = "shared"
@@ -231,7 +234,6 @@ internal object PolarisBusLayers {
                 PropertyFactory.iconAllowOverlap(true),
                 PropertyFactory.iconIgnorePlacement(true),
                 PropertyFactory.iconAnchor(Property.ICON_ANCHOR_CENTER),
-                PropertyFactory.iconOpacity(Expression.get("opacity")),
                 PropertyFactory.symbolSortKey(Expression.get("priority")),
             ),
         )
@@ -354,7 +356,7 @@ internal object PolarisBusLayers {
         val activeKeys = mutableSetOf<String>()
         val prepared = buses.map { bus ->
             val highlighted = bus.isSelected || bus.isYours
-            val key = "lbus:${bus.lineName}:${if (highlighted) 1 else 0}:${if (bus.isSelected) 1 else 0}:${if (colors.isNight) 1 else 0}"
+            val key = "lbus:${bus.lineName}:${if (highlighted) 1 else 0}:${if (bus.isSelected) 1 else 0}:${if (bus.isStale) 1 else 0}:${if (colors.isNight) 1 else 0}"
             activeKeys += key
             Triple(bus, highlighted, key)
         }
@@ -371,6 +373,7 @@ internal object PolarisBusLayers {
                     lineName = bus.lineName,
                     highlighted = highlighted,
                     selected = bus.isSelected,
+                    stale = bus.isStale,
                 )
             }
             val priority = when {
@@ -392,8 +395,8 @@ internal object PolarisBusLayers {
                     put("eta", etaLabel)
                     put("etaTier", etaClearanceTier(heading))
                     put("priority", priority)
-                    // Where it was when TfL went quiet, not where it is.
-                    put("opacity", if (bus.isStale) STALE_OPACITY else 1f)
+                    // The arrow of a bus shown where it was when TfL went quiet; its pill fades by its fill.
+                    put("opacity", if (bus.isStale) 1f - STALE_FADE else 1f)
                 },
             )
         }
@@ -665,13 +668,17 @@ internal object PolarisBusLayers {
         return bitmap
     }
 
-    /** Compact route pill `[🚌 380]` cached per line only (no heading or ETA baked in). */
+    /**
+     * Compact route pill `[🚌 380]` cached per line only (no heading or ETA baked in). A stale one
+     * is paler but still solid, so the road under it never runs through its number.
+     */
     private fun liveBusPillBitmap(
         context: Context,
         colors: PolarisColors,
         lineName: String,
         highlighted: Boolean,
         selected: Boolean,
+        stale: Boolean,
     ): Bitmap {
         val d = context.resources.displayMetrics.density
         val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -698,7 +705,7 @@ internal object PolarisBusLayers {
             highlighted -> colors.here.toArgb()
             colors.isNight -> BUS_RED_NIGHT
             else -> BUS_RED_DAY
-        }
+        }.let { if (stale) lerp(ComposeColor(it), colors.paper, STALE_FADE).toArgb() else it }
 
         val rect = RectF(cx - pillW / 2f, cy - pillH / 2f, cx + pillW / 2f, cy + pillH / 2f)
         val corner = pillH / 2f
