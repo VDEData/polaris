@@ -143,7 +143,7 @@
     <!-- What the trip's timing says, on the same card as whether you'll make it. -->
     <string name="go_early_and">You\'re early. %s</string>
     <string name="go_late_and">Running late. %s</string>
-    <string name="go_precise_needed">Go needs your precise location to follow you. With approximate location it goes by the timetable and asks whether you got on.</string>
+    <string name="go_precise_needed">Go needs your precise location to follow you. With approximate location, tell it when you get on and off.</string>
     <string name="go_precise_settings">Turn on precise location</string>
     <string name="go_location_off">Location is off</string>
     <string name="go_location_denied">Allow it for Polaris, so Go can follow you and tell you when to get off.</string>
