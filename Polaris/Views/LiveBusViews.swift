@@ -895,10 +895,37 @@ struct LineSheet: View {
     @Environment(MapScene.self) private var scene
     @Environment(Router.self) private var router
     @Environment(LiveBusStore.self) private var store
+    @Environment(DepartureStore.self) private var departures
+    @Environment(LocationService.self) private var location
+    @Environment(\.dynamicTypeSize) private var typeSize
     /// The map has been moved to show the next bus coming.
     @State private var framedBus = false
+    /// The column of times beside the buses, as wide as "12 min" is at the text size.
+    @ScaledMetric(relativeTo: .body) private var timeWidth: CGFloat = 58
 
     private var watch: BusWatch? { BusWatch(nearby: line) }
+
+    /// Departures still to come: one that left more than 30 s ago is off the list, not "Now" for good.
+    nonisolated static func stillToCome(_ departures: [Departure], now: Date) -> [Departure] {
+        departures.filter { $0.expected.timeIntervalSince(now) >= -30 }
+    }
+
+    /// The line as the board has it now. Only the same line at the same stop: the board follows
+    /// you, and gives each line from whichever stop is nearest.
+    nonisolated static func latest(_ line: NearbyLine, in board: [NearbyLine]?) -> NearbyLine {
+        board?.first { $0.id == line.id && $0.stopName == line.stopName } ?? line
+    }
+
+    /// The stop's letter where there is one, else the line. The stop's name is in the header,
+    /// where a long one has room.
+    nonisolated static func title(_ line: NearbyLine, stopLetter: String?) -> String {
+        if let stopLetter { return "Stop \(stopLetter)" }
+        switch line.mode {
+        case .bus, .coach: return "\(line.mode.label) \(line.line)"
+        case .tube: return line.line.lowercased().hasSuffix("line") ? line.line : "\(line.line) line"
+        default: return line.line
+        }
+    }
 
     var body: some View {
         ScrollView {
@@ -914,11 +941,9 @@ struct LineSheet: View {
             .padding(.bottom, 30)
         }
         .scrollIndicators(.hidden)
-        // A bus stop's full name is often longer than the title row ("King's Cross St. Pancras
-        // Underground Station") and is in the header below, so the title is its stop letter. The
-        // system's own title, as on every other page, so it sits where theirs do: on the leading
-        // side on the Duo's cover, centred elsewhere.
-        .navigationTitle(stopLetter.map { "Stop \($0)" } ?? line.stopName)
+        // The system's own title, as on every other page, so it sits where theirs do: on the
+        // leading side on the Duo's cover, centred elsewhere.
+        .navigationTitle(Self.title(line, stopLetter: stopLetter))
         .lowRestBar()
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
@@ -942,12 +967,15 @@ struct LineSheet: View {
     }
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
+        let stacked = typeSize.isAccessibilitySize
+        let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
+        return VStack(alignment: .leading, spacing: 6) {
+            layout {
                 LinePill(mode: line.mode, line: line.line, color: line.lineColor, compact: false)
-                Text(line.headsign.isEmpty ? line.line : "to \(line.headsign)")
+                Text(line.headsign.isEmpty ? line.line : "to \(StopName.short(line.headsign))")
                     .font(.headline)
-                    .lineLimit(2)
+                    .lineLimit(stacked ? nil : 2)
+                    .fixedSize(horizontal: false, vertical: stacked)
             }
             Text(stopText)
                 .font(.subheadline)
@@ -963,7 +991,7 @@ struct LineSheet: View {
     }
 
     private var stopText: String {
-        var parts = [line.stopName]
+        var parts = [StopName.short(line.stopName)]
         if store.watch == watch, let route = store.route, let stop = store.stopIndex, let letter = route.stops[stop].letter {
             parts[0] += ", stop \(letter)"
         }
@@ -979,27 +1007,13 @@ struct LineSheet: View {
         } else {
             VStack(spacing: 0) {
                 ForEach(Array(approaching.prefix(6).enumerated()), id: \.element.id) { index, approach in
-                    if index > 0 { Divider().padding(.leading, 74) }
+                    if index > 0 { Divider().padding(.leading, typeSize.isAccessibilitySize ? 12 : timeWidth + 16) }
                     // A button rather than a tap gesture, so VoiceOver reads the row as one.
                     Button {
                         store.selectedVehicleID = approach.bus.id
                         scene.frame([approach.bus.coordinate, line.stopCoordinate], margin: 400)
                     } label: {
-                        HStack(spacing: 12) {
-                            Text(LiveBusMarkersLayer.label(approach, now: store.now))
-                                .font(.body.weight(.semibold))
-                                .monospacedDigit()
-                                .frame(width: 58, alignment: .leading)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(LiveBusSummary.stopsAway(approach)).font(.subheadline.weight(.medium))
-                                Text("Here at \(approach.due.clock)").font(.caption).foregroundStyle(.secondary)
-                            }
-                            Spacer(minLength: 0)
-                            LiveDot()
-                        }
-                        .padding(.horizontal, 12)
-                        .frame(minHeight: 56)
-                        .contentShape(.rect)
+                        approachRow(approach)
                     }
                     .buttonStyle(.plain)
                     .accessibilityHint("Shows this bus on the map")
@@ -1014,23 +1028,84 @@ struct LineSheet: View {
             .padding(.horizontal, 4)
     }
 
-    private var timetable: some View {
-        TimelineView(.periodic(from: .now, by: 30)) { context in
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Leaving").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
-                ForEach(line.departures) { departure in
+    /// A bus on its way: how long, how many stops off, and when it's here. At the largest text
+    /// sizes the words go under the time, where they have the whole width.
+    private func approachRow(_ approach: LiveBusStore.Approach) -> some View {
+        let time = Text(LiveBusMarkersLayer.label(approach, now: store.now)).font(.body.weight(.semibold)).monospacedDigit()
+        let words = VStack(alignment: .leading, spacing: 2) {
+            Text(LiveBusSummary.stopsAway(approach)).font(.subheadline.weight(.medium))
+            Text("Here at \(approach.due.clock)").font(.caption).foregroundStyle(.secondary)
+        }
+        return Group {
+            if typeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 6) {
                     HStack {
-                        Text(departure.expected.clock).font(.subheadline.weight(.semibold)).monospacedDigit()
-                        if departure.isRealtime { LiveDot() }
-                        Spacer()
-                        let minutes = Int(departure.expected.timeIntervalSince(context.date) / 60)
-                        Text(minutes < 1 ? "Now" : "\(minutes) min").font(.subheadline).monospacedDigit().foregroundStyle(.secondary)
+                        time
+                        Spacer(minLength: 8)
+                        LiveDot()
                     }
+                    words
+                }
+                .multilineTextAlignment(.leading)
+                .padding(.vertical, 10)
+            } else {
+                HStack(spacing: 12) {
+                    time.frame(width: timeWidth, alignment: .leading)
+                    words
+                    Spacer(minLength: 0)
+                    LiveDot()
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(14)
+        }
+        .padding(.horizontal, 12)
+        .frame(minHeight: 56)
+        .contentShape(.rect)
+    }
+
+    private var timetable: some View {
+        TimelineView(.periodic(from: .now, by: 30)) { context in
+            let left = Self.stillToCome(Self.latest(line, in: departures.nearby?.value).departures, now: context.date)
+            Group {
+                if left.isEmpty {
+                    AskAgain(why: "No more departures listed", button: "Refresh", isAsking: departures.isLoadingNearby,
+                             isReady: { departures.canLoadNearby(location.last) }) { Task { await refresh() } }
+                } else {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Leaving").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+                        ForEach(left) { timetableRow($0, now: context.date) }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(14)
+                }
+            }
             .surface()
         }
+    }
+
+    /// The clock time and the wait side by side, or one under the other where they don't fit.
+    private func timetableRow(_ departure: Departure, now: Date) -> some View {
+        let minutes = Int(departure.expected.timeIntervalSince(now) / 60)
+        let clock = HStack {
+            Text(departure.expected.clock).font(.subheadline.weight(.semibold)).monospacedDigit()
+            if departure.isRealtime { LiveDot() }
+        }
+        let wait = Text(minutes < 1 ? "Now" : "\(minutes) min").font(.subheadline).monospacedDigit().foregroundStyle(.secondary)
+        return ViewThatFits(in: .horizontal) {
+            HStack {
+                clock
+                Spacer()
+                wait
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                clock
+                wait
+            }
+        }
+    }
+
+    /// Around you rather than the stop: the same board is Home's and the map's.
+    private func refresh() async {
+        guard let here = (try? await location.current()) ?? location.last else { return }
+        await departures.loadNearby(here)
     }
 }

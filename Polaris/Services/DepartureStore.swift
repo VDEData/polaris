@@ -16,6 +16,7 @@ final class DepartureStore {
     private let provider = DepartureProvider()
     private let clock: @MainActor () -> Date
     private let fetchBoard: (@MainActor (Leg) async throws -> DepartureBoard)?
+    private let fetchNearby: (@MainActor (Coordinate) async throws -> [NearbyLine])?
     private(set) var boards: [UUID: Loadable<DepartureBoard>] = [:]
     private var fetched: [UUID: Date] = [:]
     /// Last attempt (succeeded or failed), enforcing the Transitous <= 1 req/min per board budget
@@ -23,14 +24,20 @@ final class DepartureStore {
     private var attempted: [UUID: Date] = [:]
     private var inFlight: Set<UUID> = []
     private(set) var nearby: Loadable<[NearbyLine]>?
-    private var nearbyFetched: (at: Date, around: Coordinate)?
+    /// A request for what's near you is on its way.
+    private(set) var isLoadingNearby = false
+    /// When and where what's near you was last asked for, however that went: a server that failed
+    /// is left its minute too. No signal doesn't count, as nothing was asked.
+    private var nearbyAsked: (at: Date, around: Coordinate)?
 
     static let freshFor: TimeInterval = 60
 
     init(clock: @escaping @MainActor () -> Date = { .now },
-         fetchBoard: (@MainActor (Leg) async throws -> DepartureBoard)? = nil) {
+         fetchBoard: (@MainActor (Leg) async throws -> DepartureBoard)? = nil,
+         fetchNearby: (@MainActor (Coordinate) async throws -> [NearbyLine])? = nil) {
         self.clock = clock
         self.fetchBoard = fetchBoard
+        self.fetchNearby = fetchNearby
     }
 
     /// The ride's board as it reads now (`DepartureBoard.asOf`).
@@ -79,25 +86,38 @@ final class DepartureStore {
         }
     }
 
-    func loadNearby(_ coordinate: Coordinate, force: Bool = false) async {
+    /// Whether asking for what's near `coordinate` would do anything: once a minute for a place.
+    /// The buttons that ask are off until it would.
+    func canLoadNearby(_ coordinate: Coordinate?) -> Bool {
+        guard let last = nearbyAsked else { return true }
+        if clock().timeIntervalSince(last.at) >= Self.freshFor { return true }
+        return coordinate.map { last.around.distance(to: $0) >= 150 } ?? false
+    }
+
+    func loadNearby(_ coordinate: Coordinate) async {
         #if DEBUG
         if Demo.offline { return }
         #endif
-        if !force, let last = nearbyFetched, Date.now.timeIntervalSince(last.at) < Self.freshFor,
-           last.around.distance(to: coordinate) < 150 { return }
-        nearbyFetched = (.now, coordinate)
+        guard canLoadNearby(coordinate) else { return }
+        nearbyAsked = (clock(), coordinate)
+        isLoadingNearby = true
+        defer { isLoadingNearby = false }
         if nearby?.value == nil { nearby = .loading }
         do {
-            let network = SearchModel.networkForBoards()
-            nearby = .loaded(try await provider.nearby(coordinate, network: network?.status, checked: network?.checked))
+            if let fetchNearby {
+                nearby = .loaded(try await fetchNearby(coordinate))
+            } else {
+                let network = SearchModel.networkForBoards()
+                nearby = .loaded(try await provider.nearby(coordinate, network: network?.status, checked: network?.checked))
+            }
         } catch {
             if nearby?.value == nil { nearby = .failed(Self.describe(error)) }
-            nearbyFetched = nil
+            if (error as? URLError)?.meansOffline == true { nearbyAsked = nil }
         }
     }
 
     private static func describe(_ error: any Error) -> String {
-        if (error as? URLError)?.code == .notConnectedToInternet { return "You're offline" }
+        if (error as? URLError)?.meansOffline == true { return "You're offline" }
         if let error = error as? ProviderError { return error.errorDescription ?? "Couldn't load departures" }
         return "Couldn't load departures"
     }
