@@ -75,6 +75,37 @@ class TripPlanner(
         return BusWatch.fromLeg(ride)?.let { rides.state(it, now) }
     }
 
+    // In the list of routes
+
+    /**
+     * A route on the list, by TfL's live buses: when to leave and when it gets there as its own page
+     * will say. Null where its first ride isn't a bus TfL is following, and the search's times stand.
+     */
+    fun live(journey: Journey, leaving: TimeMode, now: Instant): Journey? {
+        val ride = journey.transitLegs.firstOrNull() ?: return null
+        if (journey.isBlocked || liveState(ride, now) != RideTimes.State.live) return null
+        val plan = plan(journey, leaving, now)
+        if (plan.hasPassed || plan.service(ride)?.isTracked != true) return null
+        return plan.journey.copy(legs = plan.journey.legs.map { if (it.id == ride.id) it.copy(isRealtime = true) else it })
+    }
+
+    /** Keeps the first buses of the routes on the list up to date, in one request each half minute. */
+    suspend fun followFirstBuses(journeys: List<Journey>, appKey: () -> String?) = keepLive(appKey) { firstBuses(journeys, it) }
+
+    /**
+     * Every line you could take on the best route, as its page will ask for; on the others the
+     * planned line alone, as each new line takes two more requests to find its stops.
+     */
+    fun firstBuses(journeys: List<Journey>, now: Instant): List<BusWatch> {
+        val watches = mutableListOf<BusWatch>()
+        for ((index, journey) in journeys.withIndex()) {
+            val ride = journey.transitLegs.firstOrNull()?.takeIf { isSoon(it, now) } ?: continue
+            val watch = watch(ride)?.let { if (index > 0) it.copy(alternatives = emptyList()) else it } ?: continue
+            if (watches.none { it.lineID == watch.lineID && it.boarding == watch.boarding && it.alighting == watch.alighting }) watches += watch
+        }
+        return watches
+    }
+
     // Picking
 
     /**
@@ -106,7 +137,7 @@ class TripPlanner(
      */
     suspend fun follow(journey: Journey, leaving: TimeMode, showing: Leg? = null, appKey: () -> String?) = coroutineScope {
         launch { keepBoards(journey, leaving, showing) }
-        launch { keepLive(journey, appKey) }
+        launch { keepLive(appKey) { watches(journey, it) } }
         launch { keepWalk(journey) }
         Unit
     }
@@ -130,12 +161,12 @@ class TripPlanner(
         }
     }
 
-    private suspend fun keepLive(journey: Journey, appKey: () -> String?) {
+    private suspend fun keepLive(appKey: () -> String?, watching: (Instant) -> List<BusWatch>) {
         var asked = emptyList<BusWatch>()
         var askedAt = Instant.MIN
         while (currentCoroutineContext().isActive) {
             val now = clock()
-            val watches = watches(journey, now)
+            val watches = watching(now)
             // Again each half minute, or as soon as the departures name another line you could take.
             if (watches.isNotEmpty() && (watches != asked || askedAt.plusSeconds(TfLBusFeed.ASK_EVERY_SECONDS) <= now)) {
                 asked = watches

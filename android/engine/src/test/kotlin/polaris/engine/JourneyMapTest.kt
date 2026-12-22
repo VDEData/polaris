@@ -89,4 +89,19 @@ class JourneyMapTest {
         val stops = HTTP.json.parseToJsonElement(JourneyMap.stopsGeoJson(drawing)).jsonObject["features"]!!.jsonArray
         assertEquals(drawing.stops.map { it.kind.name }, stops.map { it.jsonObject["properties"]!!.jsonObject["kind"]!!.jsonPrimitive.content })
     }
+
+    /** A route's page makes room for the bus coming to its stop, but not for one across town. */
+    @Test fun theViewWidensForABusNearEnough() {
+        val stop = Coordinate(51.4910, 0.0650)
+        val close = JourneyMap.around(stop)
+        assertEquals(stop.latitude, close.centre.latitude, 1e-9)
+        assertEquals(600.0, JourneyMap.metres(Coordinate(close.south, stop.longitude), Coordinate(close.north, stop.longitude)), 1.0)
+        val coming = Coordinate(51.4910, 0.0500)
+        assertEquals(coming.longitude, close.takingIn(coming).west)
+        assertEquals(close.east, close.takingIn(coming).east)
+        assertEquals(close, close.takingIn(Coordinate(51.4910, 0.0100)))
+        // A longer route has more room to give.
+        val route = JourneyMap.Bounds(51.49, 0.0600, 51.50, 0.1400)
+        assertEquals(0.0200, route.takingIn(Coordinate(51.4910, 0.0200)).west)
+    }
 }

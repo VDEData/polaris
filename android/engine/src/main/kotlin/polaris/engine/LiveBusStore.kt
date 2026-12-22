@@ -155,9 +155,21 @@ class LiveBusStore(
         val waiting: Boolean,
         /** Where it was when TfL's times ran out: it stays put, with no minutes, until TfL answers again. */
         val isStale: Boolean = false,
+        /** Shown without its name and time: the whole route is in view, where buses a stop apart would sit on top of each other. */
+        val isDot: Boolean = false,
     ) {
         fun etaSeconds(at: Instant): Double? = dueAtBoarding?.let { it since at }
     }
+
+    /** Which of a ride's buses matter to whoever is showing them, where they know better than the plan's own time. */
+    data class Marks(
+        /** The bus it's going for, or you're on, by its registration. */
+        val yours: String? = null,
+        /** Planning a route: only the buses still coming to its stop. */
+        val onlyComing: Boolean = false,
+        /** All of the route is in view: yours (and one you've tapped) is named, the others are dots. */
+        val isWholeRoute: Boolean = false,
+    )
 
     data class RenderedState(
         val buses: List<DrawnBus> = emptyList(),
@@ -272,12 +284,26 @@ class LiveBusStore(
     /** What TfL last said for the ride being watched, on every line that would do; null until it has. */
     val ride: StateFlow<BusSnapshot?> = _ride.asStateFlow()
 
+    /** Every bus on the watched ride's roads, before [marks] says which of them to show. */
+    private var onTheRoads: List<DrawnBus> = emptyList()
+    private var marks: Marks? = null
+
+    /**
+     * Says which buses matter: the page's own pick, which moves without the ride being followed
+     * changing. Null leaves it to the plan's time, as on a line's page.
+     */
+    fun mark(marks: Marks?) = synchronized(lock) {
+        if (marks == this.marks) return@synchronized
+        this.marks = marks
+        if (activeRide != null) _rendered.value = _rendered.value.copy(buses = marked(onTheRoads))
+    }
+
     /** Selects or clears a focused bus on the map and sheet. One that isn't drawn yet is from the next motion tick. */
     fun selectBus(vehicleID: String?) = synchronized(lock) {
         selectedBusID = vehicleID
         pinnedSelectionAcrossFilterSwitch = false
         sheetIsBehind = true
-        val drawn = marked(_rendered.value.buses)
+        val drawn = marked(if (activeRide != null) onTheRoads else _rendered.value.buses)
         _rendered.value = _rendered.value.copy(buses = drawn)
         _sheet.value = _sheet.value.copy(selectedBusID = vehicleID, selectedBus = drawn.firstOrNull { it.isSelected })
     }
@@ -302,6 +328,7 @@ class LiveBusStore(
             selectedBusID = null
             pinnedSelectionAcrossFilterSwitch = false
             activeRide = null
+            onTheRoads = emptyList()
             drawnRoads = null
             _ride.value = null
             stopWatch = null
@@ -660,9 +687,17 @@ class LiveBusStore(
         return merged
     }
 
-    /** [buses] with the selected one marked. Call with the lock held. */
-    private fun marked(buses: List<DrawnBus>): List<DrawnBus> =
-        buses.map { bus -> (bus.id == selectedBusID).let { if (it == bus.isSelected) bus else bus.copy(isSelected = it) } }
+    /** [buses] with the selected one marked, and what [marks] makes of the rest. Call with the lock held. */
+    private fun marked(buses: List<DrawnBus>): List<DrawnBus> {
+        val marks = marks?.takeIf { activeRide != null }
+        val shown = if (marks?.onlyComing == true) coming(buses, marks.yours, selectedBusID) else buses
+        return shown.map { bus ->
+            val isSelected = bus.id == selectedBusID
+            val isYours = if (marks == null) bus.isYours else bus.id == marks.yours
+            val isDot = marks?.isWholeRoute == true && marks.yours != null && !isYours && !isSelected
+            if (isSelected == bus.isSelected && isYours == bus.isYours && isDot == bus.isDot) bus else bus.copy(isSelected = isSelected, isYours = isYours, isDot = isDot)
+        }
+    }
 
     /**
      * The moment to place buses for at [now]. TfL's times say nothing about where a bus is once
@@ -685,11 +720,13 @@ class LiveBusStore(
         val watch = ride.watch
         val problem = words(ride)
         val snapshot = ride.snapshot
+        // After a few minutes more without an answer they could be anywhere, so they go.
+        val isLost = snapshot != null && (now since snapshot.updatedAt) >= LOST_SECONDS
         val placedAt = placingAt(now, snapshot?.updatedAt)
         val isStale = placedAt < now
         val drawn = mutableListOf<DrawnBus>()
         val approaching = mutableListOf<ApproachingSummary>()
-        if (snapshot != null) {
+        if (snapshot != null && !isLost) {
             val placed = snapshot.lines.map { line -> line to snapshot.buses(line, placedAt) }
             val yoursID = placed.firstOrNull { it.first.line.lineID == watch.lineID }
                 ?.let { (line, buses) -> yours(watch, line.stop?.id, buses) }
@@ -753,6 +790,7 @@ class LiveBusStore(
                 drawnRoads = ride.found
                 _polylines.value = roads
             }
+            onTheRoads = drawn
             val buses = marked(drawn)
             _rendered.value = RenderedState(buses = buses, isGoMode = watch.isGoMode, updatedAt = now)
             if (updateSheet) {
@@ -1024,10 +1062,21 @@ class LiveBusStore(
         /** Beyond this, a stop is worth naming: it isn't the one you'd be standing at. */
         const val SAME_STOP_METRES = 40.0
         const val STARTING_SOON_SECONDS = 600.0
+        /** This long without an answer and the buses go from the map: they could be anywhere. */
+        const val LOST_SECONDS = 5 * 60.0
 
         const val PROBLEM_UNREACHABLE = "Couldn't reach TfL for live buses."
         const val PROBLEM_RATE_LIMITED = "Live buses will show in a moment."
         const val PROBLEM_NO_TIMES = "TfL has no live times for this bus."
+
+        /**
+         * While a route is being planned, the buses that matter: the next few coming to your stop, the
+         * one you're going for, and one you've tapped. Not the ones already past it.
+         */
+        internal fun coming(buses: List<DrawnBus>, yours: String?, selected: String?): List<DrawnBus> {
+            val next = buses.filter { it.dueAtBoarding != null && it.stopsAway != null && !it.waiting }.sortedBy { it.dueAtBoarding }.take(3).map { it.id }.toSet()
+            return buses.filter { it.id in next || it.id == yours || it.id == selected }
+        }
 
         /**
          * Selects up to [MAX_TRACKED_VEHICLES] vehicles to draw on the map:

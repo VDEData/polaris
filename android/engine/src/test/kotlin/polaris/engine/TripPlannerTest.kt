@@ -129,6 +129,35 @@ class TripPlannerTest {
         assertNull(planner.liveState(bus(leaves = 90.0).legs[1], t0))
     }
 
+    // The list of routes
+
+    /** A card's times are its page's, off the same live bus. */
+    @Test fun aCardGoesByTheSameBusAsItsPage() = runTest {
+        val world = World(this).apply { buses = listOf(Triple("LTZ244", "244", 8.0), Triple("LTZ999", "244", 19.0)) }
+        val planner = world.planner
+        assertNull(planner.live(journey, TimeMode.LeaveNow, t0), "nothing live yet: the search's times stand")
+        world.rides.refresh(planner.firstBuses(listOf(journey), t0), null, t0)
+        fun card() = assertNotNull(planner.live(journey, TimeMode.LeaveNow, t0))
+        fun page() = planner.plan(journey, TimeMode.LeaveNow, t0)
+        assertEquals(page().journey.departure to page().journey.arrival, card().departure to card().arrival)
+        assertEquals(22.0, minutes(card().arrival))
+        assertEquals(true, card().legs[1].isRealtime)
+        // Tapped on the page, it's on the card too.
+        planner.take(page().board(ride)!!.departures.last(), ride, journey, TimeMode.LeaveNow)
+        assertEquals(33.0, minutes(card().arrival))
+        assertEquals(page().journey.arrival, card().arrival)
+        assertNull(planner.live(bus(leaves = 90.0), TimeMode.LeaveNow, t0))
+    }
+
+    /** The best route follows every line you could take, the rest their own alone: each new line is two more requests. */
+    @Test fun theListAsksForNoMoreThanItNeeds() = runTest {
+        fun route(line: String, leaves: Double = 10.0) = bus(leaves = leaves).let { journey ->
+            journey.copy(legs = journey.legs.map { if (it.mode == LegMode.bus) it.copy(line = line).withAlternatives(listOf(MultiBusFixture.also380)) else it })
+        }
+        val watches = World(this).planner.firstBuses(listOf(route("244"), route("53"), route("244"), route("99", leaves = 80.0)), t0)
+        assertEquals(listOf(listOf("244", "380"), listOf("53")), watches.map { watch -> watch.allLines.map { it.lineID } })
+    }
+
     // One answer for the page
 
     @Test fun theLiveBusYouCanReachIsThePages() = runTest {
