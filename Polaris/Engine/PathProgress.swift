@@ -967,14 +967,17 @@ struct TripTimeline: Equatable, Sendable {
             // The walk on to its stop, where it's another one.
             let walkOn = further(planned)
             let shift = at.timeIntervalSince(plannedAt)
+            // On the walk to it now, and that could be a run.
+            let there = index == current + 1 ? min(at, arrive ?? at) : at
+            let run = index == current + 1 ? arrive.map { PlannedTrip.run($0.timeIntervalSince(now)) } ?? 0 : 0
             // As tight as the plan had it is fine; running early, it can go before you're there.
             let leaves = min(from, leg.departure).addingTimeInterval(walkOn - 30)
             if unlisted {
                 step = soonest(from) ?? (asPlanned.departure >= leaves ? unsure() : beyond(from))
             } else if abs(shift) < onPlan, !plannedCancelled, asPlanned.departure >= leaves {
                 step = asPlanned
-            } else if insisted, !plannedCancelled, asPlanned.departure >= at.addingTimeInterval(walkOn - PlannedTrip.hurry) {
-                // The one you chose, even if you'd have to hurry.
+            } else if insisted, !plannedCancelled, asPlanned.departure >= there.addingTimeInterval(walkOn - run - PlannedTrip.hurry) {
+                // The one you chose, even if you'd have to hurry for it.
                 step = asPlanned
             } else if shift < 0 {
                 // Early: whatever you can now make that gets there first (never falling back to a cancelled train).

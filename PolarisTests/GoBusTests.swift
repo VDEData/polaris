@@ -44,20 +44,24 @@ struct GoBusTests {
 
     // MARK: The buses on the map
 
-    /// On the way to the stop only the buses you could be there for; at it every one still to come;
-    /// on the bus the map is left as it is.
+    /// On the way to the stop only the buses you could be there for, a run included; at it every one
+    /// still to come; on the bus only yours.
     @Test func theMapShowsOnlyBusesYouCouldCatch() throws {
         let board = Self.board([Self.bus("tfl-X", at: 400), Self.bus("tfl-Y", at: 960)], planned: "tfl-X")
         let (walking, _) = Self.drive(from: 0, at: T.a, board)
         #expect(walking.trip.legIndex == 0)
-        let from = try #require(walking.trip.busesFrom)
-        #expect(from > Self.after(60) && from <= Self.after(300), "\(from)")
+        let reach = try #require(walking.trip.busReach)
+        let onFoot = try #require(walking.trip.ready(for: walking.trip.journey.legs[1]))
+        #expect(reach.canCatch(due: onFoot.addingTimeInterval(-90)) && reach.needsRun(due: onFoot.addingTimeInterval(-90)), "at a run")
+        #expect(!reach.canCatch(due: Self.after(60)), "nobody covers it in a minute")
+        #expect(!reach.needsRun(due: onFoot.addingTimeInterval(60)))
         let (there, journey) = Self.drive(board)
-        #expect(there.trip.isWaiting)
-        #expect(try #require(there.trip.busesFrom) <= Self.after(240))
+        #expect(there.trip.isWaiting && !there.trip.isOnBus)
+        let waiting = try #require(there.trip.busReach)
+        #expect(waiting.canCatch(due: Self.after(240)) && !waiting.needsRun(due: Self.after(240)), "nothing to run for at the stop")
         there.trip.take(.boarded(journey.legs[1]))
         Self.tick(there, 410, at: T.b)
-        #expect(there.trip.busesFrom == nil)
+        #expect(there.trip.busReach == nil && there.trip.isOnBus)
     }
 
     // MARK: A late bus

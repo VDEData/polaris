@@ -476,6 +476,14 @@ final class LiveTrip {
         return min(planned, now.addingTimeInterval(timedWith.walkLeft ?? leg.duration))
     }
 
+    /// How much sooner than `ready` a run would have you at the stop you're walking to. Less when
+    /// you're going at more than a walk already.
+    func run(to ride: Leg) -> TimeInterval {
+        guard let index = journey.legs.firstIndex(where: { $0.id == ride.id }), index == legIndex + 1, !leg.mode.isTransit else { return 0 }
+        guard let left = timedWith.walkLeft, let remaining = walkProgress?.remaining else { return PlannedTrip.run(leg.duration) }
+        return min(max(0, left - remaining / (2 * Connection.walkingSpeed)), PlannedTrip.longestRun)
+    }
+
     /// What `differences(for:)` was worked out from.
     private struct Compared: Equatable {
         var timeline: TripTimeline
@@ -496,10 +504,8 @@ final class LiveTrip {
         let boards = journey.legs.map { $0.mode.isTransit ? rawBoard(for: $0) : nil }
         let from = Compared(timeline: timeline, boards: boards, leg: legIndex, minute: JourneyRanker.minute(now))
         if let known = compared[ride.id], known.from == from { return known.differences }
-        let ready = ready(for: ride) ?? now
-        let open = boards[index]?.departures.filter {
-            !$0.isCancelled && $0.id != yours && $0.expected >= ready.addingTimeInterval($0.extraWalk(from: ride) - PlannedTrip.hurry)
-        } ?? []
+        let ready = ready(for: ride) ?? now, run = run(to: ride)
+        let open = boards[index]?.departures.filter { !$0.isCancelled && $0.id != yours && !$0.isTooSoon(for: ride, ready: ready, run: run) } ?? []
         let differences: [String: TimeInterval] = open.prefix(24).reduce(into: [:]) { found, departure in
             let other = timed(liveArrival: timedWith.liveArrival, walkLeft: timedWith.walkLeft, insisting: ride.id) { leg in
                 guard let at = journey.legs.firstIndex(where: { $0.id == leg.id }) else { return nil }
@@ -567,11 +573,14 @@ final class LiveTrip {
         return BusWatch(leg: ride, extraLines: extras)
     }
 
-    /// When the soonest bus you could catch is due, while you're on the way to one; nil once you're on it.
-    var busesFrom: Date? {
-        guard !(leg.mode == .bus && boarded), let ride = leg.mode == .bus ? leg : nextRide, ride.mode == .bus else { return nil }
-        return ready(for: ride).map(BusRenderState.from(ready:))
+    /// Which buses you could still catch, while you're on the way to one; nil once you're on it.
+    var busReach: BusReach? {
+        guard !isOnBus, let ride = leg.mode == .bus ? leg : nextRide, ride.mode == .bus else { return nil }
+        return ready(for: ride).map { BusReach(ready: $0, run: run(to: ride), now: now) }
     }
+
+    /// Aboard a bus: the others on its road are no use to you now.
+    var isOnBus: Bool { leg.mode == .bus && boarded }
 
     /// Active road path for the current transit leg: uses the matched live bus's own stop-to-stop
     /// TfL geometry when riding an alternative bus line, else the planned leg's path.

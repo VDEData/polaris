@@ -195,72 +195,7 @@ struct TripPlannerTests {
         #expect(planner.liveState(Plan.bus(leaves: 90).legs[1], at: clock.now) == nil)
     }
 
-    // MARK: The map
-
-    @Test func theMapShowsTheNextFewComingYoursAndTheOneYouTapped() {
-        func bus(_ id: String, due: Double?, waiting: Bool = false) -> BusRenderState.Bus {
-            BusRenderState.Bus(id: id, lineID: "244", lineName: "244", coordinate: Plan.stop, destination: "", dueAtStop: due.map(Plan.at), waiting: waiting)
-        }
-        let all = [bus("a", due: 1), bus("b", due: 4, waiting: true), bus("c", due: 6), bus("d", due: 9), bus("e", due: 15), bus("f", due: 22), bus("past", due: nil)]
-        #expect(BusRenderState.coming(all, yours: "e", selected: nil).map(\.id) == ["a", "c", "d", "e"])
-        #expect(BusRenderState.coming(all, yours: nil, selected: "past").map(\.id) == ["a", "c", "d", "past"])
-    }
-
-    /// Half an hour from the stop, the bus a minute away from it is nobody's.
-    @Test func aBusYouCantBeThereForIsNotOnTheMap() {
-        func bus(_ id: String, due: Double?) -> BusRenderState.Bus {
-            BusRenderState.Bus(id: id, lineID: "244", lineName: "244", coordinate: Plan.stop, destination: "", dueAtStop: due.map { Plan.at($0) }, waiting: false)
-        }
-        let all = [bus("a", due: 1), bus("b", due: 9), bus("c", due: 26), bus("d", due: 28), bus("past", due: nil)]
-        let from = BusRenderState.from(ready: Plan.at(27))
-        #expect(from == Plan.at(26), "a minute late is a run")
-        #expect(BusRenderState.coming(all, yours: nil, selected: nil, from: from).map(\.id) == ["c", "d"])
-        #expect(BusRenderState.coming(all, yours: "b", selected: "a", from: from).map(\.id) == ["a", "b", "c", "d"])
-        #expect(BusRenderState.catchable(all, yours: nil, selected: nil, from: from).map(\.id) == ["c", "d", "past"])
-        #expect(BusRenderState.catchable(all, yours: "a", selected: nil, from: from).map(\.id) == ["a", "c", "d", "past"])
-        #expect(BusRenderState.catchable(all, yours: nil, selected: nil, from: nil).count == 5, "on the bus, all of them as before")
-    }
-
-    /// The bus behind yours doesn't sit on the minutes under yours; one a little way off still shows.
-    @Test func aDotNeverCoversWhenYoursIsDue() {
-        let yours = Coordinate(latitude: 51.53, longitude: -0.12), scale = 0.0001
-        func under(down: Double, across: Double = 0) -> Bool {
-            BusRenderState.isUnder(yours, Coordinate(latitude: 51.53 - down * scale, longitude: -0.12 + across * scale), degreesPerPoint: scale)
-        }
-        #expect(under(down: 20) && under(down: 20, across: 30) && under(down: -10))
-        #expect(!under(down: 60) && !under(down: -30) && !under(down: 10, across: 70))
-        #expect(!BusRenderState.isUnder(yours, yours, degreesPerPoint: 0))
-    }
-
-    /// Coming down to the stop from the north, its minutes go over it: the stop and you are under it.
-    @Test func minutesGoOverABusThatIsJustAboveItsStop() {
-        let stop = Coordinate(latitude: 51.53, longitude: -0.12), scale = 0.0001
-        func isOver(up: Double, across: Double = 0) -> Bool {
-            BusRenderState.isMinutesPlace(of: Coordinate(latitude: 51.53 + up * scale, longitude: -0.12 + across * scale), stop, degreesPerPoint: scale)
-        }
-        #expect(isOver(up: 25) && isOver(up: 0) && isOver(up: 25, across: 20))
-        #expect(!isOver(up: 60) && !isOver(up: -20) && !isOver(up: 25, across: 80))
-        #expect(!BusRenderState.isMinutesPlace(of: stop, stop, degreesPerPoint: 0))
-    }
-
-    @Test func onlyYoursSaysWhenItsDueAndNoneIsDrawnOverAnother() {
-        let scale = 0.0001
-        func bus(_ id: String, across: Double, due: Double) -> BusRenderState.Bus {
-            BusRenderState.Bus(id: id, lineID: "244", lineName: "244", coordinate: Coordinate(latitude: 51.53, longitude: -0.12 + across * scale / cos(51.53 * .pi / 180)),
-                               destination: "", dueAtStop: Plan.at(due), waiting: false)
-        }
-        let all = [bus("yours", across: 0, due: 3), bus("under", across: 10, due: 4), bus("next", across: 120, due: 6), bus("beside", across: 160, due: 7),
-                   bus("far", across: 400, due: 9)]
-        func marks(yours: String?, selected: String? = nil, whole: Bool = false, at degrees: Double = scale) -> [String: BusRenderState.Mark] {
-            BusRenderState.marks(all, yours: yours, selected: selected, isWholeRoute: whole, degreesPerPoint: degrees)
-        }
-        #expect(marks(yours: "yours") == ["yours": .due, "next": .line, "beside": .dot, "far": .line])
-        #expect(marks(yours: "yours", selected: "far")["far"] == .due, "one you tapped says too")
-        #expect(marks(yours: "yours", whole: true) == ["yours": .due, "next": .dot, "beside": .dot, "far": .dot])
-        // None is yours: the soonest say when, as far as there's room.
-        #expect(marks(yours: nil) == ["yours": .due, "under": .dot, "next": .due, "beside": .dot, "far": .due])
-        #expect(marks(yours: "yours", at: 0).count == 5, "the map's scale isn't known yet")
-    }
+    // MARK: The boards
 
     @Test func aBoardThatDidntComeIsAskedForAgainByItself() async throws {
         let clock = Clock()

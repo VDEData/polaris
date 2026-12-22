@@ -182,9 +182,10 @@ struct LiveGuide: View {
                 } else {
                     nil
                 }
-                LiveBusSummary(watch: watch, walkMinutes: walkMins) {
+                let reach = trip.busReach
+                LiveBusSummary(watch: watch, reach: reach, walkMinutes: walkMins) {
                     let stopCoord = watch.from
-                    let approaching = buses.approaching
+                    let approaching = buses.approaching.filter { reach?.canCatch(due: $0.due, extraWalk: $0.extraWalk(from: watch)) ?? true }
                     if let first = approaching.first {
                         let nearby = approaching.prefix(2).filter { $0.bus.coordinate.distance(to: stopCoord) <= 2_500 }
                         let targets = nearby.isEmpty ? [first.bus.coordinate] : nearby.map(\.bus.coordinate)

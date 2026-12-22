@@ -5,8 +5,9 @@ import SwiftUI
 struct DeparturePicker: View {
     let board: DepartureBoard?
     let ride: Leg
-    /// When you can be at the stop at the soonest.
+    /// When you can be at the stop at the soonest, and how much sooner than that at a run.
     var ready: Date
+    var run: TimeInterval = 0
     var now: Date
     /// What each would do to when you get there.
     var differences: [String: TimeInterval]?
@@ -48,7 +49,7 @@ struct DeparturePicker: View {
     // MARK: One control
 
     private var control: some View {
-        let shown = DepartureChoices.make(board, for: ride, ready: ready, now: now, differences: differences, room: Self.room(width: width, segment: segment, more: more))
+        let shown = DepartureChoices.make(board, for: ride, ready: ready, run: run, now: now, differences: differences, room: Self.room(width: width, segment: segment, more: more))
         let mixed = isShared || shown.choices.contains { $0.line != nil }
         return HStack(spacing: 0) {
             ForEach(shown.choices) { choice in
@@ -105,10 +106,11 @@ struct DeparturePicker: View {
                             LiveDot().imageScale(.small).fixedSize().offset(x: liveOffset, y: -2)
                         }
                     }
-                Text(choice.caption)
-                    .font(.caption2.weight(choice.isYours ? .semibold : .medium))
-                    .monospacedDigit()
-                    .foregroundStyle(words(choice))
+                Group {
+                    if choice.needsRun, !choice.isOff { RunLabel(text: choice.caption) } else { Text(choice.caption).foregroundStyle(words(choice)) }
+                }
+                .font(.caption2.weight(choice.isYours ? .semibold : .medium))
+                .monospacedDigit()
             }
             .lineLimit(1)
             .minimumScaleFactor(0.8)
@@ -140,7 +142,7 @@ struct DeparturePicker: View {
 
     /// Side by side they would be cut off: one under another, yours ticked.
     private var rows: some View {
-        let shown = DepartureChoices.make(board, for: ride, ready: ready, now: now, differences: differences, room: 4)
+        let shown = DepartureChoices.make(board, for: ride, ready: ready, run: run, now: now, differences: differences, room: 4)
         let mixed = isShared || shown.choices.contains { $0.line != nil }
         return VStack(alignment: .leading, spacing: 0) {
             ForEach(shown.choices) { choice in
@@ -155,7 +157,8 @@ struct DeparturePicker: View {
                                     .foregroundStyle(choice.isOff || choice.departure.isLate && !choice.isTooSoon ? Theme.warning : choice.isTooSoon ? Self.faint : Theme.ink)
                                 if choice.departure.isRealtime, !choice.isOff, !choice.isTooSoon { LiveDot() }
                             }
-                            Text([mixed ? choice.line ?? LinePill.shortName(ride.line ?? "") : nil, choice.caption].compactMap { $0 }.joined(separator: ", "))
+                            Text([mixed ? choice.line ?? LinePill.shortName(ride.line ?? "") : nil, choice.caption, choice.needsRun && !choice.isOff ? "if you run" : nil]
+                                .compactMap { $0 }.joined(separator: ", "))
                                 .font(.subheadline)
                                 .foregroundStyle(Self.quiet)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -189,6 +192,18 @@ struct DeparturePicker: View {
             }
             .buttonStyle(.plain)
         }
+    }
+}
+
+/// What a departure you'd have to run for means, with the figure its bus has on the map.
+struct RunLabel: View {
+    var text: String
+    var body: some View {
+        HStack(spacing: 2) {
+            Image(systemName: "figure.run").imageScale(.small).accessibilityHidden(true)
+            Text(text)
+        }
+        .foregroundStyle(Theme.warning)
     }
 }
 

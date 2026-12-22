@@ -549,7 +549,7 @@ struct ResultsSheet: View {
             let plan = planner.plan(card.planned, leaving: listed.time, at: now, comparing: true)
             VStack(spacing: 0) {
                 if let board = plan.board(ride), !board.departures.isEmpty {
-                    DeparturePicker(board: board, ride: ride, ready: plan.ready[ride.id] ?? now, now: now,
+                    DeparturePicker(board: board, ride: ride, ready: plan.ready[ride.id] ?? now, run: plan.runs[ride.id] ?? 0, now: now,
                                     differences: plan.differences[ride.id],
                                     isShared: !(ride.alternativeLines ?? []).isEmpty) { departure in
                         planner.take(departure, for: ride, of: card.planned, leaving: listed.time)

@@ -10,8 +10,10 @@ struct DepartureChoices: Equatable, Sendable {
         var caption: String
         /// The caption is the time until it leaves, where nothing says what it would do to the trip.
         var isWait = false
-        /// You can't be at the stop by then.
+        /// You can't be at the stop by then, even at a run.
         var isTooSoon = false
+        /// Walking wouldn't get you there in time for it; running would.
+        var needsRun = false
         /// Its line, where it isn't the ride's.
         var line: String?
 
@@ -28,10 +30,11 @@ struct DepartureChoices: Equatable, Sendable {
 
     /// - Parameters:
     ///   - ready: when you can be at the stop at the soonest.
+    ///   - run: how much sooner than that a run would have you there.
     ///   - differences: what each would do to when you get there, where the route has worked it out;
     ///     one it leaves out is past what the later rides' departures cover.
     ///   - room: how many fit.
-    static func make(_ board: DepartureBoard?, for ride: Leg, ready: Date, now: Date, differences: [String: TimeInterval]? = nil,
+    static func make(_ board: DepartureBoard?, for ride: Leg, ready: Date, run: TimeInterval = 0, now: Date, differences: [String: TimeInterval]? = nil,
                      room: Int) -> DepartureChoices {
         guard let board else { return DepartureChoices() }
         // Gone ones are no choice; yours stays until the route moves on from it.
@@ -49,14 +52,14 @@ struct DepartureChoices: Equatable, Sendable {
         start = max(0, min(start, open.count - room))
         let shown = open[start..<min(open.count, start + room)]
         return DepartureChoices(choices: shown.map { departure in
-            choice(departure, on: board, for: ride, ready: ready, now: now, difference: differences?[departure.id], isWholeRoute: differences != nil)
+            choice(departure, on: board, for: ride, ready: ready, run: run, now: now, difference: differences?[departure.id], isWholeRoute: differences != nil)
         }, more: open.count - shown.count)
     }
 
-    private static func choice(_ departure: Departure, on board: DepartureBoard, for ride: Leg, ready: Date, now: Date,
+    private static func choice(_ departure: Departure, on board: DepartureBoard, for ride: Leg, ready: Date, run: TimeInterval, now: Date,
                                difference: TimeInterval?, isWholeRoute: Bool) -> Choice {
         let yours = departure.id == board.plannedID
-        let tooSoon = !yours && departure.isTooSoon(for: ride, ready: ready)
+        let tooSoon = !yours && departure.isTooSoon(for: ride, ready: ready, run: run)
         let isWait = yours || (isWholeRoute && difference == nil)
         let caption: String = if departure.notRunning != nil {
             "not running"
@@ -73,7 +76,8 @@ struct DepartureChoices: Equatable, Sendable {
             change(difference ?? board.shownDifference(departure) ?? departure.expected.timeIntervalSince(ride.departure))
         }
         let line = ride.line.flatMap { Journey.normalise($0) == Journey.normalise(departure.line) ? nil : LinePill.shortName(departure.line) }
-        return Choice(departure: departure, isYours: yours, caption: caption, isWait: isWait, isTooSoon: tooSoon, line: line)
+        return Choice(departure: departure, isYours: yours, caption: caption, isWait: isWait, isTooSoon: tooSoon,
+                      needsRun: !tooSoon && departure.needsRun(for: ride, ready: ready, now: now), line: line)
     }
 
     /// "in 6 min", "now". Past an hour the time above says enough.
@@ -105,6 +109,7 @@ struct DepartureChoices: Equatable, Sendable {
         } else {
             parts.append(spokenChange(choice.caption))
         }
+        if choice.needsRun, !choice.isOff { parts.append("if you run") }
         if choice.departure.isRealtime, !choice.isOff { parts.append("live") }
         return parts.joined(separator: ", ")
     }
@@ -145,13 +150,13 @@ enum RideStatus: Equatable, Sendable {
             return .warning(service.map { "\(went) This is the \($0.expected.clock)." } ?? went)
         }
         guard let service else { return nil }
-        // Leaving before you can walk there: worth hurrying for, or not.
-        let tight = service.expected < ready
+        // Leaving before you can walk there: worth hurrying for, or a run. At the stop already it's neither.
+        let short = ready > now.addingTimeInterval(Departure.atStop) ? ready.timeIntervalSince(service.expected) : 0
         if let bus {
             let place = LiveBusSummary.stopsAway(bus)
-            return .live(tight ? "Tight: hurry for this one. \(place)" : place)
+            return .live(short > PlannedTrip.hurry ? "Run for this one. \(place)" : short > 0 ? "Tight: hurry for this one. \(place)" : place)
         }
-        if tight { return .warning("Tight: you'd have to hurry") }
+        if short > 0 { return .warning(short > PlannedTrip.hurry ? "You'd have to run for this one" : "Tight: you'd have to hurry") }
         if service.isLate { return .late("\(Int((service.delay / 60).rounded())) min late") }
         switch state {
         case .loading: return .looking
@@ -166,8 +171,17 @@ enum RideStatus: Equatable, Sendable {
 }
 
 extension Departure {
-    /// It leaves before you could be at its stop, even hurrying.
-    func isTooSoon(for ride: Leg, ready: Date) -> Bool {
-        expected < ready.addingTimeInterval(extraWalk(from: ride) - PlannedTrip.hurry)
+    /// It leaves before you could be at its stop, even running there.
+    func isTooSoon(for ride: Leg, ready: Date, run: TimeInterval = 0) -> Bool {
+        expected < ready.addingTimeInterval(extraWalk(from: ride) - run - PlannedTrip.hurry)
     }
+
+    /// Walking, you'd be there after it has left.
+    func needsRun(for ride: Leg, ready: Date, now: Date) -> Bool {
+        let there = ready.addingTimeInterval(extraWalk(from: ride))
+        return there > now.addingTimeInterval(Self.atStop) && expected < there
+    }
+
+    /// This near to being at a stop, you're there: there's nothing to run for.
+    static let atStop: TimeInterval = 30
 }

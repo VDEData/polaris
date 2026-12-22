@@ -613,11 +613,17 @@ extension LiveTrip {
         }
     }
 
-    /// "You could make the 13:38: 4 min sooner at Bank."
+    /// "You could make the 13:38: 4 min sooner at Bank.", or, where walking wouldn't, "Run and you
+    /// could make the 13:38: 4 min sooner at Bank."
     private func earlierAdvice(ride: Leg) -> String? {
-        guard let board, let connection, let earlier = board.earlierThanPlanned(after: now),
-              earlier.expected > connection.ready, let gain = board.arrivalDifference(earlier), gain < -30 else { return nil }
-        return "You could make the \(earlier.expected.clock)\(otherLine(earlier).map { " \($0)" } ?? ""): \(Int((-gain / 60).rounded())) min sooner at \(StopName.short(ride.toName))."
+        guard let board, let connection else { return nil }
+        func gain(_ departure: Departure) -> TimeInterval? { board.arrivalDifference(departure).flatMap { $0 < -30 ? $0 : nil } }
+        func words(_ earlier: Departure, _ gain: TimeInterval) -> String {
+            "ou could make the \(earlier.expected.clock)\(otherLine(earlier).map { " \($0)" } ?? ""): \(Int((-gain / 60).rounded())) min sooner at \(StopName.short(ride.toName))."
+        }
+        if let earlier = board.earlierThanPlanned(after: connection.ready), let gain = gain(earlier) { return "Y" + words(earlier, gain) }
+        guard let earlier = board.earlierThanPlanned(after: connection.ready.addingTimeInterval(-run(to: ride))), let gain = gain(earlier) else { return nil }
+        return "Run and y" + words(earlier, gain)
     }
 
     /// A departure's line, where it isn't the one you're heading for: its time needs its own number.

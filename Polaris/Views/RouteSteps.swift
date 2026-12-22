@@ -85,11 +85,13 @@ struct RouteSteps: View {
             step.board = trip.board(for: leg)
             step.platform = trip.platform(for: leg) ?? leg.platform
             step.ready = trip.ready(for: leg) ?? now
+            step.run = trip.run(to: leg)
             step.differences = trip.differences(for: leg)
             step.isAboard = trip.legIndex == index && !trip.isWaiting && !trip.missedRide
         } else if let plan {
             step.board = plan.board(leg)
             step.ready = plan.ready[leg.id] ?? now
+            step.run = plan.runs[leg.id] ?? 0
             step.differences = plan.differences[leg.id]
             step.lost = planner.lost[leg.id]
         }
@@ -202,6 +204,8 @@ private struct RouteStep: View {
         /// When you can be at the ride's stop at the soonest, and at the one yours leaves from.
         var ready = Date.distantPast
         var standBy = Date.distantPast
+        /// How much sooner than `ready` a run would have you there.
+        var run: TimeInterval = 0
         /// What each other departure would do to when you get there.
         var differences: [String: TimeInterval]?
         var platform: String?
@@ -430,7 +434,7 @@ private struct RouteStep: View {
     /// Earlier and later ones, and a line about yours.
     @ViewBuilder private var times: some View {
         if let board = step.board, !board.departures.isEmpty {
-            DeparturePicker(board: board, ride: leg, ready: step.ready, now: now, differences: step.differences,
+            DeparturePicker(board: board, ride: leg, ready: step.ready, run: step.run, now: now, differences: step.differences,
                             isShared: lines.count > 1, onPick: onPick, onAll: onAll)
         } else {
             switch departures.board(leg) {

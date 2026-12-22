@@ -9,9 +9,9 @@ struct BusMarker: View {
     var isYours: Bool
     var isSelected: Bool
     /// How much it says: when it's due, its line, or a dot in the line's colour.
-    var mark = BusRenderState.Mark.due
-    /// Its minutes over it rather than under it: the stop, and you, are where they'd go.
-    var minutesAbove = false
+    var mark = BusRenderState.Mark.due(isAbove: false)
+    /// Walking, you'd be at the stop after it.
+    var needsRun = false
     /// Limits continuous pulse animations to stop browsing (or the rider's/selected bus) so Go
     /// mode and long bus lines don't animate 20–40 markers simultaneously.
     var allowAmbientPulse: Bool = false
@@ -26,13 +26,15 @@ struct BusMarker: View {
         !bus.waiting && !reduceMotion && (isYours || isSelected || allowAmbientPulse)
     }
 
-    private var badgeWidth: CGFloat {
-        // Scales cleanly with line number length ("9", "380", "SL11").
-        let chars = bus.lineName.count
-        return chars <= 2 ? 42 : chars == 3 ? 48 : 54
-    }
+    // Scales cleanly with line number length ("9", "380", "SL11").
+    private var badgeWidth: CGFloat { BusTag.width(bus.lineName) }
+    private let badgeHeight = BusTag.height
 
-    private let badgeHeight: CGFloat = 24
+    /// Its minutes, and whether they go over it: the stop, and you, are where they'd hang.
+    private var minutes: (text: String, isAbove: Bool)? {
+        guard let label, case .due(let isAbove) = mark else { return nil }
+        return (label, isAbove)
+    }
 
     var body: some View {
         let fill = Theme.line(bus.color)
@@ -74,7 +76,8 @@ struct BusMarker: View {
                                 .offset(x: sin(rad) * rx, y: -cos(rad) * ry)
                         }
                         HStack(spacing: 3) {
-                            Image(systemName: "bus.fill")
+                            // The bus you'd run for, in the one place the eye already is.
+                            Image(systemName: needsRun ? "figure.run" : "bus.fill")
                                 .font(.system(size: 10, weight: .bold))
                             if !bus.lineName.isEmpty {
                                 Text(bus.lineName)
@@ -103,14 +106,14 @@ struct BusMarker: View {
                             .padding(.horizontal, 6)
                             .padding(.vertical, 1.5)
                             .hidden()
-                        if let label, mark == .due {
-                            Text(label)
+                        if let minutes {
+                            Text(minutes.text)
                                 .font(.caption2.weight(.bold))
                                 .monospacedDigit()
                                 .lineLimit(1)
                                 .fixedSize()
                                 .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-                                .foregroundStyle(Theme.ink)
+                                .foregroundStyle(needsRun ? Theme.warning : Theme.ink)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 1.5)
                                 .background(Theme.surface, in: .capsule)
@@ -119,7 +122,7 @@ struct BusMarker: View {
                         }
                     }
                     // Moved, not laid out again, so the bus itself stays put on the road.
-                    .offset(y: minutesAbove ? -(badgeHeight + 36) : -5)
+                    .offset(y: minutes?.isAbove == true ? -(badgeHeight + 36) : -5)
                 }
                 .fixedSize()
                 .contentShape(.rect)
@@ -150,6 +153,7 @@ struct BusMarker: View {
         var parts = [isYours ? "Your \(bus.lineName) bus" : "Bus \(bus.lineName)"]
         if !bus.destination.isEmpty { parts.append("to \(bus.destination)") }
         if let label { parts.append(label == "Due" ? "due now" : "in \(label)") }
+        if needsRun { parts.append("if you run") }
         return parts.joined(separator: ", ")
     }
 }
@@ -182,39 +186,48 @@ struct LiveBusMarkersLayer: MapContent {
     var render: BusRenderState
     var yours: String?
     var selected: String?
-    /// When the soonest you could catch is due, on the way to a bus.
-    var from: Date?
-    var allowAmbientPulse: Bool = false
-    /// Planning a route: only the buses still coming to its stop.
-    var onlyComing = false
-    /// A route's map, where a street can have a bus a minute: each says no more than there's room for
-    /// (`BusRenderState.marks`). A stop's own map says when each is due.
+    /// A route's map: the buses you could catch for it, each saying what there's room for
+    /// (`BusRenderState.marks`). A stop's own map has every bus, saying when it's due.
     var isRoute = false
-    /// The whole route is in view.
-    var isWholeRoute = false
-    /// The map's scale, north to south.
-    var degreesPerPoint = 0.0
+    /// Which of them you could catch, on the way to one.
+    var reach: BusReach?
+    /// On one already.
+    var isAboard = false
+    var allowAmbientPulse: Bool = false
+    /// Where on the screen a place is.
+    var place: (Coordinate) -> CGPoint? = { _ in nil }
+    /// The part of the map that shows, and what sits over it.
+    var view: CGRect?
+    var covered: [CGRect] = []
     /// The stop you're waiting for them at.
     var stop: Coordinate?
     var scene: MapScene
     var onSelectBus: (BusRenderState.Bus) -> Void
 
+    private var shown: [(bus: BusRenderState.Bus, mark: BusRenderState.Mark)] {
+        guard isRoute else { return render.buses.map { ($0, .due(isAbove: false)) } }
+        // Where they last were, with no word since: which you could catch isn't known.
+        let buses = isAboard || render.isStale ? BusRenderState.aboard(render.buses, yours: yours, selected: selected)
+            : BusRenderState.catchable(render.buses, yours: yours, selected: selected, reach: reach)
+        let points = buses.reduce(into: [String: CGPoint]()) { $0[$1.id] = place($1.coordinate) }
+        let marks = BusRenderState.marks(buses, at: points, yours: yours, selected: selected, in: view, covered: covered,
+                                         stop: isAboard ? nil : stop.flatMap(place), saysDue: !isAboard)
+        return buses.compactMap { bus in marks[bus.id].map { (bus, $0) } }
+    }
+
     var body: some MapContent {
-        let coming = onlyComing ? BusRenderState.coming(render.buses, yours: yours, selected: selected, from: from)
-            : BusRenderState.catchable(render.buses, yours: yours, selected: selected, from: from)
-        let marks = isRoute ? BusRenderState.marks(coming, yours: yours, selected: selected, isWholeRoute: isWholeRoute, degreesPerPoint: degreesPerPoint) : nil
-        let buses = marks.map { marks in coming.filter { marks[$0.id] != nil } } ?? coming
-        let pulseBuses = allowAmbientPulse && !render.isStale && buses.count <= 6
-        ForEach(buses) { bus in
+        let shown = shown
+        let pulses = allowAmbientPulse && !render.isStale && shown.count <= 6
+        ForEach(shown, id: \.bus.id) { bus, mark in
             Annotation("", coordinate: bus.coordinate.clLocation, anchor: .center) {
                 BusMarker(
                     bus: bus,
-                    label: bus.dueAtStop.map { Self.label(due: $0, now: render.labelNow) },
+                    label: isAboard ? nil : bus.dueAtStop.map { Self.label(due: $0, now: render.labelNow) },
                     isYours: bus.id == yours,
                     isSelected: bus.id == selected,
-                    mark: marks?[bus.id] ?? .due,
-                    minutesAbove: isRoute && stop.map { BusRenderState.isMinutesPlace(of: bus.coordinate, $0, degreesPerPoint: degreesPerPoint) } ?? false,
-                    allowAmbientPulse: pulseBuses,
+                    mark: mark,
+                    needsRun: !isAboard && bus.dueAtStop.map { reach?.needsRun(due: $0, extraWalk: bus.extraWalk) ?? false } ?? false,
+                    allowAmbientPulse: pulses,
                     scene: scene,
                     onTap: { onSelectBus(bus) }
                 )
@@ -238,8 +251,10 @@ struct LiveBusMarkersLayer: MapContent {
 /// multiple acceptable bus lines serve this leg, names each bus ("380 in 3 min · then 244 in 6 min").
 struct LiveBusSummary: View {
     var watch: BusWatch
-    /// Remaining walking minutes to the stop while on the approach walk, so tight earlier buses
-    /// (e.g. 380 in 3 min for a 5 min walk) clearly say they need a run.
+    /// Which of them you could still catch, as on the map: one that will have gone before you could
+    /// run there isn't the next bus, and one you'd run for says so.
+    var reach: BusReach? = nil
+    /// The walk still to do, for those.
     var walkMinutes: Int? = nil
     var onTap: (() -> Void)? = nil
 
@@ -247,7 +262,7 @@ struct LiveBusSummary: View {
 
     var body: some View {
         if let current = store.watch, current.samePrimary(as: watch) {
-            let approaching = store.approaching
+            let approaching = store.approaching.filter { reach?.canCatch(due: $0.due, extraWalk: $0.extraWalk(from: current)) ?? true }
             let multi = current.isMultiLine || Set(approaching.map(\.lineID).filter { !$0.isEmpty }).count > 1
             Group {
                 if let onTap, !approaching.isEmpty {
@@ -269,7 +284,7 @@ struct LiveBusSummary: View {
                 HStack(spacing: 8) {
                     Label {
                         VStack(alignment: .leading, spacing: 2) {
-                            let tight = walkMinutes.map { max(0, Int(first.due.timeIntervalSince(store.now) / 60)) < $0 } ?? false
+                            let needsRun = reach?.needsRun(due: first.due, extraWalk: first.extraWalk(from: current)) ?? false
                             if isMulti, !first.lineName.isEmpty {
                                 FlowLayout(spacing: 6) {
                                     AltLinePill(line: first.lineName,
@@ -278,20 +293,12 @@ struct LiveBusSummary: View {
                                                 compact: true)
                                     Text(Self.when(first, now: store.now).prefix(1).uppercased() + Self.when(first, now: store.now).dropFirst())
                                         .font(.subheadline.weight(.semibold))
-                                    if tight, let walkMinutes {
-                                        Text("Tight · \(walkMinutes) min walk")
-                                            .font(.caption.weight(.semibold))
-                                            .foregroundStyle(Theme.warning)
-                                    }
+                                    if needsRun { run }
                                 }
                             } else {
                                 FlowLayout(spacing: 6) {
                                     Text("Next bus \(Self.when(first, now: store.now))").font(.subheadline.weight(.semibold))
-                                    if tight, let walkMinutes {
-                                        Text("Tight · \(walkMinutes) min walk")
-                                            .font(.caption.weight(.semibold))
-                                            .foregroundStyle(Theme.warning)
-                                    }
+                                    if needsRun { run }
                                 }
                             }
                             Text(detail(first, later: approaching.dropFirst().prefix(3).map { $0 }, current: current, isMulti: isMulti))
@@ -313,7 +320,7 @@ struct LiveBusSummary: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } else if store.updatedAt != nil {
-                Label("No buses on the way to this stop right now", systemImage: "bus")
+                Label(store.approaching.isEmpty ? "No buses on the way to this stop right now" : "The buses coming now go before you'd be there", systemImage: "bus")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } else {
@@ -328,6 +335,10 @@ struct LiveBusSummary: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(12)
         .surface()
+    }
+
+    private var run: some View {
+        RunLabel(text: walkMinutes.map { "Run, \($0) min walk" } ?? "Run").font(.caption.weight(.semibold))
     }
 
     static func when(_ approach: LiveBusStore.Approach, now: Date) -> String {

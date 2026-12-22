@@ -14,6 +14,9 @@ struct PlannedTrip: Equatable, Sendable {
     var lost: [UUID: Lost] = [:]
     /// When you can be at each ride's stop at the soonest.
     var ready: [UUID: Date] = [:]
+    /// How much sooner than that a run would have you there. Not for a change: the ride before has to
+    /// get in first.
+    var runs: [UUID: TimeInterval] = [:]
     /// What each of a ride's other departures would do to when you get there: the whole route's
     /// arrival, so a later bus that still meets the same train costs nothing. By ride, then departure.
     var differences: [UUID: [String: TimeInterval]] = [:]
@@ -63,6 +66,11 @@ struct PlannedTrip: Equatable, Sendable {
     static let boardingMargin: TimeInterval = 60
     /// Late by no more than this and you may still make it.
     static let hurry: TimeInterval = 60
+    /// Nobody runs for a bus for longer than this.
+    static let longestRun: TimeInterval = 5 * 60
+    /// What running a walk saves, at twice a walking pace. Every screen goes by this for what you could
+    /// still catch, so none offers a bus another says is too soon.
+    static func run(_ walk: TimeInterval) -> TimeInterval { min(max(0, walk) / 2, longestRun) }
     /// Another bus has to get you there this much sooner to take the place of the one you've been
     /// told about, so the page doesn't change its mind as TfL's times shift.
     static let worthChanging: TimeInterval = 3 * 60
@@ -107,9 +115,9 @@ struct PlannedTrip: Equatable, Sendable {
                 lost[leg.id] = Lost(pick: pick, reason: reason)
                 continue
             }
-            // Running wouldn't do it: at twice a walking pace it has gone before you're there.
+            // Running wouldn't do it: it has gone before you're there.
             let walk = reach.leadIn + yours.departure.extraWalk(from: ride)
-            if leg.id == ride.id, yours.time < ready.addingTimeInterval(yours.departure.extraWalk(from: ride) - walk / 2 - hurry) {
+            if leg.id == ride.id, yours.time < ready.addingTimeInterval(yours.departure.extraWalk(from: ride) - run(walk) - hurry) {
                 lost[leg.id] = Lost(pick: pick, reason: .tooFar)
                 continue
             }
@@ -175,7 +183,7 @@ struct PlannedTrip: Equatable, Sendable {
         for (index, leg) in plan.legs.enumerated() where comparing && !passed && cancelled == nil && leg.mode.isTransit {
             guard let known = boards[leg.id], let ready = atStop[leg.id] else { continue }
             guard !isGuess else { differences[leg.id] = [:]; continue }
-            let open = known.departures.filter { !$0.isCancelled && $0.id != known.plannedID && $0.expected >= ready.addingTimeInterval($0.extraWalk(from: leg) - hurry) }
+            let open = known.departures.filter { !$0.isCancelled && $0.id != known.plannedID && !$0.isTooSoon(for: leg, ready: ready, run: index == first ? run(reach.leadIn) : 0) }
             differences[leg.id] = open.prefix(24).reduce(into: [:]) { found, departure in
                 var all = asked
                 all[leg.id]?.plannedID = departure.id
@@ -189,7 +197,7 @@ struct PlannedTrip: Equatable, Sendable {
                 found[departure.id] = DepartureBoard.shown(other.arrival, after: timeline.arrival)
             }
         }
-        return PlannedTrip(timeline: timeline, boards: boards, picks: picks, lost: lost, ready: atStop, differences: differences,
+        return PlannedTrip(timeline: timeline, boards: boards, picks: picks, lost: lost, ready: atStop, runs: [ride.id: run(reach.leadIn)], differences: differences,
                            hasPassed: passed, cancelled: cancelled, missed: missed)
     }
 
@@ -291,6 +299,8 @@ extension Departure {
     /// The walk from the stop another one leaves from.
     func extraWalk(from other: Departure) -> TimeInterval { otherStop(from: other.stopCoordinate, platform: other.platform).map(Self.walk) ?? 0 }
     private static func walk(_ metres: Double) -> TimeInterval { metres * 1.3 / Connection.walkingSpeed }
+    /// The same where all that's known is how far off a stop is: one stop, by two sources, can be 60 m from itself.
+    static func extraWalk(_ metres: Double) -> TimeInterval { metres > 60 ? walk(metres) : 0 }
 }
 
 extension Journey {
