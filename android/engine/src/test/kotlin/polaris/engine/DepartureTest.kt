@@ -224,11 +224,14 @@ class DepartureTest {
         now = now.plusSeconds(61)
         store.load(leg)
         assertEquals(2, transport.boards)
-        // Refresh straight after: the floor holds it (and says for how long); 15 s later it goes.
+        // Refresh straight after: its minute holds it (and says for how long); once that's up it goes.
         store.load(leg, force = true); store.load(leg, force = true)
         assertEquals(2, transport.boards)
-        assertEquals(15, store.boardHeldFor(leg))
-        now = now.plusSeconds(15)
+        assertEquals(60, store.boardHeldFor(leg))
+        now = now.plusSeconds(59)
+        store.load(leg, force = true)
+        assertEquals(2, transport.boards)
+        now = now.plusSeconds(1)
         store.load(leg, force = true)
         assertEquals(3, transport.boards)
         // A walk asks for nothing.

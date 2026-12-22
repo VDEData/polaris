@@ -83,14 +83,18 @@ class JourneyViewModel(
         if (leg.id in _ui.value.refreshing) return
         _ui.update { it.copy(refreshing = it.refreshing + leg.id) }
         viewModelScope.launch {
-            // Within the floor nothing is sent, and the spinner stays for what's left of it.
+            // Within its minute the timetable isn't sent for again (the live buses are, by the page
+            // itself): the spinner only shows the tap was felt.
             val held = graph.departures.boardHeldFor(leg)
             try {
-                if (held > 0) kotlinx.coroutines.delay(held * 1000) else graph.departures.load(leg, force = true)
+                if (held > 0) kotlinx.coroutines.delay(SPIN_MILLIS) else graph.departures.load(leg, force = true)
             } finally {
                 _ui.update { it.copy(refreshing = it.refreshing - leg.id) }
             }
         }
     }
 
+    private companion object {
+        const val SPIN_MILLIS = 600L
+    }
 }

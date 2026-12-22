@@ -498,8 +498,8 @@ sealed interface Loadable<out T> {
  *
  * Android adds two limits for a ride's board: a request already on its way is never sent again
  * (a Refresh during the first load waits for it), and nothing that loaded is asked again within
- * [MIN_SECONDS] of the last time it was asked. After a failure the first Try again goes at once,
- * further ones wait [RETRY_SECONDS]; a source that said it was busy (429, 503) gets the full floor.
+ * its minute, by Refresh or by itself. After a failure the first Try again goes at once, further
+ * ones wait [RETRY_SECONDS]; a source that said it was busy (429, 503) is left [BUSY_SECONDS].
  */
 class DepartureStore(
     private val provider: DepartureProvider,
@@ -538,9 +538,10 @@ class DepartureStore(
     /** A board's key: the stop, line and planned time, so the same ride on a restored page finds its board. */
     private fun key(leg: Leg) = "${leg.start?.pair}|${leg.line}|${leg.departure.epochSecond}|${leg.toName}"
 
-    /** The wait before the next request: the full floor after a load or a busy answer; after other failures, none for the first retry, then a short one. */
+    /** The wait before the next request: a minute after a load, less after a busy answer; after other failures, none for the first retry, then a short one. */
     private fun floor(f: Failures?): Long = when {
-        f == null || f.busy -> MIN_SECONDS
+        f == null -> FRESH_SECONDS
+        f.busy -> BUSY_SECONDS
         f.count <= 1 -> 0
         else -> RETRY_SECONDS
     }
@@ -646,8 +647,8 @@ class DepartureStore(
 
     companion object {
         const val FRESH_SECONDS = 60L
-        /** The least time between two requests for the same board, once it has loaded (or the source said it was busy). */
-        const val MIN_SECONDS = 15L
+        /** The least time before asking again for a board whose source said it was busy. */
+        const val BUSY_SECONDS = 15L
         /** Between retries after the first, when a request failed for another reason (offline, a timeout, an error). */
         const val RETRY_SECONDS = 5L
         /** How far from where the nearby list was asked, or how long after, it no longer stands in while a new one loads. */

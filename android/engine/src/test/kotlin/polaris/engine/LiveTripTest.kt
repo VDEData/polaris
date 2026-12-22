@@ -899,7 +899,7 @@ class LiveTripTest {
         val busy = Recording { HttpResponse(503, ByteArray(0)) }
         drive(busy)
         val busyGaps = busy.gaps().values.maxBy { it.size }
-        assertTrue(busyGaps.all { it >= DepartureStore.MIN_SECONDS }, "$busyGaps")
+        assertTrue(busyGaps.all { it >= DepartureStore.BUSY_SECONDS }, "$busyGaps")
         assertTrue(busyGaps.size >= 30, "it keeps trying: ${busyGaps.size}")
     }
 
