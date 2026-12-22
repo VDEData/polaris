@@ -89,6 +89,7 @@ import polaris.engine.JourneyMap
 import polaris.engine.Connection
 import polaris.engine.ReplanMessage
 import polaris.engine.Leg
+import polaris.engine.LiveBusStore
 import polaris.engine.LiveTrip
 import polaris.engine.Loadable
 import java.time.Instant
@@ -148,7 +149,10 @@ fun GoScreen(key: GoPage, graph: AppGraph, openSettings: () -> Unit, onLeave: ()
 
     // The trip is one object that changes inside, so each part is handed what it shows (Compose
     // skips a part whose arguments haven't changed, and doesn't count an argument it never reads).
-    GoMap(key, trip, trip.journey, trip.legIndex, trip.estimatedPosition)
+    // The timetable at the stop knows more buses that would do than the plan may: the map follows those too.
+    val busRide = trip.leg.takeIf { BusWatch.fromLeg(it) != null } ?: trip.nextRide
+    val otherBuses = busRide?.let { graph.departures.board(it)?.value?.alternativeBusLines(it) }.orEmpty()
+    GoMap(key, trip, trip.journey, trip.legIndex, trip.estimatedPosition, busRide, otherBuses, trip.markedBus)
     // A new faster way raises the sheet from its low rest so the card and its buttons are whole,
     // as iOS does (wide open the card already shows it). So does a question.
     val sheet = LocalSheet.current
@@ -275,7 +279,10 @@ private fun replanLine(trip: LiveTrip): Line? = when (val state = trip.replan) {
 
 /** The route on the map, framed on the leg you're on (and the stop you're walking to); the underground estimate as a ring. */
 @Composable
-private fun GoMap(key: GoPage, trip: LiveTrip, journey: polaris.engine.Journey, index: Int, estimate: polaris.engine.Coordinate?) {
+private fun GoMap(
+    key: GoPage, trip: LiveTrip, journey: polaris.engine.Journey, index: Int, estimate: polaris.engine.Coordinate?,
+    busRide: Leg?, otherBuses: List<Leg.AlternativeLine>, yours: String?,
+) {
     val night = polaris.isNight
     val drawing = remember(journey, night) {
         JourneyMap.drawing(journey, night, trip.query.origin.takeUnless { it.isCurrentLocation }?.coordinate, trip.query.destination.coordinate)
@@ -285,10 +292,7 @@ private fun GoMap(key: GoPage, trip: LiveTrip, journey: polaris.engine.Journey, 
         val points = trip.leg.path + (trip.nextRide?.path?.take(1) ?: emptyList()) + listOfNotNull(trip.position?.takeIf { p -> trip.leg.path.any { JourneyMap.metres(it, p) < 3_000 } })
         if (points.isEmpty()) drawing.bounds else JourneyMap.Bounds(points.minOf { it.latitude }, points.minOf { it.longitude }, points.maxOf { it.latitude }, points.maxOf { it.longitude })
     }
-    val busWatch = remember(journey, index) {
-        val currentBus = BusWatch.fromLeg(trip.leg, isGoMode = true)
-        currentBus ?: trip.nextRide?.let { BusWatch.fromLeg(it, isGoMode = true) }
-    }
+    val busWatch = remember(busRide, otherBuses) { busRide?.let { BusWatch.fromLeg(it, isGoMode = true, extraLines = otherBuses) } }
     // Go frames the step again whenever the screen is made anew (a fold, a turn, a change of
     // language or text size), where other pages keep their camera: the person is following the trip.
     val instance = remember { java.util.UUID.randomUUID().toString() }
@@ -301,6 +305,7 @@ private fun GoMap(key: GoPage, trip: LiveTrip, journey: polaris.engine.Journey, 
             estimate = estimate,
             fitKey = window,
             busWatch = busWatch,
+            busMarks = yours?.let { LiveBusStore.Marks(yours = it) },
             allowsBusStopLayer = false,
             allowJourneyStopTap = false,
         ),

@@ -356,7 +356,8 @@ internal object PolarisBusLayers {
         val activeKeys = mutableSetOf<String>()
         val prepared = buses.map { bus ->
             val highlighted = bus.isSelected || bus.isYours
-            val key = "lbus:${bus.lineName}:${if (highlighted) 1 else 0}:${if (bus.isSelected) 1 else 0}:${if (bus.isStale) 1 else 0}:${if (colors.isNight) 1 else 0}"
+            val key = if (bus.isDot) "lbusdot:${if (bus.isStale) 1 else 0}:${if (colors.isNight) 1 else 0}"
+            else "lbus:${bus.lineName}:${if (highlighted) 1 else 0}:${if (bus.isSelected) 1 else 0}:${if (bus.isStale) 1 else 0}:${if (colors.isNight) 1 else 0}"
             activeKeys += key
             Triple(bus, highlighted, key)
         }
@@ -364,10 +365,13 @@ internal object PolarisBusLayers {
 
         val features = prepared.map { (bus, highlighted, key) ->
             val coord = positions[bus.id] ?: bus.coordinate
-            val heading = bus.heading?.takeIf { !bus.waiting }
-            val etaLabel = formatEtaLabel(context, bus.etaSeconds(now))
+            // The whole route is in view, where buses a stop apart sit on top of each other: yours is
+            // named with when it's due, the others are dots. The page's times say the rest.
+            val heading = bus.heading?.takeIf { !bus.waiting && !bus.isDot }
+            val etaLabel = if (bus.isDot) "" else formatEtaLabel(context, bus.etaSeconds(now))
             cache.ensure(style, key) {
-                liveBusPillBitmap(
+                if (bus.isDot) liveBusDotBitmap(context, colors, bus.isStale)
+                else liveBusPillBitmap(
                     context = context,
                     colors = colors,
                     lineName = bus.lineName,
@@ -672,6 +676,21 @@ internal object PolarisBusLayers {
      * Compact route pill `[🚌 380]` cached per line only (no heading or ETA baked in). A stale one
      * is paler but still solid, so the road under it never runs through its number.
      */
+    private fun liveBusDotBitmap(context: Context, colors: PolarisColors, stale: Boolean): Bitmap {
+        val d = context.resources.displayMetrics.density
+        val size = (18f * d).roundToInt()
+        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        val centre = size / 2f
+        val red = if (colors.isNight) BUS_RED_NIGHT else BUS_RED_DAY
+        fun disc(radius: Float, fill: Int, down: Float = 0f) =
+            canvas.drawCircle(centre, centre + down, radius, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = fill; style = Paint.Style.FILL })
+        disc(7f * d, Color.argb(72, 0, 0, 0), down = d)
+        disc(7f * d, Color.WHITE)
+        disc(5.5f * d, if (stale) lerp(ComposeColor(red), colors.paper, STALE_FADE).toArgb() else red)
+        return bitmap
+    }
+
     private fun liveBusPillBitmap(
         context: Context,
         colors: PolarisColors,

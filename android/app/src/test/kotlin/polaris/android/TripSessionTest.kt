@@ -7,6 +7,7 @@ import kotlinx.coroutines.test.runTest
 import polaris.android.trip.LocationTracking
 import polaris.android.trip.TripSession
 import polaris.engine.Coordinate
+import polaris.engine.DeparturePick
 import polaris.engine.DepartureProvider
 import polaris.engine.DepartureStore
 import polaris.engine.HTTP
@@ -61,11 +62,11 @@ class TripSessionTest {
 
     private val query = JourneyQuery(Place(name = "Start", coordinate = a), Place(name = "End", coordinate = c), TimeMode.LeaveNow)
 
-    private class Requests : HttpTransport {
+    private class Requests(private val stopTimes: String = "[]") : HttpTransport {
         var count = 0
         override suspend fun send(request: HttpRequest): HttpResponse {
             count += 1
-            return HttpResponse(200, """{"stopTimes":[]}""".encodeToByteArray())
+            return HttpResponse(200, """{"stopTimes":$stopTimes}""".encodeToByteArray())
         }
     }
 
@@ -100,6 +101,31 @@ class TripSessionTest {
             tracker = tracker, store = store, clock = clock, search = null, isOnline = { true }, pending = pending,
             cutoffAlarm = { cutoffs += it }, alerts = alerts, presenter = presenter, endedByItself = { arrived, _ -> ended += arrived },
         )
+
+    @Test fun goStartsWithTheTrainThePageWasGoingFor() = runTest {
+        // The plan's train at 06:37, and the 06:40 that was tapped on the page.
+        fun train(id: String, leaves: String, arrives: String) =
+            """{"place":{"name":"Station","lat":${b.latitude},"lon":${b.longitude},"departure":"2026-11-16T${leaves}:00Z","scheduledDeparture":"2026-11-16T${leaves}:00Z"},""" +
+                """"mode":"SUBWAY","realTime":false,"headsign":"Morden","tripId":"$id","routeShortName":"Northern",""" +
+                """"nextStops":[{"name":"End","lat":${c.latitude},"lon":${c.longitude},"arrival":"2026-11-16T${arrives}:00Z","scheduledArrival":"2026-11-16T${arrives}:00Z"}]}"""
+        val requests = Requests("[${train("first", "06:37", "06:50")},${train("second", "06:40", "06:53")}]")
+        val store = DepartureStore(DepartureProvider(HTTP(requests, "test")), { t0 })
+        val plan = journey()
+        store.load(plan.legs[1])
+        val later = store.board(plan.legs[1])!!.value!!.departures.last()
+        val trips = session(TripStore.Memory(), { t0 }, requests = requests)
+        val trip = trips.start(plan, query, mapOf("j1-r" to DeparturePick(later, byYou = true)))
+        advanceTimeBy(5_000)
+        assertEquals(t0.plusSeconds(600), trip.timeline.journey.legs[1].departure)
+        assertEquals(t0.plusSeconds(1380), trip.timeline.arrival)
+        // The plan's own legs stay: the store keeps a board by its planned time.
+        assertEquals(plan.legs[1].departure, trip.journey.legs[1].departure)
+        // Started from a page that had picked nothing, it's the plan's train.
+        trips.end()
+        val planned = trips.start(plan, query)
+        advanceTimeBy(5_000)
+        assertEquals(plan.legs[1].departure, planned.timeline.journey.legs[1].departure)
+    }
 
     @Test fun goStartsOneTripAndEndDeletesWhatARelaunchWouldPickUp() = runTest {
         val store = TripStore.Memory()

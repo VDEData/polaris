@@ -9,13 +9,17 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import polaris.engine.DepartureBoard
+import polaris.engine.DeparturePick
 import polaris.engine.DepartureStore
 import polaris.engine.Journey
 import polaris.engine.JourneyQuery
 import polaris.engine.Leg
+import polaris.engine.LiveBuses
+import polaris.engine.LiveRides
 import polaris.engine.LiveTrip
 import polaris.engine.Replan
 import polaris.engine.ReplanAnswer
+import polaris.engine.RideTimes
 import polaris.engine.SavedTrip
 import polaris.engine.TripAlertScheduling
 import polaris.engine.TripPresenter
@@ -50,6 +54,9 @@ class TripSession(
     private val cutoffAlarm: (Instant?) -> Unit = {},
     /** The trip ended by itself: [arrived] at [destination], or past its cut-off. */
     private val endedByItself: (arrived: Boolean, destination: String) -> Unit = { _, _ -> },
+    /** TfL's live times, the same ones the route's page goes by (none in most tests: the timetable alone). */
+    private val rides: RideTimes? = null,
+    private val appKey: () -> String? = { null },
 ) {
     private val _trip = MutableStateFlow<LiveTrip?>(null)
     val trip: StateFlow<LiveTrip?> = _trip.asStateFlow()
@@ -77,11 +84,16 @@ class TripSession(
     /** Go's automatic board loads: nothing offline, and a growing wait after failures. */
     private val boards = polaris.engine.BoardLoads(departures, clock, isOnline)
 
-    private fun make(journey: Journey, query: JourneyQuery, saved: SavedTrip?) = LiveTrip(
+    private fun make(
+        journey: Journey, query: JourneyQuery, saved: SavedTrip?,
+        picks: Map<String, DeparturePick> = emptyMap(), startingFrom: Journey? = null,
+    ) = LiveTrip(
         journey = journey, query = query, scope = scope, clock = clock, fixSource = { tracker.latest },
         timetable = ::timetable, loadBoard = { boards.load(it) }, alerts = alerts, search = search,
         isOnline = isOnline, presenter = presenter, store = store, saved = saved,
         locationAllowed = { tracker.problem == null },
+        live = rides?.let { LiveBuses(it, ::timetable, appKey) { tracker.latest } } ?: LiveRides.None,
+        picks = picks, startingFrom = startingFrom,
     )
 
     /**
@@ -93,11 +105,14 @@ class TripSession(
         if (!trip.isUpcoming) tracker.start()
     }
 
-    /** Go, tapped on a journey page: this trip replaces any other. */
-    fun start(journey: Journey, query: JourneyQuery): LiveTrip {
+    /**
+     * Go, tapped on a journey page: this trip replaces any other. [picks] are the departures that page
+     * was going for and [startingFrom] the times it showed, so Go opens on the same ones.
+     */
+    fun start(journey: Journey, query: JourneyQuery, picks: Map<String, DeparturePick> = emptyMap(), startingFrom: Journey? = null): LiveTrip {
         _trip.value?.let { if (it.journey.id == journey.id && it.isRunning) return it }
         end()
-        return run(make(journey, query, null))
+        return run(make(journey, query, null, picks, startingFrom))
     }
 
     /** A trip found at launch and not yet taken. */

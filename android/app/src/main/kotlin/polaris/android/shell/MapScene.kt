@@ -41,6 +41,10 @@ class MapScene {
         val fitKey: String? = null,
         /** Single-line live bus tracking (Journey, LineScreen, Go). */
         val busWatch: polaris.engine.BusWatch? = null,
+        /** Which of those buses is the one you're going for, and which of the rest to draw. */
+        val busMarks: polaris.engine.LiveBusStore.Marks? = null,
+        /** Whether this view has room for the bus you're waiting for: not when a train or a walk is picked out. */
+        val holdsBus: Boolean = false,
         /** Pressed bus stop live tracking (BusStopPage). */
         val busStopWatch: polaris.engine.BusStopWatch? = null,
         /** Prominent selected stop pin shown while viewing BusStopPage. */
