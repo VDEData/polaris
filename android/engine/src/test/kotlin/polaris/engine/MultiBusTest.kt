@@ -210,22 +210,22 @@ class MultiBusTest {
     }
 
     @Test fun aBusKeepsMovingAsTfLDropsTheStopsBehindIt() = runTest {
-        // Steady from stop to stop, 400 s apart, so the only stall or lurch would be the app's own.
-        val calls = listOf(prediction("BUS", "244", 0, 5), prediction("BUS", "244", 1, 125), prediction("BUS", "244", 2, 245), prediction("BUS", "244", 3, 365))
+        // Slow to the first stop, then quicker: the stops ahead are no guide to the stretch it's on.
+        val calls = listOf(5, 185, 245, 305).mapIndexed { stop, at -> prediction("BUS", "244", stop, at) }
         val store = store { request ->
             if (request.arrivalLines == null) route(request)
             else json(arrivalsJson(*calls.filter { it.expected > after(currentTime / 1000.0) }.toTypedArray()))
         }
         follow(store, watch244)
         passTime(8.0)
-        val steps = (1..80).map {
+        val steps = (1..150).map {
             val before = store.rendered.value.buses.single().coordinate
             passTime(1.6)
             before.distance(store.rendered.value.buses.single().coordinate)
         }
-        // About 700 m a hop in 120 s: 9 m in 1.6 s.
-        assertTrue(steps.min() > 5.0, "it stalled: ${steps.min()} m")
-        assertTrue(steps.max() < 18.0, "it lurched: ${steps.max()} m")
+        // About 700 m from stop to stop: 6 m in 1.6 s at first, then 19 m.
+        assertTrue(steps.min() > 4.0, "it stalled: ${steps.min()} m")
+        assertTrue(steps.max() < 25.0, "it lurched: ${steps.max()} m")
     }
 
     @Test fun theSameRideOpenedAgainAsksNothingNew() = runTest {
