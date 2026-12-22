@@ -75,7 +75,7 @@ class GoWords(private val r: Resources) {
     }
 
     /** The same inside a sentence: "tomorrow". */
-    private fun dayInside(at: Instant, now: Instant): String? = day(at, now)?.let { if (it == r.getString(R.string.go_tomorrow)) r.getString(R.string.go_tomorrow_in) else it }
+    fun dayInside(at: Instant, now: Instant): String? = day(at, now)?.let { if (it == r.getString(R.string.go_tomorrow)) r.getString(R.string.go_tomorrow_in) else it }
 
     /** "Tomorrow 06:41", "Today 18:20": a time that isn't soon, with its day. */
     private fun dayAndTime(at: Instant, now: Instant): String = r.getString(R.string.go_day_time, day(at, now) ?: r.getString(R.string.go_today), clock(at))

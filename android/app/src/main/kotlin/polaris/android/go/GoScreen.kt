@@ -27,8 +27,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import polaris.android.ui.QuietButton
@@ -49,8 +49,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
@@ -59,17 +57,18 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 import polaris.android.R
 import polaris.android.app.AppGraph
-import polaris.android.journey.DepartureStrip
+import polaris.android.journey.DeparturePicker
+import polaris.android.journey.PickerPlaceholder
+import polaris.android.journey.StatusLine
+import polaris.android.journey.reasonText
 import polaris.android.shell.GoPage
 import polaris.android.shell.Rest
 import polaris.android.shell.LocalScene
 import polaris.android.shell.LocalSheet
-import polaris.android.shell.LocalWindowLayout
 import polaris.android.shell.MapScene
 import polaris.android.shell.SceneEffect
 import polaris.android.shell.SheetPage
@@ -88,6 +87,7 @@ import polaris.engine.BusWatch
 import polaris.engine.JourneyMap
 import polaris.engine.Connection
 import polaris.engine.ReplanMessage
+import polaris.engine.RideStatus
 import polaris.engine.Leg
 import polaris.engine.LiveBusStore
 import polaris.engine.LiveTrip
@@ -190,60 +190,77 @@ fun GoScreen(key: GoPage, graph: AppGraph, openSettings: () -> Unit, onLeave: ()
     }) {
         val list = rememberLazyListState()
         KeepRestoredPlace(list)
-        LazyColumn(
-            Modifier.fillMaxSize(),
-            state = list,
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = if (LocalSheet.current.wide) 16.dp else 4.dp, bottom = 24.dp),
-        ) {
-            // Every slot is always there, empty when it has nothing to show, so a list restored
-            // after the process was ended finds its place before the trip's later parts arrive.
-            slot("header") { Header(trip, words, openSettings, askEnd) }
-            slot("undo", if (trip.undo != null) ({ UndoRow(trip, words) }) else null)
-            // What only you can say comes first, so a faster way never buries it.
-            slot("question", if (trip.asking != null || trip.overshot) ({ Question(trip, words) }) else null)
-            // A faster way leads, above the step: it's the decision to make now.
-            val offer = trip.offerMessage
-            val status = replanLine(trip)
-            // No signal, asked by hand: asked again from the same place.
-            val again = trip.canFindFaster && status is Line.Message && status.message is ReplanMessage.NoSignal
-            slot("lead", if (offer != null || status != null) ({
-                if (offer != null) OfferCard(trip, words.said(offer), trip.offer)
-                else if (status != null) StatusCard(status, words, if (again) trip::findFaster else null)
-            }) else null)
-            slot("step", if (trip.manualStep != null && !trip.overshot) ({ StepButton(trip, words) }) else null)
-            slot("later", if (trip.isUpcoming) ({
-                val (title, detail) = words.leaveLater(trip)
-                Notice(R.drawable.sym_event, c.tint, title, detail)
-            }) else null)
-            slot("connection", connectionNotice(trip, words, now, problem))
-            slot("ride", rideNotice(trip, words))
-            slot("location", problem?.let { { LocationOff(it) } })
-            slot("faster", if (trip.canFindFaster && !again) ({
-                QuietButton(onClick = trip::findFaster) {
-                    ButtonIcon(R.drawable.go_branch)
-                    Text(stringResource(R.string.go_find_faster), fontWeight = FontWeight.SemiBold, color = c.tint)
-                }
-            }) else null)
-            val ride = trip.nextRide ?: trip.leg.takeIf { trip.isWaiting }
-            slot("strip", if (ride != null) ({
-                Column(Modifier.fillMaxWidth().surface(c).padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        LinePill(ride)
-                        Text(ride.fromName, style = MaterialTheme.typography.titleSmall, color = c.ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        // When you'll arrive and End stay put over the steps; at large text they'd take the whole
+        // sheet, so they scroll with them.
+        Column(Modifier.fillMaxSize()) {
+            if (!largeText) {
+                Box(Modifier.padding(horizontal = 16.dp).padding(top = if (sheet.wide) 16.dp else 4.dp, bottom = 10.dp)) { Header(trip, words, openSettings, askEnd) }
+                HorizontalDivider(color = c.hairline)
+            }
+            LazyColumn(
+                Modifier.fillMaxWidth().weight(1f),
+                state = list,
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = if (!largeText) 12.dp else if (sheet.wide) 16.dp else 4.dp, bottom = 24.dp),
+            ) {
+                // Every slot is always there, empty when it has nothing to show, so a list restored
+                // after the process was ended finds its place before the trip's later parts arrive.
+                slot("header", if (largeText) ({ Header(trip, words, openSettings, askEnd) }) else null)
+                slot("undo", if (trip.undo != null) ({ UndoRow(trip, words) }) else null)
+                // What only you can say comes first, so a faster way never buries it.
+                slot("question", if (trip.asking != null || trip.overshot) ({ Question(trip, words) }) else null)
+                // A faster way leads, above the step: it's the decision to make now.
+                val offer = trip.offerMessage
+                val status = replanLine(trip)
+                // No signal, asked by hand: asked again from the same place.
+                val again = trip.canFindFaster && status is Line.Message && status.message is ReplanMessage.NoSignal
+                slot("lead", if (offer != null || status != null) ({
+                    if (offer != null) OfferCard(trip, words.said(offer), trip.offer)
+                    else if (status != null) StatusCard(status, words, if (again) trip::findFaster else null)
+                }) else null)
+                slot("step", if (trip.manualStep != null && !trip.overshot) ({ StepButton(trip, words) }) else null)
+                slot("later", if (trip.isUpcoming) ({
+                    val (title, detail) = words.leaveLater(trip)
+                    Notice(R.drawable.sym_event, c.tint, title, detail)
+                }) else null)
+                slot("connection", connectionNotice(trip, words, now, problem))
+                slot("ride", rideNotice(trip, words))
+                slot("location", problem?.let { { LocationOff(it) } })
+                slot("faster", if (trip.canFindFaster && !again) ({
+                    QuietButton(onClick = trip::findFaster) {
+                        ButtonIcon(R.drawable.go_branch)
+                        Text(stringResource(R.string.go_find_faster), fontWeight = FontWeight.SemiBold, color = c.tint)
                     }
-                    val board = trip.board(ride)
-                    val state = board?.let { Loadable.Loaded(it) } ?: graph.departures.board(ride)
-                    DepartureStrip(ride, state, reachable = trip.reachableBy, onOpen = null, now = now)
-                }
-            }) else null)
-            slot("steps") { Steps(trip, words, onJump = { jumping = it }) }
-            // Refused, or turned off: Go carries on here; the way to change it, never asked again unprompted.
-            slot("notifications", if (notificationsOff && !trip.arrived) ({
-                val context = LocalContext.current
-                Fix(null, stringResource(R.string.go_notifications_off), stringResource(R.string.go_notifications_settings)) {
-                    context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
-                }
-            }) else null)
+                }) else null)
+                val ride = trip.nextRide ?: trip.leg.takeIf { trip.isWaiting }
+                slot("strip", if (ride != null) ({
+                    Column(Modifier.fillMaxWidth().surface(c).padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            LinePill(ride)
+                            Text(ride.fromName, style = MaterialTheme.typography.titleSmall, color = c.ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
+                        // The same control as on the route's page, for the whole trip from here.
+                        val board = trip.board(ride)?.asOf(now)
+                        val state = graph.departures.board(ride)
+                        when {
+                            board != null && board.departures.isNotEmpty() ->
+                                DeparturePicker(board, ride, trip.ready(ride) ?: now, now, trip.differences(ride), onPick = { trip.pick(it, ride) }, onAll = null)
+                            state is Loadable.Failed -> Text(reasonText(state.reason), style = MaterialTheme.typography.bodySmall, color = c.inkSoft)
+                            board != null || state is Loadable.Loaded -> Text(stringResource(R.string.strip_none), style = MaterialTheme.typography.bodySmall, color = c.inkSoft)
+                            else -> PickerPlaceholder()
+                        }
+                        // Whether you'll make it is said above, so here only where it is.
+                        RideStatus.make(board?.planned, graph.planner.bus(board?.planned, ride, now), lost = null, state = null, ready = now, now = now)?.let { StatusLine(it) }
+                    }
+                }) else null)
+                slot("steps") { Steps(trip, words, onJump = { jumping = it }) }
+                // Refused, or turned off: Go carries on here; the way to change it, never asked again unprompted.
+                slot("notifications", if (notificationsOff && !trip.arrived) ({
+                    val context = LocalContext.current
+                    Fix(null, stringResource(R.string.go_notifications_off), stringResource(R.string.go_notifications_settings)) {
+                        context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
+                    }
+                }) else null)
+            }
         }
     }
 }
