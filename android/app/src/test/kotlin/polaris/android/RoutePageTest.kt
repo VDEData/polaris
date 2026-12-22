@@ -63,6 +63,25 @@ class RoutePageTest {
         if (it.id == "bus") DepartureBoard("Stop A", departures.toList(), planned) else null
     }
 
+    // The map
+
+    /** The buses on the map are the opened bus's, else the step's picked out, else the first; a train's departures leave them there. */
+    @Test fun anotherRidesDeparturesLeaveYourBusesOnTheMap() {
+        val two = journey(
+            ride("bus", "244", LegMode.bus, "Stop A", "Abbey Wood", 6, 18), ride("train", "Elizabeth", LegMode.elizabeth, "Abbey Wood", "Whitechapel", 20, 28),
+            ride("later", "25", LegMode.bus, "Whitechapel", "Bow", 30, 40),
+        )
+        fun followed(opened: String? = null, focused: String? = null, journey: Journey = two) = RouteStep.busRide(journey, opened, focused, now = t0)?.id
+        assertEquals("bus", followed())
+        assertEquals("bus", followed(opened = "train"))
+        assertEquals("later", followed(opened = "later", focused = "bus"))
+        assertEquals("later", followed(opened = "train", focused = "later"))
+        // One too far off for TfL to have anything on: still not your first bus's place.
+        val far = two.copy(legs = two.legs.map { if (it.id == "later") it.copy(departure = at(180), arrival = at(190)) else it })
+        assertEquals("bus", followed(opened = "later", journey = far))
+        assertNull(followed(journey = journey(ride("train", "Elizabeth", LegMode.elizabeth, "Abbey Wood", "Whitechapel", 22, 40))))
+    }
+
     // The steps
 
     /** Each place is named once: a change of platforms inside one station has its name over the walk, not again over the train. */

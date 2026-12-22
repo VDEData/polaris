@@ -157,6 +157,8 @@ class LiveBusStore(
         val isStale: Boolean = false,
         /** Shown without its name and time: the whole route is in view, where buses a stop apart would sit on top of each other. */
         val isDot: Boolean = false,
+        /** Says when it's due under its name: on a route's map, only the one you're going for and one you've tapped. */
+        val saysDue: Boolean = true,
     ) {
         fun etaSeconds(at: Instant): Double? = dueAtBoarding?.let { it since at }
     }
@@ -171,10 +173,16 @@ class LiveBusStore(
         val isWholeRoute: Boolean = false,
     )
 
+    /** What a bus on a route's map is drawn as: its line with when it's due under it, its line alone, or a dot. */
+    @Suppress("EnumEntryName")
+    enum class Mark { due, line, dot }
+
     data class RenderedState(
         val buses: List<DrawnBus> = emptyList(),
         val isGoMode: Boolean = false,
         val updatedAt: Instant = Instant.EPOCH,
+        /** They're a route's or Go's, so [marks] says what each is drawn as. A stop's own map says when every bus is due. */
+        val isRoute: Boolean = false,
     )
 
     data class ApproachingSummary(
@@ -297,7 +305,7 @@ class LiveBusStore(
     fun mark(marks: Marks?) = synchronized(lock) {
         if (marks == this.marks) return@synchronized
         this.marks = marks
-        if (activeRide != null) _rendered.value = _rendered.value.copy(buses = marked(onTheRoads))
+        if (activeRide != null) _rendered.value = _rendered.value.copy(buses = marked(onTheRoads), isRoute = isRoute)
     }
 
     /** Selects or clears a focused bus on the map and sheet. One that isn't drawn yet is from the next motion tick. */
@@ -699,6 +707,9 @@ class LiveBusStore(
         return merged
     }
 
+    /** Whose buses these are: a route being planned or Go, rather than a line or a stop looked at for itself. Call with the lock held. */
+    private val isRoute: Boolean get() = activeRide?.let { marks != null || it.watch.isGoMode } == true
+
     /** [buses] with the selected one marked, and what [marks] makes of the rest. Call with the lock held. */
     private fun marked(buses: List<DrawnBus>): List<DrawnBus> {
         val marks = marks?.takeIf { activeRide != null }
@@ -804,7 +815,7 @@ class LiveBusStore(
             }
             onTheRoads = drawn
             val buses = marked(drawn)
-            _rendered.value = RenderedState(buses = buses, isGoMode = watch.isGoMode, updatedAt = now)
+            _rendered.value = RenderedState(buses = buses, isGoMode = watch.isGoMode, updatedAt = now, isRoute = isRoute)
             if (updateSheet) {
                 _sheet.value = SheetState(
                     isLoading = ride.isLoading || (isStale && problem == null),
@@ -1064,14 +1075,39 @@ class LiveBusStore(
 
     companion object {
         /**
-         * Whether this bus's dot would land on the pill and minutes of a named one: the bus behind
-         * yours would cover when yours is due. [degreesPerDp] is the map's scale, north to south.
+         * What each bus on a route's map is drawn as, by its id. With one you're going for, only that one
+         * and one you've tapped say when they're due: the page has the rest's times, and on a street with a
+         * bus a minute the minutes ran into each other. The others are their line's name, or a dot where a
+         * name would sit on another; with the whole route in view ([isWholeRoute]), dots. One that would
+         * cover yours isn't drawn, so it's missing here. [at] is where each is drawn, [degreesPerDp] the map's scale.
          */
-        fun isUnder(named: Coordinate, dot: Coordinate, degreesPerDp: Double): Boolean {
+        fun marks(
+            buses: List<DrawnBus>, yours: String?, selected: String?, isWholeRoute: Boolean, degreesPerDp: Double,
+            at: (DrawnBus) -> Coordinate = DrawnBus::coordinate,
+        ): Map<String, Mark> {
+            val named = buses.filter { it.id == yours || it.id == selected }
+            val marks = named.associateTo(mutableMapOf()) { it.id to Mark.due }
+            val words = named.toMutableList()
+            val own = if (named.none { it.id == yours }) Mark.due else if (isWholeRoute) Mark.dot else Mark.line
+            for (bus in buses.filter { it.id !in marks }.sortedWith(compareBy({ it.dueAtBoarding ?: Instant.MAX }, { it.id }))) {
+                if (named.any { isUnder(at(it), at(bus), degreesPerDp) }) continue
+                val isClear = words.none { isUnder(at(it), at(bus), degreesPerDp, across = 58.0) }
+                marks[bus.id] = if (isClear) own else Mark.dot
+                if (isClear && own != Mark.dot) words += bus
+            }
+            return marks
+        }
+
+        /**
+         * Whether this bus's dot would land on the pill and minutes of a named one: the bus behind
+         * yours would cover when yours is due. [degreesPerDp] is the map's scale, north to south, and
+         * [across] how far to each side counts, wider when what would land there is a pill itself.
+         */
+        fun isUnder(named: Coordinate, dot: Coordinate, degreesPerDp: Double, across: Double = 32.0): Boolean {
             if (degreesPerDp <= 0) return false
-            val across = (dot.longitude - named.longitude) * kotlin.math.cos(Math.toRadians(named.latitude)) / degreesPerDp
+            val side = (dot.longitude - named.longitude) * kotlin.math.cos(Math.toRadians(named.latitude)) / degreesPerDp
             val down = (named.latitude - dot.latitude) / degreesPerDp
-            return kotlin.math.abs(across) < 32 && down > -20 && down < 40
+            return kotlin.math.abs(side) < across && down > -maxOf(20.0, across / 2) && down < 40
         }
 
         const val MAX_TRACKED_VEHICLES = 10

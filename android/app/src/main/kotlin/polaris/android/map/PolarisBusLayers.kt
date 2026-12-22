@@ -138,7 +138,8 @@ internal object PolarisBusLayers {
      * - Approach corridors sit below `polaris-casing` so journey lines stay crisp on top.
      * - Bus stop pins sit below `polaris-stop` so journey boarding/alighting markers and the
      *   destination star are never covered by muted stops.
-     * - Live moving buses (rotated chevron + route pill + native GPU ETA label) sit at the top.
+     * - Live moving buses (rotated chevron + route pill + native GPU ETA label) sit at the top, under
+     *   the destination star only: where you're going is never covered.
      */
     fun install(context: Context, style: Style, cache: StyleImageCache, colors: PolarisColors) {
         val busRed = if (colors.isNight) BUS_RED_NIGHT else BUS_RED_DAY
@@ -157,6 +158,7 @@ internal object PolarisBusLayers {
 
         val belowJourneyLines = if (style.getLayer("polaris-casing") != null) "polaris-casing" else null
         val belowJourneyStops = if (style.getLayer("polaris-stop") != null) "polaris-stop" else null
+        val belowDestination = if (style.getLayer("polaris-destination") != null) "polaris-destination" else null
 
         fun addLayerOrdered(layer: org.maplibre.android.style.layers.Layer, belowId: String?) {
             if (belowId != null) style.addLayerBelow(layer, belowId) else style.addLayer(layer)
@@ -213,8 +215,7 @@ internal object PolarisBusLayers {
             belowJourneyStops,
         )
 
-        // Live moving buses sit on top of everything else.
-        style.addLayer(
+        addLayerOrdered(
             SymbolLayer(BUSES_CHEVRONS_LAYER, BUSES_SOURCE)
                 .withFilter(Expression.eq(Expression.get("hasHeading"), Expression.literal(true)))
                 .withProperties(
@@ -227,8 +228,9 @@ internal object PolarisBusLayers {
                     PropertyFactory.iconOpacity(Expression.get("opacity")),
                     PropertyFactory.symbolSortKey(Expression.get("priority")),
                 ),
+            belowDestination,
         )
-        style.addLayer(
+        addLayerOrdered(
             SymbolLayer(BUSES_PILLS_LAYER, BUSES_SOURCE).withProperties(
                 PropertyFactory.iconImage(Expression.get("icon")),
                 PropertyFactory.iconAllowOverlap(true),
@@ -236,8 +238,9 @@ internal object PolarisBusLayers {
                 PropertyFactory.iconAnchor(Property.ICON_ANCHOR_CENTER),
                 PropertyFactory.symbolSortKey(Expression.get("priority")),
             ),
+            belowDestination,
         )
-        style.addLayer(
+        addLayerOrdered(
             SymbolLayer(BUSES_ETAS_LAYER, BUSES_SOURCE)
                 .withFilter(Expression.neq(Expression.get("eta"), Expression.literal("")))
                 .withProperties(
@@ -261,6 +264,7 @@ internal object PolarisBusLayers {
                     PropertyFactory.textIgnorePlacement(false),
                     PropertyFactory.symbolSortKey(Expression.get("priority")),
                 ),
+            belowDestination,
         )
     }
 
@@ -347,9 +351,10 @@ internal object PolarisBusLayers {
         positions: Map<String, Coordinate>,
         now: Instant,
         degreesPerDp: Double = 0.0,
+        isRoute: Boolean = false,
     ) {
         val source = style.getSourceAs<GeoJsonSource>(BUSES_SOURCE) ?: return
-        val shown = clearOfNamed(buses, positions, degreesPerDp)
+        val shown = if (isRoute) clearOfNamed(buses, positions, degreesPerDp) else buses
         if (shown.isEmpty()) {
             cache.setActive(GROUP_BUSES, emptySet())
             source.setGeoJson(EMPTY_FC)
@@ -367,10 +372,8 @@ internal object PolarisBusLayers {
 
         val features = prepared.map { (bus, highlighted, key) ->
             val coord = positions[bus.id] ?: bus.coordinate
-            // The whole route is in view, where buses a stop apart sit on top of each other: yours is
-            // named with when it's due, the others are dots. The page's times say the rest.
             val heading = bus.heading?.takeIf { !bus.waiting && !bus.isDot }
-            val etaLabel = if (bus.isDot) "" else formatEtaLabel(context, bus.etaSeconds(now))
+            val etaLabel = if (bus.isDot || !bus.saysDue) "" else formatEtaLabel(context, bus.etaSeconds(now))
             cache.ensure(style, key) {
                 if (bus.isDot) liveBusDotBitmap(context, colors, bus.isStale)
                 else liveBusPillBitmap(
@@ -409,12 +412,16 @@ internal object PolarisBusLayers {
         source.setGeoJson(featureCollection(features))
     }
 
-    /** Without the dots that would sit on a named bus or on when it's due. */
+    /** A route's buses as they're drawn at this scale ([LiveBusStore.marks]), without any that would cover yours. */
     internal fun clearOfNamed(buses: List<LiveBusStore.DrawnBus>, positions: Map<String, Coordinate>, degreesPerDp: Double): List<LiveBusStore.DrawnBus> {
-        fun at(bus: LiveBusStore.DrawnBus) = positions[bus.id] ?: bus.coordinate
-        val named = buses.filterNot { it.isDot }
-        if (named.size == buses.size) return buses
-        return buses.filter { bus -> !bus.isDot || named.none { LiveBusStore.isUnder(at(it), at(bus), degreesPerDp) } }
+        val marks = LiveBusStore.marks(
+            buses, yours = buses.firstOrNull { it.isYours && !it.isDot }?.id, selected = buses.firstOrNull { it.isSelected }?.id,
+            isWholeRoute = buses.any { it.isDot }, degreesPerDp = degreesPerDp,
+        ) { positions[it.id] ?: it.coordinate }
+        return buses.mapNotNull { bus ->
+            val mark = marks[bus.id] ?: return@mapNotNull null
+            bus.copy(isDot = mark == LiveBusStore.Mark.dot, saysDue = mark == LiveBusStore.Mark.due)
+        }
     }
 
     /** The map's scale in the middle of the view, north to south. */

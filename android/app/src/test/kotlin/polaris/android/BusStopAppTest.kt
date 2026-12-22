@@ -81,6 +81,9 @@ class BusStopAppTest {
         assertEquals(listOf("yours"), PolarisBusLayers.clearOfNamed(buses, at, 0.0001).map { it.id })
         assertEquals(listOf("yours", "behind"), PolarisBusLayers.clearOfNamed(buses, at, 0.00001).map { it.id })
         assertEquals(2, PolarisBusLayers.clearOfNamed(buses.map { it.copy(isDot = true) }, at, 0.0001).size, "with none named every dot shows")
+        // Close in on the stop, the one behind is its line alone: only yours says when it's due.
+        val close = PolarisBusLayers.clearOfNamed(buses.map { it.copy(isDot = false) }, at, 0.00001)
+        assertEquals(listOf(true to false, false to false), close.map { it.saysDue to it.isDot })
     }
 
     @Test fun imageLruCacheProtectsActiveStopImagesAcross300BusUpdates() {

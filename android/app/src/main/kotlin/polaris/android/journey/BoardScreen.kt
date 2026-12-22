@@ -54,7 +54,6 @@ import polaris.engine.LiveBusStore
 import polaris.engine.NearbyLine
 import polaris.engine.NearbyLines
 import polaris.engine.StopName
-import polaris.engine.TripPlanner
 
 /**
  * Every departure for one ride of a route, as a page ([RideBoard]): opened from its page's
@@ -74,12 +73,13 @@ fun BoardScreen(key: BoardPage, graph: AppGraph, onBack: () -> Unit) {
     val trip = remember(tripVersion, journey?.id) { journey?.let { graph.trips.following(it.id) } }
     val plan = rememberPlan(graph, journey, query, now, enabled = trip == null)
     FollowRoute(graph, journey, query, showing = leg, enabled = trip == null)
-    // The route stays drawn; the map frames the stop, close enough in for each bus to say when it's due.
-    val watch = leg?.takeIf { TripPlanner.isSoon(it, now) }?.let(graph.planner::watch)
-    val yours = leg?.let { if (trip != null) trip.board(it)?.planned else plan?.service(it) }?.let { BusSnapshot.vehicle(it.id) }
-    val content = remember(journey, leg, night, watch, yours) {
+    // The route stays drawn; the map frames the stop, close enough in for each bus to say its line.
+    val busRide = journey?.let { RouteStep.busRide(it, opened = key.legId, focused = null, now) }
+    val watch = busRide?.let(graph.planner::watch)
+    val yours = busRide?.let { if (trip != null) trip.board(it)?.planned else plan?.service(it) }?.let { BusSnapshot.vehicle(it.id) }
+    val content = remember(journey, leg, night, watch, busRide?.id, yours) {
         val drawing = journey?.let { JourneyMap.drawing(it, night, query?.origin?.takeUnless { p -> p.isCurrentLocation }?.coordinate, query?.destination?.takeUnless { p -> p.isCurrentLocation }?.coordinate) }
-        MapScene.Content(drawing, frame = leg?.start?.let { JourneyMap.around(it) } ?: drawing?.bounds, busWatch = watch, busMarks = LiveBusStore.Marks(yours, onlyComing = true), holdsBus = true)
+        MapScene.Content(drawing, frame = leg?.start?.let { JourneyMap.around(it) } ?: drawing?.bounds, busWatch = watch, busMarks = LiveBusStore.Marks(yours, onlyComing = true), holdsBus = busRide?.id == key.legId)
     }
     SceneEffect(key, content)
     val title = leg?.let { StopName.short(it.fromName) } ?: stringResource(R.string.board_title)

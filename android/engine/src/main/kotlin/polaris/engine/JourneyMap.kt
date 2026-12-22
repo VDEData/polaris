@@ -35,6 +35,9 @@ object JourneyMap {
         enum class Kind { origin, change, destination }
     }
 
+    /** Where you get on or off a ride, drawn as a ring in its line's colour as on the route's page. */
+    data class Ring(val coordinate: Coordinate, val name: String, val color: RGB, val busLine: String? = null)
+
     data class Bounds(val south: Double, val west: Double, val north: Double, val east: Double) {
         /** A box no bigger than a street corner (a single point): centre on it instead of fitting. */
         val isPoint: Boolean get() = abs(north - south) < 1e-4 && abs(east - west) < 1e-4
@@ -60,7 +63,7 @@ object JourneyMap {
         return Bounds(stop.latitude - lat, stop.longitude - lon, stop.latitude + lat, stop.longitude + lon)
     }
 
-    data class Drawing(val lines: List<Line>, val stops: List<Stop>, val bounds: Bounds?)
+    data class Drawing(val lines: List<Line>, val stops: List<Stop>, val bounds: Bounds?, val rings: List<Ring> = emptyList())
 
     /** Near-black lines (the Northern) vanish on night paper, so at night they lift to grey, as `Theme.line` does on iOS. */
     val nightLift = RGB(0.64, 0.67, 0.74)
@@ -92,7 +95,7 @@ object JourneyMap {
             coordinate ?: return
             // A change drawn twice (off one line, on the next a few metres away) is one stop;
             // preserve busLine metadata if a bus leg touches an already-added endpoint.
-            val existingIdx = stops.indexOfFirst { metres(it.coordinate, coordinate) < 40 }
+            val existingIdx = stops.indexOfFirst { metres(it.coordinate, coordinate) < SAME_PLACE }
             if (existingIdx >= 0) {
                 if (busLine != null && stops[existingIdx].busLine == null) {
                     stops[existingIdx] = stops[existingIdx].copy(busLine = busLine)
@@ -116,8 +119,20 @@ object JourneyMap {
             south = all.minOf { it.latitude }, west = all.minOf { it.longitude },
             north = all.maxOf { it.latitude }, east = all.maxOf { it.longitude },
         )
-        return Drawing(lines, stops.sortedBy { it.kind != Stop.Kind.change }, bounds)
+        // Every ride's own ends, also where one is the place you start from or change at. Getting off at the
+        // destination itself, the star is there.
+        val end = stops.firstOrNull { it.kind == Stop.Kind.destination }?.coordinate
+        val rings = lines.filterNot { it.isWalk }.flatMap { line ->
+            val leg = legs[line.legIndex]
+            val busLine = if (leg.mode == LegMode.bus) leg.line else null
+            val color = line.color ?: unknownLine
+            listOf(Ring(line.points.first(), leg.fromName, color, busLine), Ring(line.points.last(), leg.toName, color, busLine))
+        }.filterNot { ring -> end != null && metres(ring.coordinate, end) < SAME_PLACE }
+        return Drawing(lines, stops.sortedBy { it.kind != Stop.Kind.change }, bounds, rings)
     }
+
+    /** Two stops nearer than this are one place on the map. */
+    private const val SAME_PLACE = 40.0
 
     /** The lines as GeoJSON, with `color` ("#RRGGBB") and `walk` on each feature for the style to read. */
     fun linesGeoJson(drawing: Drawing): String = featureCollection(drawing.lines.map { line ->
@@ -134,7 +149,22 @@ object JourneyMap {
         )
     })
 
-    /** The stops as GeoJSON points, with `kind` and `name`. */
+    /** The rings as GeoJSON points, with `color`, `name` and a bus's `busLine`. */
+    fun ringsGeoJson(drawing: Drawing): String = featureCollection(drawing.rings.map { ring ->
+        feature(
+            geometry = buildJsonObject {
+                put("type", "Point")
+                put("coordinates", position(ring.coordinate))
+            },
+            properties = buildJsonObject {
+                put("color", hex(ring.color))
+                put("name", ring.name)
+                ring.busLine?.let { put("busLine", it) }
+            },
+        )
+    })
+
+    /** The stops as GeoJSON points, with `kind` and `name`, and `ringed` where a ride's ring is drawn over the place you start from. */
     fun stopsGeoJson(drawing: Drawing): String = featureCollection(drawing.stops.map { stop ->
         feature(
             geometry = buildJsonObject {
@@ -145,6 +175,7 @@ object JourneyMap {
                 put("kind", stop.kind.name)
                 put("name", stop.name)
                 stop.busLine?.let { put("busLine", it) }
+                put("ringed", drawing.rings.any { metres(it.coordinate, stop.coordinate) < SAME_PLACE })
             },
         )
     })

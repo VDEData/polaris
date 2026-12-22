@@ -255,6 +255,39 @@ class MultiBusTest {
         assertTrue(!LiveBusStore.isUnder(yours, yours, 0.0), "before the map has a scale nothing is hidden")
     }
 
+    /** On a route's map only yours, and one you've tapped, says when it's due; the rest are named where there's room. */
+    @Test fun onlyYoursSaysWhenItsDueAndNoneIsDrawnOverAnother() {
+        val scale = 0.0001
+        fun bus(id: String, across: Double, due: Int) = LiveBusStore.DrawnBus(id, "73", "73",
+            Coordinate(51.53, -0.12 + across * scale / kotlin.math.cos(Math.toRadians(51.53))), null, "",
+            dueAtBoarding = after(due * 60), stopsAway = 3, isYours = false, isSelected = false, waiting = false)
+        val buses = listOf(bus("yours", 0.0, 3), bus("under", 10.0, 4), bus("next", 120.0, 6), bus("beside", 160.0, 7), bus("far", 400.0, 9))
+        fun marks(yours: String?, selected: String? = null, whole: Boolean = false, at: Double = scale) =
+            LiveBusStore.marks(buses, yours, selected, whole, at).mapValues { it.value.name }
+        assertEquals(mapOf("yours" to "due", "next" to "line", "beside" to "dot", "far" to "line"), marks("yours"))
+        assertEquals("due", marks("yours", selected = "far")["far"])
+        assertEquals(mapOf("yours" to "due", "next" to "dot", "beside" to "dot", "far" to "dot"), marks("yours", whole = true))
+        // None is yours yet: they all say, but not over each other.
+        assertEquals(mapOf("yours" to "due", "under" to "dot", "next" to "due", "beside" to "dot", "far" to "due"), marks(null))
+        assertEquals(5, marks("yours", at = 0.0).size, "before the map has a scale nothing is hidden")
+    }
+
+    /** A stop's own map says when every bus is due, so the map is told whose buses these are. */
+    @Test fun theMapKnowsARoutesBusesFromAStops() = runTest {
+        val store = store { if (it.arrivalLines != null) json(arrivalsJson(*bus380)) else route(it) }
+        follow(store, watchBoth)
+        assertTrue(!store.rendered.value.isRoute)
+        store.mark(LiveBusStore.Marks())
+        assertTrue(store.rendered.value.isRoute)
+        passTime(2.0)
+        assertTrue(store.rendered.value.isRoute)
+        store.mark(null)
+        assertTrue(!store.rendered.value.isRoute)
+        // In Go nothing says which is yours until it's known, and it's still your route.
+        follow(store, watchBoth.copy(isGoMode = true))
+        assertTrue(store.rendered.value.isRoute)
+    }
+
     @Test fun aBusKeepsMovingAsTfLDropsTheStopsBehindIt() = runTest {
         // Slow to the first stop, then quicker: the stops ahead are no guide to the stretch it's on.
         val calls = listOf(5, 185, 245, 305).mapIndexed { stop, at -> prediction("BUS", "244", stop, at) }

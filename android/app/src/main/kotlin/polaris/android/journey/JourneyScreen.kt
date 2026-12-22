@@ -67,7 +67,6 @@ import polaris.engine.LiveBusStore
 import polaris.engine.Loadable
 import polaris.engine.RouteAlert
 import polaris.engine.TfLLines
-import polaris.engine.TripPlanner
 
 /**
  * One route (iOS's `JourneySheet`): when to leave, when you're there and Go, held above one line
@@ -143,18 +142,14 @@ fun JourneyScreen(
 
     // The map: this route alone, framed; a step tapped is framed on its own. The buses are the ones
     // coming for the ride picked out, or the first soon enough for TfL to have any.
-    val busRide = when {
-        journey == null -> null
-        docks && dockedLeg != null -> dockedLeg.takeIf { TripPlanner.isSoon(it, now) }
-        else -> journey.legs.filter { BusWatch.fromLeg(it) != null && TripPlanner.isSoon(it, now) }.let { rides -> rides.firstOrNull { it.id == focused } ?: rides.firstOrNull() }
-    }
+    val busRide = journey?.let { RouteStep.busRide(it, dockedLeg?.id?.takeIf { docks }, focused, now) }
     val busWatch = busRide?.let(planner::watch)
     val yours = busRide?.let { if (following != null) following.board(it)?.planned else plan?.service(it) }?.let { BusSnapshot.vehicle(it.id) }
     val atStop = dockedLeg?.takeIf { docks }
     val window = framedAgainKey()
     // A step tapped again is framed again: the map may have been moved since.
     var asked by rememberSaveable { mutableIntStateOf(0) }
-    val content = remember(journey, query, night, focused, busWatch, yours, atStop, window, asked) {
+    val content = remember(journey, query, night, focused, busWatch, busRide?.id, yours, atStop, window, asked) {
         journey?.let { j ->
             val drawing = JourneyMap.drawing(j, night, query?.origin?.takeUnless { it.isCurrentLocation }?.coordinate, query?.destination?.takeUnless { it.isCurrentLocation }?.coordinate)
             val leg = j.legs.firstOrNull { it.id == focused }
@@ -163,7 +158,7 @@ fun JourneyScreen(
             MapScene.Content(
                 drawing = drawing, frame = frame ?: drawing.bounds, fitKey = "$window:$asked",
                 busWatch = busWatch, busMarks = LiveBusStore.Marks(yours, onlyComing = true, isWholeRoute = atStop == null),
-                holdsBus = atStop != null || leg == null || BusWatch.fromLeg(leg) != null,
+                holdsBus = if (atStop != null) atStop.id == busRide?.id else leg == null || BusWatch.fromLeg(leg) != null,
                 allowsBusStopLayer = true, muteBusStops = true, allowJourneyStopTap = true,
             )
         } ?: MapScene.Content()

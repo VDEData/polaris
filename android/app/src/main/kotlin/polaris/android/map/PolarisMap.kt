@@ -313,7 +313,7 @@ fun PolarisMap(
                 val interp = PolarisBusLayers.interpolatePositions(startPositions, state.buses, fraction)
                 PolarisBusLayers.showBuses(
                     context, s, cache, colors, state.buses, interp, latestClock(),
-                    PolarisBusLayers.degreesPerDp(m, mapSize.width, mapSize.height, density.density),
+                    PolarisBusLayers.degreesPerDp(m, mapSize.width, mapSize.height, density.density), state.isRoute,
                 )
                 previousPositions = interp
                 if (step < steps) delay(stepMs)
@@ -605,14 +605,16 @@ private object JourneyLayers {
     const val LINES = "polaris-journey-lines"
     const val OTHERS = "polaris-other-lines"
     const val STOPS = "polaris-journey-stops"
+    const val RINGS = "polaris-journey-rings"
     const val STAR = "polaris-star"
     const val ESTIMATE = "polaris-estimate"
 
     fun install(context: Context, style: Style, colors: PolarisColors) {
-        style.addImage(STAR, starBitmap(context))
+        style.addImage(STAR, starBitmap(context, colors.surface.toArgb()))
         style.addSource(GeoJsonSource(OTHERS))
         style.addSource(GeoJsonSource(LINES))
         style.addSource(GeoJsonSource(STOPS))
+        style.addSource(GeoJsonSource(RINGS))
         style.addSource(GeoJsonSource(ESTIMATE))
         val transit = Expression.eq(Expression.get("walk"), Expression.literal(false))
         val walk = Expression.eq(Expression.get("walk"), Expression.literal(true))
@@ -649,16 +651,16 @@ private object JourneyLayers {
         )
         fun kind(name: String) = Expression.eq(Expression.get("kind"), Expression.literal(name))
         style.addLayer(
-            // Changes only once zoomed in: across a whole city they sit on top of the ends.
-            CircleLayer("polaris-stop", STOPS).withFilter(kind("change")).withProperties(
-                // On the dark map the outline is the light ink, or the ring all but vanishes.
+            // Where you get on and off, in the line's colour as on the page.
+            CircleLayer("polaris-stop", RINGS).withProperties(
                 PropertyFactory.circleRadius(5f), PropertyFactory.circleColor(colors.surface.toArgb()),
-                PropertyFactory.circleStrokeColor((if (colors.isNight) colors.ink else colors.banner).toArgb()), PropertyFactory.circleStrokeWidth(2.5f),
-            ).apply { minZoom = 12.5f },
+                PropertyFactory.circleStrokeColor(Expression.toColor(Expression.get("color"))), PropertyFactory.circleStrokeWidth(3f),
+            ),
         )
         style.addLayer(
-            // A ring, not a filled dot: the person's own location is the filled blue dot.
-            CircleLayer("polaris-origin", STOPS).withFilter(kind("origin")).withProperties(
+            // A ring, not a filled dot: the person's own location is the filled blue dot. Starting at the
+            // stop itself, the ride's ring is the one drawn.
+            CircleLayer("polaris-origin", STOPS).withFilter(Expression.all(kind("origin"), Expression.eq(Expression.get("ringed"), Expression.literal(false)))).withProperties(
                 PropertyFactory.circleRadius(6f), PropertyFactory.circleColor((if (colors.isNight) colors.ink else colors.surface).toArgb()),
                 PropertyFactory.circleStrokeColor(colors.here.toArgb()), PropertyFactory.circleStrokeWidth(3f),
             ),
@@ -684,6 +686,7 @@ private object JourneyLayers {
         )
         style.getSourceAs<GeoJsonSource>(LINES)?.setGeoJson(drawing?.let(JourneyMap::linesGeoJson) ?: empty)
         style.getSourceAs<GeoJsonSource>(STOPS)?.setGeoJson(drawing?.let(JourneyMap::stopsGeoJson) ?: empty)
+        style.getSourceAs<GeoJsonSource>(RINGS)?.setGeoJson(drawing?.let(JourneyMap::ringsGeoJson) ?: empty)
     }
 
     fun estimate(style: Style, at: polaris.engine.Coordinate?) {
@@ -692,9 +695,9 @@ private object JourneyLayers {
         style.getSourceAs<GeoJsonSource>(ESTIMATE)?.setGeoJson(point ?: empty)
     }
 
-    /** The north star (Theme.swift's `NorthStar`), gold with a navy edge, for where the journey ends. */
-    private fun starBitmap(context: Context): Bitmap {
-        val size = (28 * context.resources.displayMetrics.density).toInt()
+    /** The north star (Theme.swift's `NorthStar`), gold with a navy edge on a disc of [ground], for where the journey ends. */
+    private fun starBitmap(context: Context, ground: Int): Bitmap {
+        val size = (30 * context.resources.displayMetrics.density).toInt()
         val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         val c = size / 2f
@@ -709,6 +712,8 @@ private object JourneyLayers {
             quadTo(c - waist, c - waist, c, c - v)
             close()
         }
+        // So the line that ends there doesn't run through its waist.
+        canvas.drawCircle(c, c, size * 0.37f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = ground })
         canvas.drawPath(path, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = PolarisColors.Gold.toArgb() })
         canvas.drawPath(path, Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = PolarisColors.Navy.toArgb(); style = Paint.Style.STROKE; strokeWidth = size * 0.05f; strokeJoin = Paint.Join.ROUND

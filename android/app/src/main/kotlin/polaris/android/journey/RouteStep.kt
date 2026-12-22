@@ -1,6 +1,7 @@
 package polaris.android.journey
 
 import polaris.engine.BusSnapshot
+import polaris.engine.BusWatch
 import polaris.engine.Departure
 import polaris.engine.DepartureBoard
 import polaris.engine.Journey
@@ -73,6 +74,16 @@ internal data class RouteStep(
         }
 
         fun isShared(leg: Leg, board: DepartureBoard?): Boolean = lines(leg, board).size > 1
+
+        /**
+         * The ride whose buses the map follows: the one whose departures are [opened], or the step picked
+         * out ([focused]), else the first soon enough for TfL to have any. A train's departures leave the
+         * buses you're waiting for on the map.
+         */
+        fun busRide(journey: Journey, opened: String?, focused: String?, now: Instant): Leg? {
+            val rides = journey.legs.filter { BusWatch.fromLeg(it) != null && TripPlanner.isSoon(it, now) }
+            return rides.firstOrNull { it.id == opened } ?: rides.firstOrNull { it.id == focused } ?: rides.firstOrNull()
+        }
 
         /**
          * The steps of [journey] by [plan], or by [trip] while Go follows it.
