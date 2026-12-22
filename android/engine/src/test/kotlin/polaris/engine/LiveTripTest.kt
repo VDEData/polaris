@@ -38,6 +38,21 @@ internal object Go {
             sources = listOf(SourceTag(ProviderID.tfl, "Fastest")))
     }
 
+    /** Walk A→B, the 25 bus B→C (about 1.8 km east), walk C→D. */
+    fun busJourney(t0: Instant = this.t0): Journey {
+        val journey = journey(t0)
+        return journey.copy(legs = journey.legs.mapIndexed { i, leg -> if (i == 1) leg.copy(mode = LegMode.bus, line = "25", platform = null) else leg })
+    }
+
+    /** [metres] east of B, on the bus's road. */
+    fun alongRide(metres: Double) = east(b, metres)
+
+    /** [metres] east of [from]. */
+    fun east(from: Coordinate, metres: Double) = Coordinate(from.latitude, from.longitude + metres / (111_320 * cos(from.latitude * Math.PI / 180)))
+
+    /** [metres] south of [from]. */
+    fun south(from: Coordinate, metres: Double) = Coordinate(from.latitude - metres / 110_540, from.longitude)
+
     // DepartureTests.swift's recorded Northern line from King's Cross.
     val kingsCross = Coordinate(51.5306, -0.1240)
     val bank = Coordinate(51.5133, -0.0886)
@@ -111,6 +126,9 @@ internal class RecordedAlerts : TripAlertScheduling {
     override fun schedule(alerts: List<TripAlert>) { pending = alerts; schedules += 1 }
     override fun cancel() { pending = emptyList() }
     override fun offer(message: ReplanMessage?) { offered = message }
+    /** The ones shown at once, in order. */
+    val immediate = mutableListOf<TripAlert>()
+    override fun notifyNow(alert: TripAlert) { immediate += alert }
     fun time(id: String): Instant? = pending.firstOrNull { it.id == id }?.date
     fun kind(id: String): TripAlert.Kind? = pending.firstOrNull { it.id == id }?.kind
 }
@@ -140,8 +158,11 @@ internal class Drive(
     saved: SavedTrip? = null,
     savedFix: LiveTrip.Fix? = null,
     val store: TripStore? = null,
+    live: LiveRides = LiveRides.None,
 ) {
     var clock: Instant = start
+    /** Whether the phone lets Go see where you are. */
+    var locationAllowed = true
     var fix: LiveTrip.Fix? = savedFix ?: fix?.let { LiveTrip.Fix(it, start) }
     var boards: MutableMap<String, DepartureBoard> = boards.toMutableMap()
     val alerts = RecordedAlerts()
@@ -163,6 +184,7 @@ internal class Drive(
             journey = saved?.journey ?: journey, query = saved?.query ?: query, scope = scope,
             clock = { clock }, fixSource = { this.fix }, timetable = { this.boards[it.id] }, loadBoard = { loaded += it.id; onLoad(it) },
             alerts = alerts, search = search, isOnline = { online }, presenter = presenter, store = store, saved = saved,
+            live = live, locationAllowed = { locationAllowed },
         )
     }
 
@@ -183,13 +205,28 @@ internal class Drive(
         lastLook = clock
     }
 
+    /** The clock moves on to [at], with a fix taken then at [place]. */
+    fun see(at: Instant, place: Coordinate, speed: Double? = null, course: Double? = null, accuracy: Double? = 10.0) {
+        clock = at
+        fix = LiveTrip.Fix(place, at, speed, accuracy, course)
+        refresh()
+    }
+
+    /** The clock moves on to [at] with no fix at all: underground. */
+    fun lose(at: Instant) {
+        clock = at
+        fix = null
+        refresh()
+    }
+
     /**
      * The app's own ticks, a minute apart at most (Android stops them only in the background), from
      * the last look up to [until], the fix unchanged. Swift's tests jump minutes between looks,
      * which Android's [LiveTrip.GAP_SECONDS] rule takes for the app coming back from the background.
      */
-    fun steady(until: String) {
-        val end = Go.at(until)
+    fun steady(until: String) = steady(Go.at(until))
+
+    fun steady(end: Instant) {
         // Never back before the clock (a tap may have moved it on since the last look).
         var t = maxOf((lastLook ?: clock).plusSeconds(60), clock)
         while (t < end) {
@@ -395,14 +432,8 @@ class LiveTripTest {
 
     // Already aboard
 
-    /** Walk A→B, the 25 bus B→C (about 1.8 km east), walk C→D. */
-    private fun busJourney(t0: Instant): Journey {
-        val journey = Go.journey(t0)
-        return journey.copy(legs = journey.legs.mapIndexed { i, leg -> if (i == 1) leg.copy(mode = LegMode.bus, line = "25", platform = null) else leg })
-    }
-
-    /** [metres] east of B, on the bus's road. */
-    private fun alongRide(metres: Double) = Coordinate(b.latitude, b.longitude + metres / (111_320 * cos(b.latitude * Math.PI / 180)))
+    private fun busJourney(t0: Instant) = Go.busJourney(t0)
+    private fun alongRide(metres: Double) = Go.alongRide(metres)
 
     @Test fun noticesYoureAlreadyOnTheBus() {
         val journey = busJourney(t0)

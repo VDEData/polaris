@@ -490,6 +490,68 @@ class TripRestoreTest {
         assertNull(SavedTrip.decode("{not json"))
     }
 
+    /** Saying you missed it is kept, and a fix that then shows you moving is the next one, not the one you missed. */
+    @Test fun explicitMissSurvivesSaveAndIsRespectedByAutoBoarding() = runTest {
+        val journey = Go.bakerloo
+        val drive = Drive(this, journey, at("06:38:00"), Go.bakerlooBoards(journey), Go.paddington)
+        drive.tick("06:38:00", Go.paddington)
+        drive.steady("06:42:10")
+        val trip = drive.trip
+        trip.missedIt()
+        assertTrue(trip.saidMissed && trip.missedRide)
+        val back = assertNotNull(SavedTrip.decode(SavedTrip.encode(trip.saved)))
+        assertEquals(trip.gone, back.gone)
+        assertEquals(trip.missedSaid, back.missedSaid)
+        val line = journey.legs[1].path
+        for (i in 0..4) drive.see(at("06:42:20").plusSeconds(i * 3L), PathProgress.point(130.0 + i * 28, line)!!, 9.0)
+        assertTrue(trip.boarded)
+        assertEquals(at("06:44:00"), trip.yourDeparture?.scheduled)
+    }
+
+    @Test fun gpsConfirmedMissSurvivesSaveAndRelaunchWithoutReAsking() = runTest {
+        val journey = Go.bakerloo
+        val drive = Drive(this, journey, at("06:38:00"), Go.bakerlooBoards(journey), Go.paddington)
+        drive.tick("06:38:00", Go.paddington)
+        drive.steady("06:42:20")
+        drive.tick("06:42:20", Go.paddington)
+        assertTrue(drive.trip.missedRide && drive.trip.missedSeenFor != null)
+        // Opened again a little way from the stop.
+        val back = assertNotNull(SavedTrip.decode(SavedTrip.encode(drive.trip.saved)))
+        val again = Drive(this, journey, at("06:43:00"), Go.bakerlooBoards(journey), null, saved = back,
+            savedFix = LiveTrip.Fix(PathProgress.point(260.0, journey.legs[1].path)!!, at("06:43:00")))
+        again.trip.catchUp()
+        assertTrue(again.trip.missedRide)
+        assertNull(again.trip.asking)
+    }
+
+    /** Asked about, then the phone lets Polaris go: opened again, it's still the same question about the same train. */
+    @Test fun theQuestionSurvivesARelaunch() = runTest {
+        val journey = Go.bakerloo
+        val drive = Drive(this, journey, at("06:38:00"), Go.bakerlooBoards(journey), Go.paddington)
+        drive.steady("06:42:30")
+        assertEquals(at("06:41:00"), drive.trip.asking?.departure)
+        val back = assertNotNull(SavedTrip.decode(SavedTrip.encode(drive.trip.saved)))
+        val again = Drive(this, journey, at("06:47:00"), Go.bakerlooBoards(journey), null, saved = back)
+        again.start()
+        again.tick("06:47:02")
+        assertEquals(at("06:41:00"), again.trip.asking?.departure)
+        again.trip.take(LiveTrip.Step.Boarded(journey.legs[1]))
+        assertEquals(at("06:41:00"), again.trip.yourDeparture?.expected)
+    }
+
+    /** Polaris let go while you waited, and opened after the train had left: it asks about that one. */
+    @Test fun aTrainThatLeftWhilePolarisWasClosedIsAskedAbout() = runTest {
+        val journey = Go.bakerloo
+        val drive = Drive(this, journey, at("06:38:00"), Go.bakerlooBoards(journey), Go.paddington)
+        drive.tick("06:38:00", Go.paddington)
+        val back = assertNotNull(SavedTrip.decode(SavedTrip.encode(drive.trip.saved)))
+        val again = Drive(this, journey, at("06:45:10"), Go.bakerlooBoards(journey), null, saved = back)
+        again.start()
+        again.tick("06:45:12")
+        assertEquals(1, again.trip.legIndex)
+        assertEquals(at("06:41:00"), again.trip.asking?.departure)
+    }
+
     /** A recorded TfL journey (the shared fixture), mid-ride, as Go would save it. */
     private fun recordedSavedTrip(): SavedTrip {
         val journeys = TfLProvider.parse(Fixtures.bytes("tfl-journeys.json"), "Fastest")

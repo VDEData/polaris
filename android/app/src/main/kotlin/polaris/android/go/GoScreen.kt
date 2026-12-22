@@ -1,5 +1,7 @@
 package polaris.android.go
 
+import android.content.Intent
+import android.provider.Settings
 import polaris.android.ui.keepLastTwo
 import polaris.android.ui.ButtonIcon
 import polaris.android.ui.OutlineButton
@@ -54,6 +56,7 @@ import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -71,6 +74,7 @@ import polaris.android.shell.MapScene
 import polaris.android.shell.SceneEffect
 import polaris.android.shell.SheetPage
 import polaris.android.ui.FractalStar
+import polaris.android.ui.HalfDialog
 import polaris.android.ui.LegStrip
 import polaris.android.ui.LinePill
 import polaris.android.ui.Symbol
@@ -79,7 +83,7 @@ import polaris.android.ui.onLineColor
 import polaris.android.ui.polaris
 import polaris.android.ui.surface
 import polaris.android.ui.lineColor
-import polaris.android.trip.approximateOnly
+import polaris.android.trip.LocationProblem
 import polaris.engine.BusWatch
 import polaris.engine.JourneyMap
 import polaris.engine.Connection
@@ -91,9 +95,10 @@ import java.time.Instant
 
 /**
  * Go, the live trip (iOS's `LiveGuide` and `GuidanceBanner`): across the top of the map, the
- * instruction for now; in the sheet, when you'll arrive with End, a faster way when there is one,
- * the step button, whether you'll make the next ride, its live departures, and the steps (tap one
- * to jump to it). The trip itself lives in [polaris.android.trip.TripSession], so leaving this page
+ * instruction for now; in the sheet, when you'll arrive with End, what only you can say (did you
+ * get on, have you gone past your stop), a faster way when there is one, the step button, whether
+ * you'll make the next ride, its live departures, and the steps (tap one to jump to it). The trip
+ * itself lives in [polaris.android.trip.TripSession], so leaving this page
  * (system back) doesn't stop it: the journey page and Home offer the way back, and End stops it.
  *
  * Its rest is the low bar (its own top row and the step button), so the map leads, as on iOS.
@@ -114,38 +119,42 @@ fun GoScreen(key: GoPage, graph: AppGraph, openSettings: () -> Unit, onLeave: ()
         }
         return
     }
-    // Read on every change of the trip (its own two-second looks, a tap, a board coming in).
+    // Read whenever the trip changes what's shown here (its own looks, a tap, a board coming in).
     @Suppress("UNUSED_EXPRESSION") version
+    // A board being looked up, or failing, changes nothing in the trip but is shown here.
+    val boards by graph.departures.version.collectAsStateWithLifecycle()
+    @Suppress("UNUSED_EXPRESSION") boards
     val now = secondsWhenClose(trip, graph.clock)
     // Checked when the page comes back on screen (from the system settings, say).
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     val resumed by lifecycle.currentStateFlow.collectAsStateWithLifecycle()
-    val notificationsOff = remember(resumed, version) { android.os.Build.VERSION.SDK_INT >= 33 && graph.notifier?.allowed == false }
-    val pageContext = LocalContext.current
-    // Approximate location only: Go can't follow you, and says how to let it.
-    val approximate = remember(resumed, version) { approximateOnly(pageContext) }
-    LaunchedEffect(approximate) { if (!approximate) graph.notifier?.startService() }
-    // Turned on in the settings during the trip: the trip appears in the shade at once. Only on
-    // that change, not each time the page is shown (the service is already running then).
-    var wasOff by rememberSaveable { mutableStateOf(notificationsOff) }
-    LaunchedEffect(notificationsOff) {
-        if (wasOff && !notificationsOff) graph.notifier?.let { n -> n.start(trip.query.destination.name, trip.card(), adopt = true) }
-        wasOff = notificationsOff
-    }
+    val notificationsOff = remember(resumed, version) { graph.notifier?.allowed == false }
+    // Why Go can't follow you, if it can't, with the way to let it: whatever the step, but not before it means to or once there.
+    val problem = remember(resumed, version) { graph.tracker.problem }.takeUnless { trip.isUpcoming || trip.arrived }
     val end: () -> Unit = {
         graph.trips.end()
         onLeave()
     }
+    // Ending stops the alerts, and a step tapped by mistake moves the whole trip: each is asked first.
+    var ending by rememberSaveable { mutableStateOf(false) }
+    var jumping by rememberSaveable { mutableStateOf<Int?>(null) }
+    if (ending && !trip.arrived) EndDialog(onEnd = { ending = false; end() }, onKeep = { ending = false })
+    jumping?.let { index ->
+        if (trip.arrived || index == trip.legIndex || index !in trip.journey.legs.indices) LaunchedEffect(index) { jumping = null }
+        else JumpDialog(trip, index, words, onJump = { jumping = null; trip.select(index) }, onCancel = { jumping = null })
+    }
+    // Once there, there's nothing left to stop.
+    val askEnd: () -> Unit = { if (trip.arrived) end() else ending = true }
 
     // The trip is one object that changes inside, so each part is handed what it shows (Compose
     // skips a part whose arguments haven't changed, and doesn't count an argument it never reads).
     GoMap(key, trip, trip.journey, trip.legIndex, trip.estimatedPosition)
     // A new faster way raises the sheet from its low rest so the card and its buttons are whole,
-    // as iOS does (wide open the card already shows it).
+    // as iOS does (wide open the card already shows it). So does a question.
     val sheet = LocalSheet.current
-    val offered = trip.offer?.journey?.id
-    // A faster way raises the sheet so its card, Switch and Keep my route together, is in view: to
-    // half, or at large text (where the choices stack) to full.
+    val offered = trip.offer?.journey?.id ?: trip.asking?.let { "asking.${it.leg}.${it.departure}" } ?: if (trip.overshot) "past.${trip.legIndex}" else null
+    // It raises the sheet so its card, with both its choices, is in view: to half, or at large text
+    // (where the choices stack) to full.
     val largeText = LocalDensity.current.fontScale >= 1.5f
     // Never from under the person's finger (it waits for a drag to end), and back to their own rest
     // when the offer goes.
@@ -170,8 +179,9 @@ fun GoScreen(key: GoPage, graph: AppGraph, openSettings: () -> Unit, onLeave: ()
 
     SheetPage(key, bar = {
         Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Header(trip, words, openSettings, end)
-            StepButton(trip, words)
+            Header(trip, words, openSettings, askEnd)
+            UndoRow(trip, words)
+            if (trip.asking != null || trip.overshot) Question(trip, words) else StepButton(trip, words)
         }
     }) {
         val list = rememberLazyListState()
@@ -183,17 +193,28 @@ fun GoScreen(key: GoPage, graph: AppGraph, openSettings: () -> Unit, onLeave: ()
         ) {
             // Every slot is always there, empty when it has nothing to show, so a list restored
             // after the process was ended finds its place before the trip's later parts arrive.
-            slot("header") { Header(trip, words, openSettings, end) }
+            slot("header") { Header(trip, words, openSettings, askEnd) }
+            slot("undo", if (trip.undo != null) ({ UndoRow(trip, words) }) else null)
+            // What only you can say comes first, so a faster way never buries it.
+            slot("question", if (trip.asking != null || trip.overshot) ({ Question(trip, words) }) else null)
             // A faster way leads, above the step: it's the decision to make now.
             val offer = trip.offerMessage
             val status = replanLine(trip)
+            // No signal, asked by hand: asked again from the same place.
+            val again = trip.canFindFaster && status is Line.Message && status.message is ReplanMessage.NoSignal
             slot("lead", if (offer != null || status != null) ({
-                if (offer != null) OfferCard(trip, words.said(offer), trip.offer) else if (status != null) StatusCard(status, words)
+                if (offer != null) OfferCard(trip, words.said(offer), trip.offer)
+                else if (status != null) StatusCard(status, words, if (again) trip::findFaster else null)
             }) else null)
-            slot("step") { StepButton(trip, words) }
-            slot("precise", if (approximate) ({ PreciseLocation() }) else null)
-            slot("connection") { if (!approximate) WillYouMakeIt(trip, words, now) }
-            slot("faster", if (trip.canFindFaster) ({
+            slot("step", if (trip.manualStep != null && !trip.overshot) ({ StepButton(trip, words) }) else null)
+            slot("later", if (trip.isUpcoming) ({
+                val (title, detail) = words.leaveLater(trip)
+                Notice(R.drawable.sym_event, c.tint, title, detail)
+            }) else null)
+            slot("connection", connectionNotice(trip, words, now, problem))
+            slot("ride", rideNotice(trip, words))
+            slot("location", problem?.let { { LocationOff(it) } })
+            slot("faster", if (trip.canFindFaster && !again) ({
                 QuietButton(onClick = trip::findFaster) {
                     ButtonIcon(R.drawable.go_branch)
                     Text(stringResource(R.string.go_find_faster), fontWeight = FontWeight.SemiBold, color = c.tint)
@@ -211,19 +232,14 @@ fun GoScreen(key: GoPage, graph: AppGraph, openSettings: () -> Unit, onLeave: ()
                     DepartureStrip(ride, state, reachable = trip.reachableBy, onOpen = null, now = now)
                 }
             }) else null)
-            slot("steps") { Steps(trip, words) }
-            if (notificationsOff) item(key = "notifications") {
-                // Refused: Go carries on here; the way to change it, never asked again unprompted.
+            slot("steps") { Steps(trip, words, onJump = { jumping = it }) }
+            // Refused, or turned off: Go carries on here; the way to change it, never asked again unprompted.
+            slot("notifications", if (notificationsOff && !trip.arrived) ({
                 val context = LocalContext.current
-                Column(Modifier.fillMaxWidth().surface(c).padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(stringResource(R.string.go_notifications_off), style = MaterialTheme.typography.bodyMedium, color = c.inkSoft)
-                    QuietButton(onClick = {
-                        runCatching {
-                            context.startActivity(android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName))
-                        }
-                    }, modifier = Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.go_notifications_settings)) }
+                Fix(null, stringResource(R.string.go_notifications_off), stringResource(R.string.go_notifications_settings)) {
+                    context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
                 }
-            }
+            }) else null)
         }
     }
 }
@@ -231,7 +247,9 @@ fun GoScreen(key: GoPage, graph: AppGraph, openSettings: () -> Unit, onLeave: ()
 /** The trip's clock, every second inside the last two minutes before a ride leaves (the seconds countdown), else at Go's own looks. */
 @Composable
 private fun secondsWhenClose(trip: LiveTrip, clock: () -> Instant): Instant {
-    val close = trip.isWaiting && trip.rideDeparture.epochSecond - trip.now.epochSecond < 125
+    // A guess at the next one isn't counted down to.
+    val close = trip.isWaiting && !trip.isUpcoming && !trip.timeline.steps[trip.legIndex].isEstimate &&
+        trip.rideDeparture.epochSecond - trip.now.epochSecond < LiveTrip.SECONDS_FROM
     val now by produceState(trip.now, close, trip.now) {
         value = clock()
         while (close) {
@@ -251,7 +269,8 @@ private sealed interface Line {
 private fun replanLine(trip: LiveTrip): Line? = when (val state = trip.replan) {
     is LiveTrip.ReplanState.Looking -> Line.Looking(state.origin.name)
     is LiveTrip.ReplanState.Said -> Line.Message(state.message)
-    else -> trip.replanStatus?.let(Line::Message)
+    // Walking to the ride it is about, the card on whether you'll make it says it; missing one says its own.
+    else -> trip.replanStatus?.takeIf { trip.connection == null && trip.gone == null }?.let(Line::Message)
 }
 
 /** The route on the map, framed on the leg you're on (and the stop you're walking to); the underground estimate as a ring. */
@@ -295,8 +314,11 @@ private fun Banner(key: GoPage, trip: LiveTrip, words: GoWords, now: Instant) {
     val primary = words.primary(trip, now)
     val secondary = words.secondary(trip)
     val offer = trip.offerMessage?.let { words.said(it) }
-    val then = words.then(trip, now)
+    val then = words.then(trip)
     val leg = trip.leg
+    val arrived = trip.arrived
+    // Set for later, the banner names the first ride rather than the walk to it.
+    val named = if (trip.isUpcoming) trip.journey.legs.firstOrNull { it.mode.isTransit } ?: leg else leg
     val night = polaris.isNight
     val content: @Composable () -> Unit = {
         val c = polaris
@@ -309,9 +331,12 @@ private fun Banner(key: GoPage, trip: LiveTrip, words: GoWords, now: Instant) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            if (leg.mode.isTransit) {
-                Box(Modifier.size(44.dp).background(lineColor(leg.lineColor, night), CircleShape).border(1.5.dp, Color.White.copy(alpha = 0.6f), CircleShape), contentAlignment = Alignment.Center) {
-                    Symbol(modeIcon(leg.mode), null, Modifier.size(24.dp), tint = onLineColor(leg.lineColor, night))
+            if (arrived) {
+                // The star marks the destination, as it does on the map.
+                Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) { FractalStar(36.dp, color = c.gold) }
+            } else if (named.mode.isTransit) {
+                Box(Modifier.size(44.dp).background(lineColor(named.lineColor, night), CircleShape).border(1.5.dp, Color.White.copy(alpha = 0.6f), CircleShape), contentAlignment = Alignment.Center) {
+                    Symbol(modeIcon(named.mode), null, Modifier.size(24.dp), tint = onLineColor(named.lineColor, night))
                 }
             } else {
                 Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
@@ -335,24 +360,27 @@ private fun Banner(key: GoPage, trip: LiveTrip, words: GoWords, now: Instant) {
             }
         }
     }
-    DisposableEffect(key, primary, secondary, offer, then, leg.id, night) {
+    DisposableEffect(key, primary, secondary, offer, then, named.id, arrived, night) {
         scene.banner(key, content)
         onDispose { scene.banner(key, null) }
     }
 }
 
 /**
- * TalkBack hears the instruction when the step changes (and when a faster way is offered), not
- * every tick or second; a rotation or fold, which keeps the saved step, says nothing again.
+ * TalkBack hears the instruction when the step changes (and when a faster way is offered or Go
+ * asks something), not every tick or second; a rotation or fold, which keeps the saved step, says
+ * nothing again.
  */
 @Composable
 private fun StepAnnouncement(trip: LiveTrip, words: GoWords, now: Instant) {
     val view = LocalView.current
     var spoken by rememberSaveable { mutableStateOf<String?>(null) }
-    val stepKey = "${trip.journey.id}:${trip.legIndex}:${trip.offer != null}"
+    val stepKey = "${trip.journey.id}:${trip.legIndex}:${trip.offer != null}:${trip.asking?.departure}:${trip.overshot}:${trip.arrived}"
     LaunchedEffect(stepKey) {
         if (spoken != null && spoken != stepKey) {
-            val text = trip.offerMessage?.let { words.said(it).title } ?: view.context.getString(R.string.go_announce_step, words.primary(trip, now), words.secondary(trip))
+            val text = trip.asking?.let { words.question(trip, it).first }
+                ?: trip.offerMessage?.let { words.said(it).title }
+                ?: view.context.getString(R.string.go_announce_step, words.primary(trip, now), words.secondary(trip))
             @Suppress("DEPRECATION") view.announceForAccessibility(text)
         }
         spoken = stepKey
@@ -371,11 +399,98 @@ private fun Header(trip: LiveTrip, words: GoWords, openSettings: () -> Unit, end
         }
         val gear = if (LocalDensity.current.fontScale >= 1.5f) 30.dp else 24.dp
         IconButton(onClick = openSettings, modifier = Modifier.size(48.dp)) { Symbol(R.drawable.sym_settings, stringResource(R.string.settings_title), Modifier.size(gear), tint = c.inkSoft) }
-        // An outline, not a wash: the warning colour needs the plain page behind it to stay readable.
-        OutlineButton(onClick = end, modifier = Modifier.semantics { onClick(label = endHint) { end(); true } }, tone = c.warning) {
+        // Once there it only puts the trip away. Before that an outline, not a wash: the warning
+        // colour needs the plain page behind it to stay readable.
+        if (trip.arrived) PrimaryButton(onClick = end) { Text(stringResource(R.string.common_done), maxLines = 1) }
+        else OutlineButton(onClick = end, modifier = Modifier.semantics { onClick(label = endHint) { end(); true } }, tone = c.warning) {
             Text(stringResource(R.string.go_end), maxLines = 1)
         }
     }
+}
+
+/** What Go or a tap has just changed, for as long as it can be taken back. */
+@Composable
+private fun UndoRow(trip: LiveTrip, words: GoWords) {
+    val change = trip.undo ?: return
+    val c = polaris
+    val hint = stringResource(R.string.go_undo_hint)
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(words.undo(change), Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = c.inkSoft)
+        QuietButton(onClick = trip::undoLast, modifier = Modifier.semantics { onClick(label = hint) { trip.undoLast(); true } }) {
+            Text(stringResource(R.string.go_undo), maxLines = 1)
+        }
+    }
+}
+
+/** What Go can't see for itself, with its answers: did you get on the one that left, have you gone past your stop. */
+@Composable
+private fun Question(trip: LiveTrip, words: GoWords) {
+    val c = polaris
+    val asking = trip.asking
+    val (title, detail) = when {
+        asking != null -> words.question(trip, asking)
+        trip.overshot -> stringResource(R.string.go_passed_title, trip.leg.toName) to stringResource(R.string.go_passed_detail)
+        else -> return
+    }
+    Column(Modifier.fillMaxWidth().surface(c, highlighted = true).padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(Modifier.semantics(mergeDescendants = true) {}, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(title, style = MaterialTheme.typography.titleMedium, color = c.ink)
+            Text(keepLastTwo(detail), style = MaterialTheme.typography.bodyMedium, color = c.inkSoft)
+        }
+        if (asking != null) Choices(
+            { m -> TonalButton(onClick = { trip.take(LiveTrip.Step.Boarded(trip.leg)) }, modifier = m) { Text(stringResource(R.string.go_step_on_it)) } },
+            { m -> OutlineButton(onClick = trip::missedIt, modifier = m, tone = c.ink) { Text(stringResource(R.string.go_ask_no)) } },
+        ) else {
+            val find: @Composable (Modifier) -> Unit = { m ->
+                OutlineButton(onClick = trip::findWayFromHere, modifier = m, enabled = !trip.isSearching, tone = c.ink) { Text(stringResource(R.string.go_passed_find), textAlign = TextAlign.Center) }
+            }
+            // Off the last ride somewhere else isn't there yet: only a way from here helps.
+            if (trip.isLastLeg) find(Modifier.fillMaxWidth())
+            else Choices({ m -> TonalButton(onClick = { trip.take(LiveTrip.Step.GotOff(trip.leg)) }, modifier = m) { Text(stringResource(R.string.go_step_off)) } }, find)
+        }
+    }
+}
+
+/** Two choices side by side, or one above the other at large text. */
+@Composable
+private fun Choices(first: @Composable (Modifier) -> Unit, second: @Composable (Modifier) -> Unit) {
+    if (LocalDensity.current.fontScale >= 1.5f) Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        first(Modifier.fillMaxWidth())
+        second(Modifier.fillMaxWidth())
+    } else Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        first(Modifier.weight(1f))
+        second(Modifier.weight(1f))
+    }
+}
+
+/** End, asked first: it stops the alerts too. */
+@Composable
+private fun EndDialog(onEnd: () -> Unit, onKeep: () -> Unit) {
+    HalfDialog(
+        onDismissRequest = onKeep,
+        title = stringResource(R.string.go_end_title),
+        confirmButton = { QuietButton(onClick = onEnd, tone = MaterialTheme.colorScheme.error) { Text(stringResource(R.string.go_end_confirm)) } },
+        dismissButton = { QuietButton(onClick = onKeep) { Text(stringResource(R.string.go_end_keep)) } },
+    ) { Text(stringResource(R.string.go_end_body)) }
+}
+
+/** A tap on another step, asked first: it moves the whole trip there. */
+@Composable
+private fun JumpDialog(trip: LiveTrip, index: Int, words: GoWords, onJump: () -> Unit, onCancel: () -> Unit) {
+    val leg = trip.journey.legs[index]
+    val title = when {
+        leg.mode.isTransit -> stringResource(R.string.go_jump_ride, words.service(trip.activeLeg(index)))
+        index == trip.journey.legs.lastIndex -> stringResource(R.string.go_jump_walk, trip.query.destination.name)
+        // Named as its row is.
+        trip.isChange(index) -> stringResource(R.string.go_jump_change, words.lineOf(trip.activeLeg(index + 1)))
+        else -> stringResource(R.string.go_jump_walk, leg.toName)
+    }
+    HalfDialog(
+        onDismissRequest = onCancel,
+        title = title,
+        confirmButton = { QuietButton(onClick = onJump) { Text(stringResource(R.string.go_jump_confirm)) } },
+        dismissButton = { QuietButton(onClick = onCancel) { Text(stringResource(R.string.common_cancel)) } },
+    ) { Text(stringResource(if (index < trip.legIndex) R.string.go_jump_back_body else R.string.go_jump_body)) }
 }
 
 /** Go's main action: tell it you're on the ride (an earlier one, say, or underground where it can't see), or that you're off. */
@@ -391,6 +506,7 @@ private fun StepButton(trip: LiveTrip, words: GoWords) {
         val icon = when (step) {
             is LiveTrip.Step.Boarded -> modeIcon(step.ride.mode)
             is LiveTrip.Step.GotOff -> R.drawable.sym_directions_walk
+            LiveTrip.Step.Here -> R.drawable.sym_location_on
         }
         Symbol(icon, null, Modifier.size(18.dp), tint = c.tint)
         Spacer(Modifier.width(8.dp))
@@ -399,74 +515,106 @@ private fun StepButton(trip: LiveTrip, words: GoWords) {
 }
 
 /** Will you make it? Your walk against the departure, and what to do if not; or missed; or no fix yet. */
-@Composable
-private fun WillYouMakeIt(trip: LiveTrip, words: GoWords, now: Instant) {
-    val c = polaris
+private fun connectionNotice(trip: LiveTrip, words: GoWords, now: Instant, problem: LocationProblem?): (@Composable () -> Unit)? {
     val connection = trip.connection
     val ride = trip.nextRide
-    when {
-        connection != null && ride != null -> {
-            val departure = trip.nextRideDeparture ?: ride.departure
-            val (icon, tint) = when (connection.verdict) {
-                Connection.Verdict.comfortable -> R.drawable.go_check to c.live
-                Connection.Verdict.tight -> R.drawable.sym_directions_walk to c.warning
-                Connection.Verdict.missing -> R.drawable.sym_warning to c.warning
+    val gone = trip.gone
+    return when {
+        trip.arrived || trip.isUpcoming -> null
+        connection != null && ride != null -> ({
+            val c = polaris
+            // Easily made, so what the timing means for it is the news: a long wait there, or an earlier or later one.
+            val status = trip.replanStatus.takeIf { connection.verdict == Connection.Verdict.comfortable }
+            if (status is ReplanMessage.LongWait) StatusCard(Line.Message(status), words, null) else {
+                val departure = trip.nextRideDeparture ?: ride.departure
+                val (icon, tint) = when (connection.verdict) {
+                    Connection.Verdict.comfortable -> R.drawable.go_check to c.live
+                    Connection.Verdict.tight -> R.drawable.sym_directions_walk to c.warning
+                    Connection.Verdict.missing -> R.drawable.sym_warning to c.warning
+                }
+                val detail = (status as? ReplanMessage.OtherRide)?.let(words::timing)
+                    ?: words.advice(connection, ride, trip.board, trip.ifMissed, trip.query.destination.name, now)
+                Notice(icon, tint, words.connection(connection, ride, departure, trip.platform(ride)), detail)
             }
-            Notice(icon, tint, words.connection(connection, ride, departure, trip.platform(ride)), words.advice(connection, ride, trip.board, trip.ifMissed, trip.query.destination.name, now))
-        }
-        trip.missedRide -> words.missedNext(trip.board(trip.leg), trip.leg, now)?.let { Notice(R.drawable.sym_refresh, c.warning, it, null) }
-        trip.position == null -> Notice(R.drawable.sym_location_on, c.inkSoft, stringResource(R.string.go_no_fix), null)
-        else -> Unit
+        })
+        trip.missedRide && gone != null -> ({
+            val (title, detail) = words.missed(trip, gone)
+            Notice(R.drawable.sym_refresh, polaris.warning, title, detail)
+        })
+        trip.position == null && problem == null -> ({ Notice(R.drawable.sym_location_on, polaris.inkSoft, stringResource(R.string.go_no_fix), null) })
+        else -> null
     }
 }
 
-/** Only approximate location allowed: Go says it needs precise location, with the way to the app's settings. */
+/** On the ride: how many stops are left, or that yours is next. */
+private fun rideNotice(trip: LiveTrip, words: GoWords): (@Composable () -> Unit)? {
+    val progress = trip.rideProgress ?: return null
+    if (trip.overshot) return null
+    if (progress.approachingIsLive) return { Notice(R.drawable.sym_location_on, polaris.warning, stringResource(R.string.go_get_off_next, trip.leg.toName), null) }
+    val (title, detail) = words.progress(trip, progress) ?: return null
+    // A clock for what is worked out, the ride's own picture for what the vehicle says.
+    return { Notice(if (progress.isEstimated) R.drawable.sym_schedule else modeIcon(trip.leg.mode), if (progress.isEstimated) polaris.inkSoft else polaris.live, title, detail) }
+}
+
+/** Why Go can't follow you, and the settings page that lets it. */
 @Composable
-private fun PreciseLocation() {
-    val c = polaris
+private fun LocationOff(problem: LocationProblem) {
     val context = LocalContext.current
+    val app = { context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.fromParts("package", context.packageName, null)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+    val off = stringResource(R.string.go_location_off)
+    when (problem) {
+        LocationProblem.Approximate -> Fix(null, stringResource(R.string.go_precise_needed), stringResource(R.string.go_precise_settings), app)
+        LocationProblem.Denied -> Fix(off, stringResource(R.string.go_location_denied), stringResource(R.string.go_location_allow), app)
+        LocationProblem.PhoneOff -> Fix(off, stringResource(R.string.go_location_phone_off), stringResource(R.string.go_location_turn_on)) {
+            context.startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+        }
+    }
+}
+
+/** Something turned off that Go needs, and the way to the settings page that turns it on. */
+@Composable
+private fun Fix(title: String?, detail: String, action: String, open: () -> Unit) {
+    val c = polaris
     Column(Modifier.fillMaxWidth().surface(c).padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(stringResource(R.string.go_precise_needed), style = MaterialTheme.typography.bodyMedium, color = c.ink)
-        QuietButton(onClick = {
-            runCatching {
-                context.startActivity(
-                    android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.fromParts("package", context.packageName, null))
-                        .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
-                )
-            }
-        }, modifier = Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.go_precise_settings)) }
+        title?.let { Text(it, style = MaterialTheme.typography.titleSmall, color = c.ink) }
+        Text(detail, style = MaterialTheme.typography.bodyMedium, color = c.inkSoft)
+        QuietButton(onClick = { runCatching(open) }) { Text(action) }
     }
 }
 
 @Composable
-private fun Notice(icon: Int, tint: Color, title: String, detail: String?) {
+private fun Notice(icon: Int, tint: Color, title: String, detail: String?, action: (@Composable () -> Unit)? = null) {
     val c = polaris
     Row(Modifier.fillMaxWidth().surface(c).padding(14.dp).semantics(mergeDescendants = true) {}, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Symbol(icon, null, Modifier.size(20.dp), tint = tint)
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(title, style = MaterialTheme.typography.titleSmall, color = c.ink)
             detail?.let { Text(keepLastTwo(it), style = MaterialTheme.typography.bodySmall, color = c.inkSoft) }
         }
+        action?.invoke()
     }
 }
 
 @Composable
-private fun StatusCard(line: Line, words: GoWords) {
+private fun StatusCard(line: Line, words: GoWords, again: (() -> Unit)?) {
     val c = polaris
     when (line) {
         is Line.Looking -> Row(Modifier.fillMaxWidth().surface(c).padding(14.dp).semantics(mergeDescendants = true) {}, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             FractalStar(20.dp, lit = listOf(true, false, true, false))
-            Text(stringResource(R.string.go_looking, line.origin), style = MaterialTheme.typography.titleSmall, color = c.ink)
+            Text(words.looking(line.origin), style = MaterialTheme.typography.titleSmall, color = c.ink)
         }
         is Line.Message -> {
             val said = words.said(line.message)
-            val icon = when (val m = line.message) {
+            val icon = when (line.message) {
                 is ReplanMessage.NoSignal -> R.drawable.sym_wifi_off
                 is ReplanMessage.LongWait -> R.drawable.go_hourglass
-                is ReplanMessage.OtherRide -> R.drawable.sym_schedule
-                else -> R.drawable.go_check.also { m.hashCode() }
+                is ReplanMessage.OtherRide, ReplanMessage.StillLooking, is ReplanMessage.NoMoreSearches -> R.drawable.sym_schedule
+                ReplanMessage.OfferGone, ReplanMessage.NoWayFromHere -> R.drawable.sym_info
+                else -> R.drawable.go_check
             }
-            Notice(icon, c.goldInk, said.title, said.detail)
+            Notice(icon, c.goldInk, said.title, said.detail) {
+                again?.let { QuietButton(onClick = it) { Text(stringResource(R.string.go_try_again)) } }
+            }
         }
     }
 }
@@ -485,48 +633,42 @@ private fun OfferCard(trip: LiveTrip, said: GoWords.Said, offer: polaris.engine.
         LegStrip(offer.journey.legs)
         Text(said.detail, style = MaterialTheme.typography.bodyMedium, color = c.inkSoft)
         said.note?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = c.warning) }
-        val large = LocalDensity.current.fontScale >= 1.5f
-        val switch: @Composable (Modifier) -> Unit = { m ->
-            PrimaryButton(onClick = trip::acceptOffer, modifier = m.semantics { onClick(label = switchHint) { trip.acceptOffer(); true } }) {
-                Text(stringResource(R.string.go_switch))
-            }
-        }
-        val keep: @Composable (Modifier) -> Unit = { m ->
-            OutlineButton(onClick = trip::keepRoute, modifier = m, tone = c.ink) {
-                Text(stringResource(R.string.go_keep), fontWeight = FontWeight.SemiBold, maxLines = 2)
-            }
-        }
-        if (large) {
-            switch(Modifier.fillMaxWidth())
-            keep(Modifier.fillMaxWidth())
-        } else Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            switch(Modifier.weight(1f))
-            keep(Modifier.weight(1f))
-        }
+        Choices(
+            { m ->
+                PrimaryButton(onClick = trip::acceptOffer, modifier = m.semantics { onClick(label = switchHint) { trip.acceptOffer(); true } }) {
+                    Text(stringResource(R.string.go_switch))
+                }
+            },
+            { m ->
+                OutlineButton(onClick = trip::keepRoute, modifier = m, tone = c.ink) {
+                    Text(stringResource(R.string.go_keep), fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, maxLines = 2)
+                }
+            },
+        )
     }
 }
 
-/** The steps, done, now and to come, as the trip is going; tap one to jump to it. */
+/** The steps, done, now and to come, as the trip is going; tap another to jump to it. */
 @Composable
-private fun Steps(trip: LiveTrip, words: GoWords) {
+private fun Steps(trip: LiveTrip, words: GoWords, onJump: (Int) -> Unit) {
     val c = polaris
     val timed = trip.timeline.journey
     Column(Modifier.fillMaxWidth().surface(c).padding(vertical = 6.dp)) {
         Text(stringResource(R.string.go_steps), Modifier.padding(horizontal = 14.dp, vertical = 6.dp).semantics { heading() }, style = MaterialTheme.typography.titleSmall, color = c.inkSoft)
         trip.journey.legs.forEachIndexed { index, leg ->
             val state = when {
-                index < trip.legIndex -> stringResource(R.string.go_step_done)
+                index < trip.legIndex || trip.arrived -> stringResource(R.string.go_step_done)
                 index == trip.legIndex -> stringResource(R.string.go_step_now)
                 else -> null
             }
-            val current = index == trip.legIndex
-            val done = index < trip.legIndex
-            val before = trip.journey.legs.getOrNull(index - 1)
-            val after = trip.journey.legs.getOrNull(index + 1)
+            val current = index == trip.legIndex && !trip.arrived
+            val done = index < trip.legIndex || trip.arrived
+            // The line you're on or due to catch, which can be another the plan's stops share.
+            val active = trip.activeLeg(index)
             val title = when {
-                leg.mode.isTransit -> stringResource(R.string.go_step_ride, words.lineOf(leg), leg.toName)
+                leg.mode.isTransit -> stringResource(R.string.go_step_ride, words.lineOf(active), leg.toName)
                 index == trip.journey.legs.lastIndex -> stringResource(R.string.go_walk_to, trip.query.destination.name)
-                before?.mode?.isTransit == true && after?.mode?.isTransit == true -> stringResource(R.string.go_change_to, words.lineOf(after))
+                trip.isChange(index) -> stringResource(R.string.go_change_to, words.lineOf(trip.activeLeg(index + 1)))
                 else -> stringResource(R.string.go_walk_to, leg.toName)
             }
             val jump = stringResource(R.string.go_jump_hint)
@@ -534,7 +676,7 @@ private fun Steps(trip: LiveTrip, words: GoWords) {
                 Modifier.fillMaxWidth()
                     .heightIn(min = 48.dp)
                     .background(if (current) c.tint.copy(alpha = 0.08f) else Color.Transparent)
-                    .clickable(role = Role.Button, onClickLabel = jump) { trip.select(index) }
+                    .then(if (current || trip.arrived) Modifier else Modifier.clickable(role = Role.Button, onClickLabel = jump) { onJump(index) })
                     .padding(horizontal = 14.dp, vertical = 8.dp)
                     .semantics(mergeDescendants = true) { state?.let { stateDescription = it } },
                 verticalAlignment = Alignment.CenterVertically,
@@ -548,7 +690,7 @@ private fun Steps(trip: LiveTrip, words: GoWords) {
                     fontWeight = if (current) FontWeight.Bold else FontWeight.Normal,
                 )
                 if (done) Symbol(R.drawable.go_check, null, Modifier.size(18.dp), tint = c.live)
-                else if (leg.mode.isTransit) LinePill(leg)
+                else if (leg.mode.isTransit) LinePill(active)
                 else Symbol(R.drawable.sym_directions_walk, null, Modifier.size(18.dp), tint = if (current) c.tint else c.inkSoft)
                 Text(
                     title, Modifier.weight(1f),

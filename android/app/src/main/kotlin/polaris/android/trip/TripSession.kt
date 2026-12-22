@@ -56,7 +56,7 @@ class TripSession(
     private var ticking: Job? = null
     private var watching: Job? = null
     private val _version = MutableStateFlow(0)
-    /** Bumped when the trip on screen may have changed (its own version, or a new or ended trip). */
+    /** Bumped when what's shown of the trip has changed ([LiveTrip.shown]), or there's a new one or none. */
     val version: StateFlow<Int> = _version.asStateFlow()
 
     /** Bumped each time a trip ends by itself, so the window leaves the trip's page for whatever was open under it. */
@@ -81,7 +81,17 @@ class TripSession(
         journey = journey, query = query, scope = scope, clock = clock, fixSource = { tracker.latest },
         timetable = ::timetable, loadBoard = { boards.load(it) }, alerts = alerts, search = search,
         isOnline = isOnline, presenter = presenter, store = store, saved = saved,
+        locationAllowed = { tracker.problem == null },
     )
+
+    /**
+     * Fixes for the trip, once Go follows it: a trip set for later doesn't have GPS running all day
+     * or all night. Asked at every look, so a trip whose time has come, or location allowed since Go
+     * started, starts listening then.
+     */
+    private fun follow(trip: LiveTrip) {
+        if (!trip.isUpcoming) tracker.start()
+    }
 
     /** Go, tapped on a journey page: this trip replaces any other. */
     fun start(journey: Journey, query: JourneyQuery): LiveTrip {
@@ -186,13 +196,17 @@ class TripSession(
         endIfOver(trip)
     }
 
-    /** A new fix: Go looks at once (the two-second ticks don't run while the phone sleeps; fixes wake it). */
-    fun onFix() {
+    /** One look now, before something that depends on the trip as it stands (a nudge whose alarm has come, the app back in front). */
+    fun look() {
         val trip = _trip.value ?: return
         if (!trip.isRunning) return
         trip.refresh()
+        follow(trip)
         endIfOver(trip)
     }
+
+    /** A new fix: Go looks at once (the two-second ticks don't run while the phone sleeps; fixes wake it). */
+    fun onFix() = look()
 
     private fun run(trip: LiveTrip, arrival: Instant? = null): LiveTrip {
         arrivedAt = null
@@ -203,16 +217,13 @@ class TripSession(
         knownService = trip.serviceNews
         armed = null
         _trip.value = trip
-        tracker.start()
+        follow(trip)
         trip.start()
-        watching = scope.launch { trip.version.collect { _version.value += 1 } }
+        watching = scope.launch { trip.shown.collect { _version.value += 1 } }
         ticking = scope.launch {
             while (isActive) {
                 delay(tickMillis)
-                // Location allowed since Go started (asked on the Go tap): start listening now.
-                tracker.start()
-                trip.refresh()
-                endIfOver(trip)
+                look()
             }
         }
         return trip

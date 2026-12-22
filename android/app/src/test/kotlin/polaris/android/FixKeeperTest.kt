@@ -37,6 +37,18 @@ class FixKeeperTest {
         assertNull(keeper.latest)
     }
 
+    @Test fun theWayYouAreHeadingComesWithTheFix() {
+        keeper.offer(51.53, -0.12, accuracy = 8.0, ageNanos = 0, speed = 6.0, network = false, course = 270.0, speedAccuracy = 0.5, courseAccuracy = 8.0)
+        assertEquals(270.0, keeper.latest?.course)
+        assertEquals(6.0, keeper.latest?.speed)
+        // Too unsure of either to act on: the place still counts.
+        keeper.offer(51.54, -0.12, accuracy = 8.0, ageNanos = 0, speed = 6.0, network = false, course = 270.0, speedAccuracy = 9.0, courseAccuracy = 120.0)
+        val fix = assertNotNull(keeper.latest)
+        assertEquals(51.54, fix.coordinate.latitude)
+        assertNull(fix.course)
+        assertNull(fix.speed)
+    }
+
     @Test fun aWorseNetworkFixDoesNotReplaceAFreshGpsOne() {
         keeper.offer(51.53, -0.12, accuracy = 8.0, ageNanos = 0, speed = null, network = false)
         keeper.offer(51.54, -0.13, accuracy = 60.0, ageNanos = 0, speed = null, network = true)

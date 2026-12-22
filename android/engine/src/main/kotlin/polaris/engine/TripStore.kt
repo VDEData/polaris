@@ -26,6 +26,13 @@ data class SavedTrip(
     val arrival: Instant,
     /** The re-plan reason of a faster way on show when this was saved (the offer itself isn't kept). */
     val offerKey: String? = null,
+    /** The departure that left with no word of you, the one you said you missed, the one you were seen to miss, and the one being waited for. */
+    val gone: Waited? = null,
+    val missedSaid: Waited? = null,
+    val missedSeen: Waited? = null,
+    val waitingFor: Waited? = null,
+    /** When the ride you were on would get in, where it had been seen to be running late. */
+    val rideArrival: Instant? = null,
 ) {
     /** Still worth putting you back in Go: no more than half an hour past the arrival it had. */
     fun isResumable(now: Instant): Boolean =
@@ -35,6 +42,8 @@ data class SavedTrip(
     fun sameAs(other: SavedTrip): Boolean =
         journey == other.journey && query == other.query && legIndex == other.legIndex && log == other.log &&
             replanWatch == other.replanWatch && checkedWaits == other.checkedWaits && offerKey == other.offerKey &&
+            // Not the one being waited for, nor how late a ride is running: they move with every look, and go along with the next save.
+            gone == other.gone && missedSaid == other.missedSaid && missedSeen == other.missedSeen &&
             abs(arrival since other.arrival) < 5 * 60
 
     companion object {
@@ -95,6 +104,15 @@ data class SavedTrip(
     internal data class EndedDTO(val leg: Int, val at: Long)
 
     @Serializable
+    internal data class WaitedDTO(val leg: Int, val departure: Long, val service: DepartureDTO? = null) {
+        fun model() = Waited(leg, Instant.ofEpochMilli(departure), service?.model())
+
+        companion object {
+            fun of(w: Waited) = WaitedDTO(w.leg, w.departure.toEpochMilli(), w.service?.let(DepartureDTO::of))
+        }
+    }
+
+    @Serializable
     internal data class WatchDTO(
         val searches: Int = 0,
         val failures: Int = 0,
@@ -116,6 +134,11 @@ data class SavedTrip(
         val checkedWaits: List<String> = emptyList(),
         val arrival: Long,
         val offerKey: String? = null,
+        val gone: WaitedDTO? = null,
+        val missedSaid: WaitedDTO? = null,
+        val missedSeen: WaitedDTO? = null,
+        val waitingFor: WaitedDTO? = null,
+        val rideArrival: Long? = null,
     ) {
         fun model(): SavedTrip? {
             if (version != CURRENT_VERSION) return null
@@ -133,6 +156,8 @@ data class SavedTrip(
                 checkedWaits = checkedWaits.toSet(),
                 arrival = Instant.ofEpochMilli(arrival),
                 offerKey = offerKey,
+                gone = gone?.model(), missedSaid = missedSaid?.model(), missedSeen = missedSeen?.model(), waitingFor = waitingFor?.model(),
+                rideArrival = rideArrival?.let(Instant::ofEpochMilli),
             )
         }
 
@@ -149,6 +174,9 @@ data class SavedTrip(
                 checkedWaits = t.checkedWaits.sorted(),
                 arrival = t.arrival.toEpochMilli(),
                 offerKey = t.offerKey,
+                gone = t.gone?.let(WaitedDTO::of), missedSaid = t.missedSaid?.let(WaitedDTO::of),
+                missedSeen = t.missedSeen?.let(WaitedDTO::of), waitingFor = t.waitingFor?.let(WaitedDTO::of),
+                rideArrival = t.rideArrival?.toEpochMilli(),
             )
         }
     }

@@ -9,11 +9,18 @@ import polaris.engine.IfMissed
 import polaris.engine.Leg
 import polaris.engine.LegMode
 import polaris.engine.LiveTrip
+import polaris.engine.Replan
 import polaris.engine.ReplanMessage
 import polaris.engine.Strip
 import polaris.engine.TripAlert
+import polaris.engine.TripAlerts
+import polaris.engine.Waited
 import polaris.android.ui.shortLineName
 import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.max
 
@@ -47,11 +54,47 @@ class GoWords(private val r: Resources) {
 
     fun lineOf(leg: Leg) = line(leg.line ?: leg.mode.label)
 
+    /** The ride by name, as you'd say it: "the Jubilee line", "the 277", "the DLR". */
+    fun service(leg: Leg): String {
+        val name = lineOf(leg)
+        val isLine = leg.mode == LegMode.tube || leg.mode == LegMode.overground || leg.mode == LegMode.elizabeth
+        val saysSo = name.endsWith("line", ignoreCase = true) || name.endsWith("overground", ignoreCase = true)
+        return r.getString(if (isLine && !saysSo) R.string.go_the_line else R.string.go_the, name)
+    }
+
+    /** The day of [at] when it isn't today: "Tomorrow", "Thu", "10 Dec". */
+    private fun day(at: Instant, now: Instant): String? {
+        val zone = ZoneId.systemDefault()
+        val date = at.atZone(zone).toLocalDate()
+        return when (ChronoUnit.DAYS.between(now.atZone(zone).toLocalDate(), date)) {
+            0L -> null
+            1L -> r.getString(R.string.go_tomorrow)
+            in 2L..6L -> DateTimeFormatter.ofPattern("EEE", Locale.UK).format(date)
+            else -> DateTimeFormatter.ofPattern("d MMM", Locale.UK).format(date)
+        }
+    }
+
+    /** The same inside a sentence: "tomorrow". */
+    private fun dayInside(at: Instant, now: Instant): String? = day(at, now)?.let { if (it == r.getString(R.string.go_tomorrow)) r.getString(R.string.go_tomorrow_in) else it }
+
+    /** "Tomorrow 06:41", "Today 18:20": a time that isn't soon, with its day. */
+    private fun dayAndTime(at: Instant, now: Instant): String = r.getString(R.string.go_day_time, day(at, now) ?: r.getString(R.string.go_today), clock(at))
+
     // The top row
 
-    fun arrive(trip: LiveTrip) = r.getString(R.string.go_arrive, clock(trip.eta))
+    fun arrive(trip: LiveTrip): String {
+        if (trip.arrived) return r.getString(R.string.go_arrived_here)
+        val day = if (trip.isUpcoming) dayInside(trip.eta, trip.now) else null
+        return if (day != null) r.getString(R.string.go_arrive_day, day, clock(trip.eta)) else r.getString(R.string.go_arrive, clock(trip.eta))
+    }
 
     fun headerDetail(trip: LiveTrip): String {
+        trip.arrivedAt?.let { return r.getString(R.string.go_header, trip.query.destination.name, clock(it)) }
+        if (trip.isUpcoming) {
+            // How long till then is no use the day before: how long it takes is.
+            val timed = trip.timeline.journey
+            return r.getString(R.string.go_header, trip.query.destination.name, r.getString(R.string.go_journey_long, minuteCount(Strip.shownMinutes(timed.departure, timed.arrival))))
+        }
         // Beside "Arrive 12:54": the difference of the two clock times shown, as every count beside a time.
         val left = Strip.shownMinutes(trip.now, trip.eta)
         val time = if (left > 0) r.getString(R.string.go_to_go, minuteCount(left)) else r.getString(R.string.go_due_now)
@@ -62,87 +105,115 @@ class GoWords(private val r: Resources) {
 
     // The banner
 
-    /** The banner's big line: the countdown, "Get off at X", the distance, or "Missed it?". Null for a seconds countdown (shown live). */
+    /** The ride the banner names for a trip set for later: its first. */
+    private fun firstRide(trip: LiveTrip): Int = trip.journey.legs.indexOfFirst { it.mode.isTransit }
+
+    /** The banner's big line: the countdown, "Get off at X", the distance, "Change here for the Jubilee line". */
     fun primary(trip: LiveTrip, now: Instant): String {
+        val index = trip.legIndex
         val leg = trip.leg
         return when {
-            leg.mode.isTransit && trip.missedRide -> r.getString(R.string.go_missed_it)
-            leg.mode.isTransit && trip.isWaiting -> {
+            trip.arrived -> r.getString(R.string.go_arrived_here)
+            trip.isUpcoming -> dayAndTime(trip.timeline.steps[firstRide(trip)].departure, now)
+            trip.isWaiting -> {
                 val left = trip.rideDeparture.epochSecond - now.epochSecond
-                // In minutes, as the boards say it; the last two minutes count down in seconds.
-                if (left >= 120) r.getString(R.string.go_minutes, Strip.shownMinutes(now, trip.rideDeparture).toString())
-                else "%d:%02d".format(java.util.Locale.ROOT, max(0, left) / 60, max(0, left) % 60)
+                when {
+                    // Nobody knows when the next one is: a guess that keeps moving on isn't a countdown.
+                    trip.timeline.steps[index].isEstimate -> r.getString(R.string.go_next_line, lineOf(trip.activeLeg(index)))
+                    left <= 0 -> r.getString(R.string.go_now)
+                    // The last two minutes count down in seconds; before that in minutes, as the boards say it.
+                    left < 120 -> "%d:%02d".format(Locale.ROOT, left / 60, left % 60)
+                    left < TripAlerts.FOLLOW_LEAD -> r.getString(R.string.go_minutes, Strip.shownMinutes(now, trip.rideDeparture).toString())
+                    else -> dayAndTime(trip.rideDeparture, now)
+                }
             }
-            leg.mode.isTransit -> r.getString(R.string.go_get_off_at, leg.toName)
+            trip.isRiding -> r.getString(if (trip.overshot) R.string.go_passed_title else R.string.go_get_off_at, leg.toName)
+            trip.isChange(index) -> r.getString(R.string.go_change_here, service(trip.activeLeg(index + 1)))
             trip.guidance != null -> distance(trip.guidance!!.second)
             else -> minutes(leg.duration)
         }
     }
 
     fun secondary(trip: LiveTrip): String {
-        val leg = trip.leg
-        val name = lineOf(leg)
-        if (leg.mode.isTransit) {
-            if (trip.missedRide) return r.getString(R.string.go_still_at, leg.fromName)
-            if (trip.isWaiting) {
-                val headsign = leg.headsign
-                val via = headsign?.lowercase()?.startsWith("via") == true
-                val platform = trip.platform(leg)?.let { standing(leg, it) }
-                return when {
-                    headsign == null && platform == null -> r.getString(R.string.go_leaves, name)
-                    headsign == null -> r.getString(R.string.go_leaves_platform, name, platform)
-                    platform == null -> r.getString(if (via) R.string.go_leaves_via else R.string.go_leaves_towards, name, headsign)
-                    else -> r.getString(if (via) R.string.go_leaves_via_platform else R.string.go_leaves_towards_platform, name, headsign, platform)
-                }
-            }
+        val index = trip.legIndex
+        if (trip.arrived) return trip.query.destination.name
+        if (trip.isUpcoming) return leaves(trip, firstRide(trip))
+        if (trip.isWaiting) {
+            val ride = trip.activeLeg(index)
+            if (trip.timeline.steps[index].isEstimate) return ride.headsign?.let { r.getString(R.string.go_card_towards, it) } ?: r.getString(R.string.go_card_from, ride.fromName)
+            return leaves(trip, index, next = trip.gone?.leg == index)
+        }
+        if (trip.isRiding) {
+            if (trip.overshot) return r.getString(R.string.go_passed_next)
             val arrival = trip.rideArrival
             val minutes = max(0, Strip.shownMinutes(trip.now, arrival)).toLong()
             val yours = trip.yourDeparture?.expected
+            // "Next stop" only when something shows it is: by the clock alone it's due, which isn't the same.
+            val next = trip.rideProgress?.approachingIsLive == true
             return when {
-                yours != null && minutes == 0L -> r.getString(R.string.go_on_the_next_stop, clock(yours))
+                yours != null && minutes == 0L -> r.getString(if (next) R.string.go_on_the_next_stop else R.string.go_on_the_due, clock(yours))
                 yours != null -> r.getString(R.string.go_on_the_in, clock(yours), minutes.toString(), clock(arrival))
-                minutes == 0L -> r.getString(R.string.go_next_stop)
+                minutes == 0L -> r.getString(if (next) R.string.go_next_stop else R.string.go_due_now)
                 else -> r.getString(R.string.go_in_minutes_at, minutes.toString(), clock(arrival))
             }
         }
-        trip.guidance?.first?.let { return it }
-        trip.nextRide?.let { ride -> return change(trip, ride) ?: r.getString(R.string.go_walk_to, ride.fromName) }
-        return r.getString(R.string.go_walk_to, trip.query.destination.name)
-    }
-
-    /** A walk between two rides at one station is a change: "Walk to the Elizabeth line, platform B", not "Walk to Farringdon" while at Farringdon. */
-    fun change(trip: LiveTrip, ride: Leg): String? {
-        val before = trip.journey.legs.getOrNull(trip.legIndex - 1) ?: return null
-        if (!before.mode.isTransit) return null
-        val platform = trip.platform(ride)?.let { standing(ride, it) }
-        return if (platform != null) r.getString(R.string.go_change_to_platform, lineOf(ride), platform) else r.getString(R.string.go_change_to, lineOf(ride))
-    }
-
-    /** What comes after this step; when the ride was missed, the next one instead. */
-    fun then(trip: LiveTrip, now: Instant = trip.now): String? {
-        val leg = trip.leg
-        if (leg.mode.isTransit && trip.missedRide) return missedNext(trip.board(leg), leg, now)
         val ride = trip.nextRide
-        val departure = trip.nextRideDeparture
-        if (ride != null && departure != null) {
+        if (ride != null && trip.isChange(index)) {
+            val step = trip.timeline.steps[index + 1]
             val platform = trip.platform(ride)?.let { standing(ride, it) }
-            return if (platform != null) r.getString(R.string.go_then_ride_at_platform, lineOf(ride), clock(departure), platform)
-            else r.getString(R.string.go_then_ride_at, lineOf(ride), clock(departure))
-        }
-        if (leg.mode.isTransit && !trip.isWaiting && trip.legIndex + 1 < trip.journey.legs.size) {
-            val index = trip.legIndex + 1
-            val next = trip.journey.legs[index]
-            if (!next.mode.isTransit) return r.getString(R.string.go_then_walk, minutes(next.duration))
-            val step = trip.timeline.steps[index]
-            val platform = trip.platform(next)?.let { standing(next, it) }
             return when {
-                step.isEstimate && platform == null -> r.getString(R.string.go_then_ride, lineOf(next))
-                step.isEstimate -> r.getString(R.string.go_then_ride_platform, lineOf(next), platform)
-                platform == null -> r.getString(R.string.go_then_ride_at, lineOf(next), clock(step.departure))
-                else -> r.getString(R.string.go_then_ride_at_platform, lineOf(next), clock(step.departure), platform)
+                step.isEstimate -> trip.activeLeg(index + 1).headsign?.let { r.getString(R.string.go_card_towards, it) } ?: r.getString(R.string.go_card_from, ride.fromName)
+                platform != null -> r.getString(R.string.go_leaves_time_platform, clock(step.departure), platform)
+                else -> r.getString(R.string.go_leaves_time, clock(step.departure))
             }
         }
-        return null
+        trip.guidance?.first?.let { return it }
+        return r.getString(R.string.go_walk_to, ride?.fromName ?: trip.query.destination.name)
+    }
+
+    /** "Bakerloo leaves towards Elephant & Castle, platform 3"; [next]: "Next Bakerloo leaves …", after one has gone. */
+    private fun leaves(trip: LiveTrip, index: Int, next: Boolean = false): String {
+        val ride = trip.activeLeg(index)
+        val name = lineOf(ride).let { if (next) r.getString(R.string.go_next_line, it) else it }
+        val headsign = ride.headsign
+        val via = headsign?.lowercase()?.startsWith("via") == true
+        val platform = trip.platform(trip.journey.legs[index])?.let { standing(ride, it) }
+        return when {
+            headsign == null && platform == null -> r.getString(R.string.go_leaves, name)
+            headsign == null -> r.getString(R.string.go_leaves_platform, name, platform)
+            platform == null -> r.getString(if (via) R.string.go_leaves_via else R.string.go_leaves_towards, name, headsign)
+            else -> r.getString(if (via) R.string.go_leaves_via_platform else R.string.go_leaves_towards_platform, name, headsign, platform)
+        }
+    }
+
+    /** What comes after this step. */
+    fun then(trip: LiveTrip): String? {
+        // Past your stop, what the plan had next no longer follows.
+        if (trip.arrived || trip.isUpcoming || trip.isWaiting || trip.overshot) return null
+        val index = trip.legIndex
+        if (trip.isRiding) {
+            val next = trip.journey.legs.getOrNull(index + 1) ?: return null
+            // A change inside a station is on the way to the next ride, not a walk worth its own line.
+            return if (next.mode.isTransit) thenRide(trip, index + 1)
+            else if (trip.isChange(index + 1)) thenRide(trip, index + 2)
+            else r.getString(R.string.go_then_walk, minutes(next.duration))
+        }
+        if (trip.nextRide == null) return null
+        // At the change the banner has the time and the platform already: which way it goes is what's left.
+        if (trip.isChange(index)) return trip.activeLeg(index + 1).headsign?.takeUnless { trip.timeline.steps[index + 1].isEstimate }?.let { r.getString(R.string.go_card_towards, it) }
+        return thenRide(trip, index + 1)
+    }
+
+    private fun thenRide(trip: LiveTrip, index: Int): String {
+        val ride = trip.activeLeg(index)
+        val step = trip.timeline.steps[index]
+        val platform = trip.platform(trip.journey.legs[index])?.let { standing(ride, it) }
+        return when {
+            step.isEstimate && platform == null -> r.getString(R.string.go_then_ride, lineOf(ride))
+            step.isEstimate -> r.getString(R.string.go_then_ride_platform, lineOf(ride), platform)
+            platform == null -> r.getString(R.string.go_then_ride_at, lineOf(ride), clock(step.departure))
+            else -> r.getString(R.string.go_then_ride_at_platform, lineOf(ride), clock(step.departure), platform)
+        }
     }
 
     // The sheet
@@ -155,7 +226,71 @@ class GoWords(private val r: Resources) {
             (catching ?: step.ride.line)?.let { r.getString(R.string.go_step_on, line(it)) } ?: r.getString(R.string.go_step_on_it)
         }
         is LiveTrip.Step.GotOff -> r.getString(R.string.go_step_off)
+        LiveTrip.Step.Here -> r.getString(R.string.go_step_here)
     }
+
+    /** What Undo would take back: "On the Bakerloo", "Missed the 06:41". */
+    fun undo(change: LiveTrip.Change): String = when (change) {
+        is LiveTrip.Change.Boarded -> r.getString(R.string.go_undo_on, line(change.line))
+        is LiveTrip.Change.GotOff -> r.getString(R.string.go_undo_off, line(change.line))
+        is LiveTrip.Change.GotOffEarly -> r.getString(R.string.go_undo_off_early, line(change.line))
+        is LiveTrip.Change.Missed -> r.getString(R.string.go_undo_missed, clock(change.departure))
+        LiveTrip.Change.Arrived -> r.getString(R.string.go_undo_arrived)
+        LiveTrip.Change.Switched -> r.getString(R.string.go_undo_switched)
+        LiveTrip.Change.Jumped -> r.getString(R.string.go_undo_jumped)
+    }
+
+    /** "Did you get on the 06:41?", and what the next one does if not. */
+    fun question(trip: LiveTrip, left: Waited): Pair<String, String> {
+        val there = clock(trip.eta)
+        val detail = if (trip.timeline.steps[left.leg].isEstimate) r.getString(R.string.go_ask_detail_soon, there)
+        else r.getString(R.string.go_ask_detail, clock(trip.rideDeparture), there)
+        return r.getString(R.string.go_ask_title, clock(left.departure)) to detail
+    }
+
+    /** "Missed the 06:41 Bakerloo", and "Next at 06:44, platform 3: arrive 07:24, 4 min later." */
+    fun missed(trip: LiveTrip, left: Waited): Pair<String, String> {
+        val leg = trip.journey.legs[left.leg]
+        // The one that left, by its own line: at a stop several lines share, the next can be another.
+        val title = r.getString(R.string.go_missed_title, clock(left.departure), left.service?.line?.ifEmpty { null }?.let(::line) ?: lineOf(leg))
+        val at = if (trip.timeline.steps[left.leg].isEstimate) r.getString(R.string.go_missed_next_soon) else r.getString(R.string.go_missed_next_at, clock(trip.rideDeparture))
+        val platform = trip.platform(leg)?.let { standing(leg, it) }
+        val next = if (platform != null) r.getString(R.string.go_with_platform, at, platform) else at
+        val late = Strip.shownMinutes(trip.journey.arrival, trip.eta)
+        return title to if (late > 0) r.getString(R.string.go_missed_arrive_late, next, clock(trip.eta), late.toString()) else r.getString(R.string.go_missed_arrive, next, clock(trip.eta))
+    }
+
+    /** "About 5 stops left to Baker Street", and what that goes by; null when there's nothing to count. */
+    fun progress(trip: LiveTrip, progress: LiveTrip.RideProgress): Pair<String, String?>? {
+        val left = progress.stopsLeft ?: return null
+        val to = trip.leg.toName
+        val title = when {
+            left == 0 -> r.getString(if (progress.isEstimated) R.string.go_progress_due else R.string.go_progress_arriving, to)
+            else -> r.getQuantityString(if (progress.isEstimated) R.plurals.go_progress_about else R.plurals.go_progress, left, left.toString(), to)
+        }
+        val detail = when {
+            progress.isEstimated -> r.getString(if (progress.byTimetable) R.string.go_progress_timetable else R.string.go_progress_route)
+            else -> progress.nextStop?.takeIf { it.isNotEmpty() && it != to }?.let { r.getString(R.string.go_progress_next, it) }
+        }
+        return title to detail
+    }
+
+    /** Set for later: "Leave tomorrow at 06:34", and the walk and the ride it is for. */
+    fun leaveLater(trip: LiveTrip): Pair<String, String?> {
+        val timed = trip.timeline.journey
+        val day = dayInside(timed.departure, trip.now)
+        val title = if (day != null) r.getString(R.string.go_leave_day, day, clock(timed.departure)) else r.getString(R.string.go_leave_at, clock(timed.departure))
+        val index = firstRide(trip)
+        if (index < 0) return title to null
+        val ride = trip.activeLeg(index)
+        val leaves = clock(trip.timeline.steps[index].departure)
+        val walk = trip.journey.legs.first().takeUnless { it.mode.isTransit }
+        return title to if (walk != null) r.getString(R.string.go_alert_leave_body, minutes(walk.duration), ride.fromName, leaves, lineOf(ride))
+        else r.getString(R.string.go_leave_ride, leaves, lineOf(ride), ride.fromName)
+    }
+
+    /** An earlier or later ride, said on the card about whether you'll make it: "Running late. Arrive 07:24, 4 min later." */
+    fun timing(message: ReplanMessage.OtherRide): String = r.getString(if (message.early) R.string.go_early_and else R.string.go_late_and, said(message).detail)
 
     fun connection(connection: Connection, ride: Leg, departure: Instant, platform: String?): String {
         val train = r.getString(R.string.go_time_line, clock(departure), lineOf(ride))
@@ -210,14 +345,9 @@ class GoWords(private val r: Resources) {
         }
     }
 
-    fun missedNext(board: DepartureBoard?, leg: Leg, now: Instant): String? {
-        val next = board?.departures?.firstOrNull { it.expected > now && !it.isCancelled } ?: return null
-        val there = next.arrivalThere
-        return if (there != null) r.getString(R.string.go_missed_next_reaching, line(next.line), clock(next.expected), leg.toName, clock(there))
-        else r.getString(R.string.go_missed_next, line(next.line), clock(next.expected))
-    }
-
     // Re-planning
+
+    fun looking(origin: String): String = if (origin == Replan.HERE) r.getString(R.string.go_looking_here) else r.getString(R.string.go_looking, origin)
 
     fun summary(rides: List<String>, to: String?): String {
         if (rides.isEmpty() || to == null) return r.getString(R.string.go_summary_walk)
@@ -253,11 +383,17 @@ class GoWords(private val r: Resources) {
             val take = summary(message.rides, message.to)
             val arrive = clock(message.arrival)
             val minutes = message.minutes.toString()
+            // Past your stop there's no route left to beat, so there's nothing to compare it with.
+            if (message.than == ReplanMessage.Than.Lost) return Said(
+                r.getString(R.string.go_way_title), r.getString(R.string.go_way_detail, take, arrive),
+                r.getString(R.string.go_way_short, arrive), r.getString(R.string.go_way_compact, arrive),
+                note = if (message.statusChecked) null else r.getString(R.string.go_faster_unchecked),
+            )
             val detail = when (val than = message.than) {
                 is ReplanMessage.Than.Waiting -> r.getString(R.string.go_faster_detail_waiting, take, arrive, minutes, than.minutes.toString(), line(than.line))
                 is ReplanMessage.Than.ThisWay -> r.getString(R.string.go_faster_detail_this_way, take, arrive, minutes, clock(than.arrival))
                 is ReplanMessage.Than.Cancelled -> r.getString(R.string.go_faster_detail_cancelled, take, arrive, minutes, line(than.line))
-                ReplanMessage.Than.Nothing -> r.getString(R.string.go_faster_detail, take, arrive, minutes)
+                ReplanMessage.Than.Nothing, ReplanMessage.Than.Lost -> r.getString(R.string.go_faster_detail, take, arrive, minutes)
             }
             Said(
                 r.getString(R.string.go_faster_title, message.origin), detail,
@@ -267,7 +403,21 @@ class GoWords(private val r: Resources) {
         }
         is ReplanMessage.NoSignal -> {
             val title = r.getString(R.string.go_no_signal_title)
-            Said(title, r.getString(R.string.go_no_signal_detail, message.origin), title, title)
+            val detail = if (message.origin == Replan.HERE) r.getString(R.string.go_no_signal_here) else r.getString(R.string.go_no_signal_detail, message.origin)
+            Said(title, detail, title, title)
+        }
+        ReplanMessage.StillLooking -> {
+            val title = r.getString(R.string.go_still_looking_title)
+            Said(title, r.getString(R.string.go_still_looking_detail), title, title)
+        }
+        is ReplanMessage.NoMoreSearches -> {
+            val title = r.getString(if (message.spent) R.string.go_no_more_spent_title else R.string.go_no_more_soon_title)
+            val detail = if (message.spent) r.getString(R.string.go_no_more_spent_detail, Replan.searchesPerTrip.toString()) else r.getString(R.string.go_no_more_soon_detail)
+            Said(title, detail, title, title)
+        }
+        ReplanMessage.NoWayFromHere -> {
+            val title = r.getString(R.string.go_no_way_title)
+            Said(title, r.getString(R.string.go_no_way_detail), title, title)
         }
         is ReplanMessage.NothingBetter -> {
             val arrive = clock(message.arrival)
@@ -282,13 +432,18 @@ class GoWords(private val r: Resources) {
         }
     }
 
-    /** A timed nudge's title and body (the notification, in the last commit). */
+    /** A nudge's title and body. */
     fun alert(alert: TripAlert): Pair<String, String> = when (val kind = alert.kind) {
         is TripAlert.Kind.GetOff -> r.getString(R.string.go_alert_get_off, kind.stop) to when (val then = kind.then) {
             is TripAlert.Then.Ride -> then.at?.let { r.getString(R.string.go_alert_then_ride_at, line(then.line), clock(it), then.from) }
                 ?: r.getString(R.string.go_alert_then_ride, line(then.line), then.from)
-            is TripAlert.Then.Walk -> r.getString(R.string.go_alert_then_walk, then.destination)
+            is TripAlert.Then.Walk -> then.seconds?.let { r.getString(R.string.go_alert_then_walk_long, minutes(it), then.destination) }
+                ?: r.getString(R.string.go_alert_then_walk, then.destination)
+            is TripAlert.Then.There -> r.getString(R.string.go_alert_there, then.destination)
         }
+        is TripAlert.Kind.Passed -> r.getString(R.string.go_passed_title, kind.stop) to r.getString(R.string.go_alert_passed_body)
+        is TripAlert.Kind.Follow -> r.getString(R.string.go_alert_follow) to
+            r.getString(R.string.go_alert_follow_body, clock(kind.departure), line(kind.line), kind.from)
         is TripAlert.Kind.Leave -> r.getString(R.string.go_alert_leave) to
             r.getString(R.string.go_alert_leave_body, minutes(kind.walkSeconds), kind.from, clock(kind.departure), line(kind.line))
     }
