@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Security gate: fail when a dependency has a high or critical advisory (CVSS >= 7)
-that already has a fixed version. CI runs it on every PR; deploy scripts run it
-before anything goes live.
+that already has a fixed version, or when a dependency is listed as malware. CI
+runs it on every PR; deploy scripts run it before anything goes live.
+
+Malware advisories (IDs starting MAL-) carry no CVSS score and often no fixed
+version, so they are checked first and always block.
 
 It fails closed: no scanner, a scanner error or no lockfile at all is a failure,
 so a broken gate can never look like a clean one.
@@ -71,7 +74,7 @@ def fixed_versions(vuln, pkg):
     return mine if matched else every
 
 
-blocking, no_fix, unscored = [], [], []
+blocking, no_fix, unscored, malware = [], [], [], []
 for res in data.get("results", []):
     source = os.path.relpath(res["source"]["path"], root)
     for p in res.get("packages", []):
@@ -81,6 +84,9 @@ for res in data.get("results", []):
             ids = group.get("ids", [])
             sev = group.get("max_severity") or ""
             label = f'{pkg["name"]}@{pkg["version"]} ({source}) {", ".join(ids)}'
+            if any(i.startswith("MAL-") for i in [*ids, *(group.get("aliases") or [])]):
+                malware.append(label)
+                continue
             if not sev:
                 unscored.append(label)
                 continue
@@ -99,10 +105,15 @@ for title, rows in (("No fix published yet (not blocking, watched by the daily s
         print(f"osv-gate: {title}:")
         for r in sorted(set(rows)):
             print("  " + r)
+if malware:
+    print(f"osv-gate: FAIL - {len(set(malware))} dependencies are listed as malware. Remove them:")
+    for r in sorted(set(malware)):
+        print("  " + r)
 if blocking:
     print(f"osv-gate: FAIL - {len(set(blocking))} high or critical advisories have a fix available:")
     for r in sorted(set(blocking)):
         print("  " + r)
     print("Update those packages (or record an expiring exception in osv-scanner.toml).")
+if malware or blocking:
     sys.exit(1)
 print(f"osv-gate: PASS - no advisory at CVSS {THRESHOLD} or above has an available fix.")
